@@ -33,9 +33,6 @@ Options:
 The Assets\\ folder must also be installed next to lighter.exe: Windows resolves the package's
 logos in its external location.";
 
-/// Subject of the development certificate when no publisher is given.
-const DEV_PUBLISHER: &str = "CN=Lighter Development";
-
 #[derive(Default)]
 struct Args {
     out: Option<PathBuf>,
@@ -152,7 +149,9 @@ mod signing {
 
     use lighter_shell_ext::{SdkTools, Signer, certificate_subject, create_dev_certificate};
 
-    use super::{Args, DEV_PUBLISHER};
+    use super::Args;
+
+    const DEV_PUBLISHER: &str = "CN=Lighter Development";
 
     pub(crate) struct Signing {
         pub(crate) signer: Signer,
