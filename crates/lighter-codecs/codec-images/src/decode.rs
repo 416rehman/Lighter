@@ -35,8 +35,6 @@ pub(crate) struct SourceTraits {
     pub lossless: bool,
     /// The source is CMYK; conversions would need a colour engine.
     pub cmyk: bool,
-    /// A GIF without a looping extension: it plays once.
-    pub plays_once: bool,
 }
 
 /// A zero-filled buffer, failing cleanly instead of aborting when memory is short.
@@ -329,7 +327,7 @@ fn decode_jpeg(data: &[u8]) -> Result<(Picture, SourceTraits), CodecError> {
     let meta = info.metadata();
     let cmyk = info.is_cmyk();
     let rgba = decode_jpeg_pixels(data, info.width, info.height)?;
-    Ok((Picture::still(rgba, meta), SourceTraits { lossless: false, cmyk, plays_once: false }))
+    Ok((Picture::still(rgba, meta), SourceTraits { lossless: false, cmyk }))
 }
 
 /// Decodes JPEG pixels to RGBA with zune-jpeg.
@@ -444,7 +442,7 @@ fn decode_gif(data: &[u8], opts: DecodeOptions) -> Result<(Picture, SourceTraits
         // NETSCAPE specifies repetitions after the first play. Other formats use total plays.
         Some(gif::Repeat::Finite(n)) => u32::from(n) + 1,
     };
-    let traits = SourceTraits { lossless: true, cmyk: false, plays_once: info.repeat.is_none() };
+    let traits = SourceTraits { lossless: true, cmyk: false };
     Ok((Picture { frames, loop_count, rgba16: None, meta }, traits))
 }
 
@@ -512,7 +510,7 @@ fn decode_tiff(data: &[u8], opts: DecodeOptions) -> Result<(Picture, SourceTrait
     let mut pic = Picture::still(rgba_image(w, h, rgba)?, meta);
     pic.rgba16 = rgba16;
     let cmyk = matches!(color, tiff::ColorType::CMYK(_) | tiff::ColorType::CMYKA(_));
-    Ok((pic, SourceTraits { lossless: true, cmyk, plays_once: false }))
+    Ok((pic, SourceTraits { lossless: true, cmyk }))
 }
 
 /// Decoded TIFF samples, ready for conversion to RGBA.

@@ -58,12 +58,12 @@ pub(super) fn trim(pic: &mut Picture, config: &ResolvedConfig) -> Result<bool, C
     Ok(true)
 }
 
-fn repeat_of(pic: &Picture, plays_once: bool) -> Option<Repeat> {
+fn repeat_of(pic: &Picture) -> Option<Repeat> {
     // GIF stores repetitions after the first play. Picture counts total plays.
-    match (plays_once, pic.loop_count) {
-        (true, _) | (_, 1) => None,
-        (false, 0) => Some(Repeat::Infinite),
-        (false, n) => Some(Repeat::Finite((n - 1).min(65_535) as u16)),
+    match pic.loop_count {
+        1 => None,
+        0 => Some(Repeat::Infinite),
+        n => Some(Repeat::Finite((n - 1).min(65_535) as u16)),
     }
 }
 
@@ -73,11 +73,7 @@ fn delay_cs(ms: u32) -> u16 {
 
 /// Lossless re-encode of the canvases (fails with `Unsupported` if a frame has more than 256
 /// colours, which can happen after scaling or compositing).
-pub(crate) fn encode_lossless(
-    pic: &Picture,
-    plays_once: bool,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<Vec<u8>, CodecError> {
+pub(crate) fn encode_lossless(pic: &Picture, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, CodecError> {
     let mut opt = Optimizer::new(pic.width(), pic.height());
     for f in &pic.frames {
         if cancelled() {
@@ -85,7 +81,7 @@ pub(crate) fn encode_lossless(
         }
         opt.push(f.rgba.as_raw(), delay_cs(f.delay_ms))?;
     }
-    opt.finish(repeat_of(pic, plays_once))
+    opt.finish(repeat_of(pic))
 }
 
 /// Quantises the frames to at most 256 colours (one reserved for transparency), sharing one
@@ -93,7 +89,6 @@ pub(crate) fn encode_lossless(
 #[cfg(feature = "engine-gpl")]
 pub(crate) fn encode_quantized(
     pic: &Picture,
-    plays_once: bool,
     quality: u8,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<(Vec<u8>, Picture)>, CodecError> {
@@ -194,7 +189,7 @@ pub(crate) fn encode_quantized(
             delay_ms: f.delay_ms,
         });
     }
-    let data = opt.finish(repeat_of(pic, plays_once))?;
+    let data = opt.finish(repeat_of(pic))?;
     let decoded = Picture { frames: out_frames, loop_count: pic.loop_count, rgba16: None, meta: pic.meta.clone() };
     Ok(Some((data, decoded)))
 }
@@ -223,9 +218,8 @@ mod tests {
         let original = animation(6);
         let mut pic = original.clone();
         assert!(trim(&mut pic, &range(0.07, 0.23)).unwrap());
-        let out = encode_lossless(&pic, false, &never).unwrap();
-        let (back, traits) = decode(crate::ImageFormat::Gif, &out, DecodeOptions::FULL).unwrap();
-        assert!(!traits.plays_once);
+        let out = encode_lossless(&pic, &never).unwrap();
+        let (back, _) = decode(crate::ImageFormat::Gif, &out, DecodeOptions::FULL).unwrap();
         assert_eq!(back.loop_count, 0);
         assert_eq!(back.frames.iter().map(|f| f.delay_ms).collect::<Vec<_>>(), [30, 50, 50, 30]);
         for (frame, reference) in back.frames.iter().zip(&original.frames[1..5]) {
@@ -300,16 +294,16 @@ mod tests {
     fn duration_only_edits_are_published_even_without_byte_savings_and_keep_repeat_mode() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = range(0.01, 0.0).with("intensity", ParamValue::Enum(0));
-        for (once, loops, repeat) in [
-            (true, 1, None),
-            (false, 2, Some(Repeat::Finite(1))),
-            (false, 4, Some(Repeat::Finite(3))),
-            (false, 65_536, Some(Repeat::Finite(65_535))),
-            (false, 0, Some(Repeat::Infinite)),
+        for (loops, repeat) in [
+            (1, None),
+            (2, Some(Repeat::Finite(1))),
+            (4, Some(Repeat::Finite(3))),
+            (65_536, Some(Repeat::Finite(65_535))),
+            (0, Some(Repeat::Infinite)),
         ] {
             let mut pic = animation(3);
             pic.loop_count = loops;
-            let original = encode_lossless(&pic, once, &never).unwrap();
+            let original = encode_lossless(&pic, &never).unwrap();
             let input = InputSource::from_bytes("trim.gif", original, dir.path());
             let out = crate::engine::compress(crate::ImageFormat::Gif, &input, &cfg, &NullSink).unwrap();
             assert!(out.transformed);
@@ -317,9 +311,8 @@ mod tests {
             let OutputData::Bytes(data) = out.data else { panic!("expected GIF bytes") };
             let info = crate::container::gif::decode(&data, |_, _| Ok(())).unwrap();
             assert_eq!(info.repeat, repeat);
-            let (back, traits) = decode(crate::ImageFormat::Gif, &data, DecodeOptions::FULL).unwrap();
+            let (back, _) = decode(crate::ImageFormat::Gif, &data, DecodeOptions::FULL).unwrap();
             assert_eq!(back.loop_count, loops);
-            assert_eq!(traits.plays_once, once);
             assert_eq!(back.frames.iter().map(|f| f.delay_ms).collect::<Vec<_>>(), [40, 50, 50]);
         }
     }
@@ -328,7 +321,7 @@ mod tests {
     fn lossless_reencode_preserves_every_canvas() {
         let src = sample_animation(6, true);
         let (pic, _) = decode(crate::ImageFormat::Gif, &src, DecodeOptions::FULL).unwrap();
-        let out = encode_lossless(&pic, false, &never).unwrap();
+        let out = encode_lossless(&pic, &never).unwrap();
         let (back, _) = decode(crate::ImageFormat::Gif, &out, DecodeOptions::FULL).unwrap();
         assert_eq!(back.frames.len(), pic.frames.len());
         for (a, b) in back.frames.iter().zip(&pic.frames) {
@@ -348,7 +341,7 @@ mod tests {
             })
             .collect();
         let pic = Picture { frames, loop_count: 0, rgba16: None, meta: crate::meta::Metadata::new() };
-        let (data, decoded) = encode_quantized(&pic, false, 90, &never).unwrap().unwrap();
+        let (data, decoded) = encode_quantized(&pic, 90, &never).unwrap().unwrap();
         let (back, _) = decode(crate::ImageFormat::Gif, &data, DecodeOptions::FULL).unwrap();
         assert_eq!(back.frames.len(), 5);
         assert!(back.frames[3].rgba == decoded.frames[3].rgba);

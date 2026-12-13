@@ -46,13 +46,21 @@ Lighter 1.0.0 targets Windows x64. CI runs on pushes to main and pull requests. 
 
 1. Build both workers separately and run the Windows packaging steps above. Keep the MSI, machine transform, portable ZIP and their CycloneDX sidecars together.
 2. Collect the sources for the exact bundled builds of qpdf, FFmpeg and their libraries. Include build scripts and the dependency lock, check the upstream hashes and record provenance. Name the archive `lighter-<version>-third-party-src.tar.xz` and supply its matching CycloneDX sidecar in a separate input directory.
-3. From a clean checkout of the release commit, run the command below with the two input directories. It vendors the Rust dependencies, requires both source archives, checks hashes and rejects packages for other platforms. Private releases use `--unattested`. Public releases need the attestation procedure in the full distribution workflow.
+3. From a clean checkout of the release commit, set the two input paths and assemble the core assets.
 
-```sh
-cargo xtask release --locked --windows-x64 --source --in "$WINDOWS_PACKAGES" --in "$TOOL_SOURCES" --offline-bundles --unattested
-```
+~~~sh
+cargo xtask release --locked --windows-x64 --source --in "$WINDOWS_PACKAGES" --in "$TOOL_SOURCES"
+~~~
 
-Verify the contents of the portable ZIP, installer, offline bundle and source archives. Check every line of `SHA256SUMS`. Tag the exact tested commit, then upload the release directory to a draft. Compare the GitHub asset names, sizes and SHA-256 digests before publishing. Tags alone do not publish releases.
+4. Check the installers, portable and source archives. Tag the tested commit on main. Upload the ten files and SHA256SUMS to an unpublished draft. A tag alone does not publish a release.
+5. Run **Attest Windows x64 draft** with the existing tag and the **core** phase on main. The workflow validates the draft against the tag, checks the hashes and attaches a GitHub attestation covering the assets. This attests that the workflow checked the submitted files. Compilation and packaging run on the Windows build host.
+6. Download the attestation to a separate directory. Use the signed files from the first assembly and point SOURCE_PACKAGES at its sibling source directory. Use a fresh release directory for the final assembly or keep the original inputs outside the release directory.
+
+~~~sh
+cargo xtask release --locked --windows-x64 --in "$WINDOWS_PACKAGES" --in "$TOOL_SOURCES" --in "$SOURCE_PACKAGES" --attestation "$BUNDLE" --offline-bundles
+~~~
+
+7. Check every entry in SHA256SUMS. Upload the offline ZIP and its SBOM to the same draft, replace its checksums and dispatch the **offline** phase. This verifies the prior attestations and embedded copies and attests the offline ZIP, SBOM and final checksums. Compare the names, sizes and digests on GitHub before publishing. For private releases, assemble with --unattested instead of --attestation and skip the public attestation steps.
 
 ## Full distribution
 

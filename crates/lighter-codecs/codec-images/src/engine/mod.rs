@@ -552,15 +552,10 @@ fn encode_at(
             let data = png::encode_indexed(w, h, &palette, indices, icc.as_deref(), aux, &opts)?;
             return Ok(Encoded { data, decoded: Some(decoded) });
         }
-        (ImageFormat::Gif, None) => {
-            gif::encode_lossless(pic, pic.loop_count == 1 && job.source == ImageFormat::Gif, &cancel)?
-        }
+        (ImageFormat::Gif, None) => gif::encode_lossless(pic, &cancel)?,
         #[cfg(feature = "engine-gpl")]
         (ImageFormat::Gif, Some(q)) => {
-            let plays_once = pic.loop_count == 1 && job.source == ImageFormat::Gif;
-            let Some((data, decoded)) =
-                gif::encode_quantized(pic, plays_once, q.round().clamp(0.0, 100.0) as u8, &cancel)?
-            else {
+            let Some((data, decoded)) = gif::encode_quantized(pic, q.round().clamp(0.0, 100.0) as u8, &cancel)? else {
                 return Err(CodecError::Unsupported("palette quantisation cannot reach this quality".into()));
             };
             return Ok(Encoded { data, decoded: Some(decoded) });

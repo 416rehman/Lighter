@@ -519,7 +519,7 @@ fn gif_animation(frames: u32) -> Vec<u8> {
         })
         .collect();
     let pic = Picture { frames, loop_count: 0, rgba16: None, meta: Metadata::new() };
-    gif::encode_lossless(&pic, false, &|| false).unwrap()
+    gif::encode_lossless(&pic, &|| false).unwrap()
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # Installing Lighter
 
-These are manual installation instructions. Use packages from the same GitHub Release. Each desktop package contains the CLI, workers, fonts, FFmpeg, ffprobe and qpdf. You can disconnect before installation. To transfer several installers together, use the offline ZIP for Windows or macOS, or the offline TAR for your Linux architecture. Read the included `INSTALL-OFFLINE.txt`.
+**Lighter 1.0.0 ships for Windows x64.** Instructions for other architectures and operating systems apply to builds that provide those packages. Use packages from the same GitHub Release. Each desktop package contains the CLI, workers, fonts, FFmpeg, ffprobe and qpdf. You can disconnect before installation. To transfer several installers together, use the offline ZIP for Windows or macOS, or the offline TAR for your Linux architecture. Read the included `INSTALL-OFFLINE.txt`.
 
 ## Check the download
 
@@ -12,18 +12,18 @@ Compare the digest against the entry for the exact filename in the release's `SH
 | macOS | `shasum -a 256 Lighter-1.0.0-universal.dmg` |
 | Linux | `sha256sum lighter-1.0.0-linux-x86_64.tar.xz` |
 
-The examples use version 1.0.0. Substitute your downloaded version. A matching digest detects a changed file. To check who built it, use the [provenance instructions](RELEASING.md#verification) for public releases. If the digest differs, stop and obtain a fresh copy.
+The examples use version 1.0.0. Substitute your downloaded version. A matching digest detects a changed file. To verify the release files against their GitHub attestations, use the [provenance instructions](RELEASING.md#verification) for public releases. If the digest differs, stop and obtain a fresh copy.
 
 ## Windows
 
-Use Windows 10 version 1809 or later. Find **System type** in **Settings → System → About**. Choose the ARM64 build on an ARM PC so Explorer can load the matching extension. Choose x64 on an Intel or AMD PC.
+Use Windows 10 version 1809 or later. Find **System type** in **Settings → System → About**. Choose x64 on an Intel or AMD PC. Native Explorer integration on an ARM PC requires a separate ARM64 build.
 
 * Open the MSI to install for your account. For all users see [managed deployment](ENTERPRISE.md). Start Lighter from the Start menu. Open a new terminal to pick up the PATH change.
-* To run without installing, extract the **entire** portable ZIP to a permanent folder and launch `lighter-app.exe`. In PowerShell in that folder run `.\lighter.exe shell install` if you want Explorer integration.
-* Choose **Make Lighter** on files or folders. Windows 11 can show the entry in the main menu. Registration signs the included shell package locally. If policy prevents registration, check **Show more options**. Run `lighter shell status` to see which integration is available.
+* To run without installing, extract the **entire** portable ZIP to a permanent folder and launch `lighter-app.exe`. The portable copy leaves Explorer unchanged. Choose the MSI for Explorer integration.
+* After installation, choose **Make Lighter** on supported files or folders. Windows 11 can show the entry in the main menu. Registration signs the included shell package locally. If policy prevents registration, check **Show more options**. Run `lighter shell status` to see which integration is available.
 * The installer has no commercial publisher signature. SmartScreen may show a warning. Review the file and its provenance before deciding whether to proceed. Smart App Control and organization policy may block the executable or its workers entirely. Leave protections in place and consult your administrator if blocked.
 
-To upgrade, close Lighter and install the newer MSI in the same scope. Remove it in **Settings → Apps**. For a portable copy, run `.\lighter.exe shell uninstall` before deleting or moving its folder. Register again from the new location after moving.
+To upgrade, close Lighter and install the newer MSI in the same scope. Remove it in **Settings → Apps**. To remove a portable copy, close Lighter and delete the extracted folder.
 
 ## macOS
 

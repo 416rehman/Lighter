@@ -866,11 +866,7 @@ ones accept unsigned local packages is UNVERIFIED, so INSTALL.md leads with the 
 
 ### 5.1 xtask commands
 
-Outputs go under `<target-dir>`, cargo's target directory. Local runs set
-`CARGO_TARGET_DIR=E:\Scratch\Lighter\target` and `LIGHTER_DEPS_CACHE=E:\Scratch\Lighter\deps`, so
-every generated file lands under `E:\Scratch\Lighter\`. Existing commands keep their behaviour
-except `sign` (below): `fetch-deps`, `fonts`, `dist`, `license-check`, `sbom`, `checksums`,
-`bench`, `size-check`.
+Cargo writes builds to its target directory. Override `CARGO_TARGET_DIR` for a separate build location. Set `LIGHTER_DEPS_CACHE` to an absolute path for pinned tools and sources.
 
 | Command | Inputs | Outputs | Host | Module (owner) |
 |---|---|---|---|---|
