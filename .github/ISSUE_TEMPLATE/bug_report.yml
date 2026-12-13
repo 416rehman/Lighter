@@ -1,0 +1,70 @@
+name: Bug report
+description: Report a crash, compression error, rendering glitch, or packaging issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug! Please check [existing issues](https://github.com/416rehman/Lighter/issues) first. For security vulnerabilities, please follow [SECURITY.md](../../SECURITY.md) instead of opening a public issue.
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe what you expected to happen and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Commands run, settings changed, or input file type/size.
+      placeholder: |
+        1. Run `lighter example.png --intensity balanced`
+        2. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11 (x64)
+        - Windows 11 (ARM64)
+        - Windows 10 (x64)
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux (Debian / Ubuntu)
+        - Linux (Fedora / RHEL / openSUSE)
+        - Linux (Arch)
+        - Linux (Other)
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Install Method / Surface
+      options:
+        - Desktop App (MSI / DMG / .deb / .rpm / AppImage)
+        - Portable ZIP / Tarball
+        - CLI (`lighter`)
+        - Local Web UI (`lighter serve`)
+        - File Manager Context Menu ("Make Lighter")
+        - OCI Container
+        - Built from source
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Lighter version
+      description: Output of `lighter --version` or the About tab in settings.
+      placeholder: "lighter 1.0.0"
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output or logs
+      description: You can click red error text in the app to copy it, or run with `LIGHTER_LOG=debug`.
+      render: shell

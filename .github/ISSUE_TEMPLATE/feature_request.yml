@@ -1,0 +1,24 @@
+name: Feature request
+description: Suggest a new format, compression option, workflow, or platform package
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe the workflow, file format, or friction you ran into.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+      description: How should Lighter behave (desktop app, CLI flag, context menu, or web UI)?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Can this already be handled via existing flags or a WebAssembly codec plugin (`plugins/README.md`)?
