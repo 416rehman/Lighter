@@ -64,7 +64,7 @@ jobs:
 
   web:
     name: Browser settings and downloads
-    runs-on: ubuntu-24.04
+    runs-on: windows-2025
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -76,8 +76,6 @@ jobs:
           package-manager-cache: false
       - run: node --test --test-concurrency=2 crates/lighter-server/web/test/*.test.mjs
       - run: node crates/lighter-server/web/test/probe/settings.mjs
-        env:
-          LIGHTER_PROBE_BROWSER: /usr/bin/google-chrome
 
   windows:
     name: Windows x64 · workers and workspace tests
