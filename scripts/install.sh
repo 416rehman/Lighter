@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install Lighter from verified GitHub Release assets.
+# Install Lighter via signed APT/RPM repos or verified GitHub Release assets.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/416rehman/Lighter/main/scripts/install.sh | sh
@@ -8,12 +8,13 @@
 set -eu
 
 REPO="${LIGHTER_REPO:-416rehman/Lighter}"
+PAGES_BASE="${LIGHTER_PAGES_BASE:-https://blog.ahmadz.ai/Lighter}"
 VERSION=""
 MODE="auto"
 
 usage() {
   cat <<'EOF'
-Install Lighter from GitHub Releases (verifies SHA-256 before installing).
+Install Lighter via APT/DNF repositories or verified GitHub Releases.
 
 Usage:
   install.sh [options]
@@ -68,6 +69,17 @@ die() {
 
 need_cmd() {
   command -v "$1" >/dev/null 2>&1
+}
+
+url_ok() {
+  url="$1"
+  if need_cmd curl; then
+    curl -fsSLI --proto '=https' --tlsv1.2 "$url" >/dev/null 2>&1
+  elif need_cmd wget; then
+    wget --spider -q "$url" >/dev/null 2>&1
+  else
+    return 1
+  fi
 }
 
 fetch_to() {
@@ -185,14 +197,46 @@ if [ "$MODE" = "appimage" ] && [ "$OS_KIND" != "linux" ]; then
   die "--appimage is only supported on Linux"
 fi
 
+TMPDIR=$(mktemp -d 2>/dev/null || mktemp -d -t lighter-install)
+trap 'rm -rf "$TMPDIR"' EXIT INT TERM
+
+# Prefer the signed APT or RPM repository when available for automatic upgrades.
+if [ "$OS_KIND" = "linux" ] && [ "$MODE" = "auto" ] && [ -z "$VERSION" ]; then
+  if need_cmd apt-get && need_cmd dpkg && url_ok "$PAGES_BASE/apt/lighter.gpg"; then
+    say "Configuring signed Lighter APT repository..."
+    fetch_to "$PAGES_BASE/apt/lighter.gpg" "$TMPDIR/lighter.gpg"
+    printf 'deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/lighter.gpg] %s/apt stable main\n' "$PAGES_BASE" > "$TMPDIR/lighter.list"
+    run_root install -Dm644 "$TMPDIR/lighter.gpg" /usr/share/keyrings/lighter.gpg
+    run_root install -Dm644 "$TMPDIR/lighter.list" /etc/apt/sources.list.d/lighter.list
+    run_root apt-get update
+    run_root apt-get install -y lighter-app
+    say "Installed lighter-app via APT (updates automatically with apt upgrade)."
+    exit 0
+  elif need_cmd dnf && url_ok "$PAGES_BASE/rpm/lighter-app.repo"; then
+    say "Configuring signed Lighter DNF repository..."
+    fetch_to "$PAGES_BASE/rpm/lighter-app.repo" "$TMPDIR/lighter-app.repo"
+    run_root install -Dm644 "$TMPDIR/lighter-app.repo" /etc/yum.repos.d/lighter-app.repo
+    run_root dnf install -y lighter-app
+    say "Installed lighter-app via DNF (updates automatically with dnf upgrade)."
+    exit 0
+  elif need_cmd zypper && url_ok "$PAGES_BASE/rpm/lighter-app.repo"; then
+    say "Configuring signed Lighter Zypper repository..."
+    fetch_to "$PAGES_BASE/rpm/RPM-GPG-KEY-lighter" "$TMPDIR/RPM-GPG-KEY-lighter"
+    fetch_to "$PAGES_BASE/rpm/lighter-app.repo" "$TMPDIR/lighter-app.repo"
+    run_root rpm --import "$TMPDIR/RPM-GPG-KEY-lighter"
+    run_root install -Dm644 "$TMPDIR/lighter-app.repo" /etc/zypp/repos.d/lighter-app.repo
+    run_root zypper --gpg-auto-import-keys refresh lighter-app
+    run_root zypper install -y lighter-app
+    say "Installed lighter-app via Zypper."
+    exit 0
+  fi
+fi
+
 if [ -z "$VERSION" ]; then
   VERSION=$(resolve_latest_version)
 fi
 TAG="v$VERSION"
 BASE_URL="https://github.com/$REPO/releases/download/$TAG"
-
-TMPDIR=$(mktemp -d 2>/dev/null || mktemp -d -t lighter-install)
-trap 'rm -rf "$TMPDIR"' EXIT INT TERM
 
 say "Installing Lighter $VERSION ($OS_KIND/$ARCH_GNU)..."
 
@@ -280,7 +324,7 @@ elif need_cmd zypper; then
   say "Installed package lighter-app via zypper."
 else
   if [ -f /etc/arch-release ]; then
-    say "Tip: Arch users can also build a slim native package (with system ffmpeg/qpdf) via packaging/arch/PKGBUILD."
+    say "Tip: Arch users can build from source with packaging/arch/PKGBUILD or install lighter-app / lighter-app-bin from the AUR."
   fi
   install_tarball "lighter-$VERSION-linux-$ARCH_GNU.tar.xz"
 fi

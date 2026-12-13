@@ -18,7 +18,13 @@ The examples use version 1.0.0. Substitute your downloaded version. A matching d
 
 Use Windows 10 version 1809 or later. Find **System type** in **Settings → System → About**. Choose x64 on an Intel or AMD PC. Native Explorer integration on an ARM PC requires a separate ARM64 build.
 
-* Open the MSI to install for your account. For all users see [managed deployment](ENTERPRISE.md). Start Lighter from the Start menu. Open a new terminal to pick up the PATH change.
+* Install via Winget or Scoop:
+  ```powershell
+  winget install 416rehman.Lighter
+  # or portable via Scoop:
+  scoop install https://raw.githubusercontent.com/416rehman/Lighter/main/packaging/scoop/lighter.json
+  ```
+* Or open the MSI from [GitHub Releases](https://github.com/416rehman/Lighter/releases/latest) to install for your account. For all users see [managed deployment](ENTERPRISE.md). Start Lighter from the Start menu. Open a new terminal to pick up the PATH change.
 * To run without installing, extract the **entire** portable ZIP to a permanent folder and launch `lighter-app.exe`. The portable copy leaves Explorer unchanged. Choose the MSI for Explorer integration.
 * After installation, choose **Make Lighter** on supported files or folders. Windows 11 can show the entry in the main menu. Registration signs the included shell package locally. If policy prevents registration, check **Show more options**. Run `lighter shell status` to see which integration is available.
 * The installer has no commercial publisher signature. SmartScreen may show a warning. Review the file and its provenance before deciding whether to proceed. Smart App Control and organization policy may block the executable or its workers entirely. Leave protections in place and consult your administrator if blocked.
@@ -27,7 +33,7 @@ To upgrade, close Lighter and install the newer MSI in the same scope. Remove it
 
 ## macOS
 
-The universal DMG is for Intel and Apple silicon on macOS 12 or later. Open it and drag Lighter to Applications, or to your own `~/Applications` folder. Eject the image and launch the installed copy. Lighter is ad-hoc signed and has no Apple notarization. If macOS cannot verify it, review the provenance, then use **System Settings → Privacy & Security → Open Anyway** if appropriate for your computer.
+The universal DMG (or `brew install --cask 416rehman/tap/lighter`) is for Intel and Apple silicon on macOS 12 or later. Download from [GitHub Releases](https://github.com/416rehman/Lighter/releases/latest), open the DMG, and drag Lighter to Applications, or to your own `~/Applications` folder. Eject the image and launch the installed copy. Lighter is ad-hoc signed and has no Apple notarization. If macOS cannot verify it, review the provenance, then use **System Settings → Privacy & Security → Open Anyway** if appropriate for your computer.
 
 Drop files on the Dock icon or use **Finder → Services → Make Lighter**. Use the app menu's **Install Command Line Tool…** for terminal access. Alternatively unpack `lighter-1.0.0-macos-universal.tar.xz` with `tar -xf` and run `./lighter` in the extracted folder. Keep `lighter-app` beside it for SVG and WebAssembly processing, even on a headless machine.
 
@@ -35,15 +41,15 @@ To upgrade, quit and replace the app or extract the new tarball to a new folder.
 
 ## Linux
 
-### Quick install (auto-detects distro, verifies SHA-256)
+### Quick install (configures APT/DNF repo or installs verified release asset)
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/416rehman/Lighter/main/scripts/install.sh | sh
 ```
 
-Pass `--user` for a rootless home installation under `~/.local/lib/lighter`, or `--appimage` to install the AppImage into `~/.local/bin`.
+When the signed APT or RPM repository on GitHub Pages is active, the script configures it automatically so future updates come through `sudo apt upgrade` or `sudo dnf upgrade`. Otherwise it downloads and verifies the `.deb` or `.rpm` from [GitHub Releases](https://github.com/416rehman/Lighter/releases/latest). Pass `--user` for a rootless home installation under `~/.local/lib/lighter`, or `--appimage` to install the AppImage into `~/.local/bin`.
 
-### Native packages (Debian, Ubuntu, Fedora, RHEL, openSUSE)
+### Signed APT / DNF repositories & native packages (Debian, Ubuntu, Fedora, RHEL, openSUSE)
 
 The native packages target glibc 2.28 or later on `x86_64` and `aarch64`. Check with `uname -m` and `getconf GNU_LIBC_VERSION`. Use `amd64` for Debian/Ubuntu on x86_64 and `arm64` on aarch64.
 
@@ -51,10 +57,18 @@ The native packages target glibc 2.28 or later on `x86_64` and `aarch64`. Check 
 > The package is named **`lighter-app`** (rather than `lighter`) because Debian and Ubuntu repositories already ship an unrelated `lighter` package that installs `/usr/bin/lighter`. Both binaries (`lighter` and `lighter-app`) are included in `lighter-app`.
 
 ```sh
-# Debian / Ubuntu / Linux Mint / Pop!_OS
+# Debian / Ubuntu (signed APT repository, enables apt upgrade)
+curl -fsSL https://blog.ahmadz.ai/Lighter/apt/lighter.gpg | sudo tee /usr/share/keyrings/lighter.gpg >/dev/null
+echo "deb [arch=amd64,arm64 signed-by=/usr/share/keyrings/lighter.gpg] https://blog.ahmadz.ai/Lighter/apt stable main" | sudo tee /etc/apt/sources.list.d/lighter.list >/dev/null
+sudo apt update && sudo apt install -y lighter-app
+
+# Or install a downloaded .deb / .rpm directly from GitHub Releases
 sudo apt install ./lighter-app_1.0.0-1_amd64.deb
 
 # Fedora / RHEL / AlmaLinux / Rocky
+sudo dnf config-manager addrepo --from-repofile=https://blog.ahmadz.ai/Lighter/rpm/lighter-app.repo
+sudo dnf install -y lighter-app
+# or local .rpm:
 sudo dnf install --disablerepo='*' --setopt=install_weak_deps=False ./lighter-app-1.0.0-1.x86_64.rpm
 
 # openSUSE

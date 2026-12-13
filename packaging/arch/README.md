@@ -9,6 +9,18 @@ Two `PKGBUILD` recipes live here:
 
 Both recipes name the package `lighter-app` (providing and conflicting with `lighter`) and install the CLI, desktop app, sandboxed workers, GNOME Files extension, and desktop/file-manager integrations into `/usr/lib/lighter/` with symlinks in `/usr/bin/`.
 
+## AUR installation
+
+When published to the Arch User Repository, install either package with your AUR helper:
+
+```sh
+yay -S lighter-app       # slim source build using system ffmpeg + qpdf
+# or
+yay -S lighter-app-bin   # prebuilt self-contained bundle
+```
+
+New releases are pushed automatically via `.github/workflows/publish-packages.yml` when `AUR_SSH_PRIVATE_KEY` is configured.
+
 ## Build and install locally
 
 ### Slim source build (uses system `ffmpeg` and `qpdf`)

@@ -1,0 +1,388 @@
+name: Publish packages
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (defaults to latest release)
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-packages-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
+      is_stable: ${{ steps.tag.outputs.is_stable }}
+    steps:
+      - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          tag="$INPUT_TAG"
+          if [ -z "$tag" ] && [ -n "${GITHUB_EVENT_PATH:-}" ]; then
+            tag=$(jq -r '.release.tag_name // empty' "$GITHUB_EVENT_PATH")
+          fi
+          if [ -z "$tag" ]; then
+            tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 1 --json tagName --jq '.[0].tagName // empty')
+          fi
+          if [ -z "$tag" ]; then
+            echo "::error::No release tag found."
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "is_stable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Skipping package manager updates for non-stable tag '$tag'." >> "$GITHUB_STEP_SUMMARY"
+            echo "is_stable=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  apt-and-rpm:
+    needs: resolve
+    if: needs.resolve.outputs.is_stable == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: gpg_check
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APT_GPG_PRIVATE_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "APT/RPM publishing skipped: set the \`APT_GPG_PRIVATE_KEY\` repository secret to publish signed APT and DNF repositories on GitHub Pages." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Configure GitHub Pages
+        id: pages
+        if: steps.gpg_check.outputs.enabled == 'true'
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+      - name: Build signed APT and RPM repositories
+        if: steps.gpg_check.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils createrepo-c rpm
+
+          mkdir -p pkg site/apt/pool/main/l/lighter-app \
+            site/apt/dists/stable/main/binary-amd64 \
+            site/apt/dists/stable/main/binary-arm64 \
+            site/rpm
+
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir pkg \
+            -p "lighter-app_*.deb" -p "lighter-app-*.rpm"
+
+          GNUPGHOME="$RUNNER_TEMP/gnupg"
+          export GNUPGHOME
+          mkdir -p "$GNUPGHOME"
+          chmod 700 "$GNUPGHOME"
+
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" > "$RUNNER_TEMP/key.asc"
+          if [ -n "$APT_GPG_PASSPHRASE" ]; then
+            printf '%s' "$APT_GPG_PASSPHRASE" > "$RUNNER_TEMP/passphrase"
+            chmod 600 "$RUNNER_TEMP/passphrase"
+            gpg --batch --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/passphrase" --import "$RUNNER_TEMP/key.asc"
+            gpg_sign=(gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/passphrase")
+          else
+            gpg --batch --import "$RUNNER_TEMP/key.asc"
+            gpg_sign=(gpg --batch --yes)
+          fi
+
+          key_id=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')
+          if [ -z "$key_id" ]; then
+            echo "::error::Failed to read GPG key fingerprint from APT_GPG_PRIVATE_KEY."
+            exit 1
+          fi
+
+          gpg --export "$key_id" > site/apt/lighter.gpg
+          gpg --armor --export "$key_id" > site/rpm/RPM-GPG-KEY-lighter
+
+          cp pkg/*.deb site/apt/pool/main/l/lighter-app/
+          (
+            cd site/apt
+            for arch in amd64 arm64; do
+              dpkg-scanpackages --multiversion --arch "$arch" pool > "dists/stable/main/binary-$arch/Packages"
+              gzip -9 -k -f "dists/stable/main/binary-$arch/Packages"
+            done
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="Lighter" \
+              -o APT::FTPArchive::Release::Label="Lighter" \
+              -o APT::FTPArchive::Release::Suite="stable" \
+              -o APT::FTPArchive::Release::Codename="stable" \
+              -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
+              -o APT::FTPArchive::Release::Components="main" \
+              release dists/stable > dists/stable/Release
+            "${gpg_sign[@]}" -abs -u "$key_id" -o dists/stable/Release.gpg dists/stable/Release
+            "${gpg_sign[@]}" --clearsign -u "$key_id" -o dists/stable/InRelease dists/stable/Release
+          )
+
+          cp pkg/*.rpm site/rpm/
+          {
+            echo "%_signature gpg"
+            echo "%_gpg_name $key_id"
+            if [ -n "$APT_GPG_PASSPHRASE" ]; then
+              echo "%__gpg_sign_cmd %{__gpg} gpg --batch --no-verbose --no-armor --pinentry-mode loopback --passphrase-file $RUNNER_TEMP/passphrase -u \"%{_gpg_name}\" -sbo %{__signature_filename} %{__plaintext_filename}"
+            else
+              echo "%__gpg_sign_cmd %{__gpg} gpg --batch --no-verbose --no-armor -u \"%{_gpg_name}\" -sbo %{__signature_filename} %{__plaintext_filename}"
+            fi
+          } > "$HOME/.rpmmacros"
+          rpmsign --addsign site/rpm/*.rpm
+          createrepo_c site/rpm
+          "${gpg_sign[@]}" --armor --detach-sign -u "$key_id" \
+            -o site/rpm/repodata/repomd.xml.asc site/rpm/repodata/repomd.xml
+
+          owner_lower=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          repo_name="${GITHUB_REPOSITORY#*/}"
+          base_url="${PAGES_BASE_URL:-https://${owner_lower}.github.io/${repo_name}}"
+          base_url="${base_url%/}"
+          base_url="${base_url#https://}"
+          base_url="https://${base_url#http://}"
+
+          cat > site/rpm/lighter-app.repo <<EOF
+          [lighter-app]
+          name=Lighter
+          baseurl=${base_url}/rpm
+          enabled=1
+          gpgcheck=1
+          repo_gpgcheck=1
+          gpgkey=${base_url}/rpm/RPM-GPG-KEY-lighter
+          EOF
+
+          cat > site/index.html <<EOF
+          <!doctype html>
+          <meta charset="utf-8">
+          <meta http-equiv="refresh" content="0; url=https://github.com/${GITHUB_REPOSITORY}">
+          <title>Lighter Package Repository</title>
+          <p>Package repository for <a href="https://github.com/${GITHUB_REPOSITORY}">Lighter</a>.</p>
+          EOF
+      - name: Upload GitHub Pages artifact
+        if: steps.gpg_check.outputs.enabled == 'true'
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: site
+      - name: Deploy GitHub Pages
+        id: deployment
+        if: steps.gpg_check.outputs.enabled == 'true'
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+
+  aur:
+    needs: resolve
+    if: needs.resolve.outputs.is_stable == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: aur_check
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          if [ -n "$AUR_SSH_PRIVATE_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "AUR publishing skipped: set \`AUR_SSH_PRIVATE_KEY\` in repository secrets to push \`lighter-app\` and \`lighter-app-bin\` to the AUR." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Update and push AUR packages
+        if: steps.aur_check.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+          AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP" -p SHA256SUMS
+          src_url="https://github.com/$GITHUB_REPOSITORY/archive/refs/tags/$TAG.tar.gz"
+          curl -fsSL "$src_url" -o "$RUNNER_TEMP/src.tar.gz"
+          src_sha=$(sha256sum "$RUNNER_TEMP/src.tar.gz" | awk '{print $1}')
+          x64_sha=$(awk -v f="lighter-$VERSION-linux-x86_64.tar.xz" '{name=$2; sub(/^\*/, "", name); if (name==f) {print $1; exit}}' "$RUNNER_TEMP/SHA256SUMS")
+          arm_sha=$(awk -v f="lighter-$VERSION-linux-aarch64.tar.xz" '{name=$2; sub(/^\*/, "", name); if (name==f) {print $1; exit}}' "$RUNNER_TEMP/SHA256SUMS")
+          test -n "$src_sha" && test -n "$x64_sha" && test -n "$arm_sha"
+
+          mkdir -p "$HOME/.ssh"
+          chmod 700 "$HOME/.ssh"
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$HOME/.ssh/aur_key"
+          chmod 600 "$HOME/.ssh/aur_key"
+          ssh-keyscan -H aur.archlinux.org >> "$HOME/.ssh/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/aur_key -o IdentitiesOnly=yes"
+
+          git config --global user.name "${AUR_USERNAME:-$GITHUB_REPOSITORY_OWNER}"
+          git config --global user.email "${AUR_EMAIL:-${GITHUB_REPOSITORY_OWNER}@users.noreply.github.com}"
+
+          publish_aur() {
+            pkg="$1"
+            src_pkgbuild="$2"
+            dir="$RUNNER_TEMP/$pkg"
+            git clone "ssh://aur@aur.archlinux.org/${pkg}.git" "$dir"
+            cp "$src_pkgbuild" "$dir/PKGBUILD"
+            sed -i "s/^pkgver=.*/pkgver=${VERSION}/" "$dir/PKGBUILD"
+            sed -i "s/^pkgrel=.*/pkgrel=1/" "$dir/PKGBUILD"
+            if [ "$pkg" = "lighter-app" ]; then
+              sed -i "s/^sha256sums=.*/sha256sums=('${src_sha}')/" "$dir/PKGBUILD"
+            else
+              sed -i "s/^sha256sums_x86_64=.*/sha256sums_x86_64=('${x64_sha}')/" "$dir/PKGBUILD"
+              sed -i "s/^sha256sums_aarch64=.*/sha256sums_aarch64=('${arm_sha}')/" "$dir/PKGBUILD"
+            fi
+            chmod 777 "$dir"
+            docker run --rm -v "$dir:/pkg" -w /pkg archlinux:base-devel \
+              bash -c 'useradd -m b && chown -R b:b /pkg && su b -c "makepkg --printsrcinfo > /pkg/.SRCINFO"'
+            (
+              cd "$dir"
+              git add PKGBUILD .SRCINFO
+              if ! git diff --cached --quiet; then
+                git commit -m "Update ${pkg} to ${VERSION}"
+                git push origin HEAD:master
+              fi
+            )
+          }
+
+          publish_aur lighter-app packaging/arch/PKGBUILD
+          publish_aur lighter-app-bin packaging/arch/PKGBUILD-bin
+
+  homebrew:
+    needs: resolve
+    if: needs.resolve.outputs.is_stable == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: tap_check
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -n "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Homebrew publishing skipped: set \`HOMEBREW_TAP_TOKEN\` in repository secrets to update \`${GITHUB_REPOSITORY_OWNER}/homebrew-tap\`." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Update Homebrew tap cask
+        if: steps.tap_check.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP" -p SHA256SUMS
+          dmg_sha=$(awk -v f="Lighter-$VERSION-universal.dmg" '{name=$2; sub(/^\*/, "", name); if (name==f) {print $1; exit}}' "$RUNNER_TEMP/SHA256SUMS")
+          test -n "$dmg_sha"
+
+          tap_dir="$RUNNER_TEMP/homebrew-tap"
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${GITHUB_REPOSITORY_OWNER}/homebrew-tap.git" "$tap_dir"
+          mkdir -p "$tap_dir/Casks"
+          cp packaging/homebrew/Casks/lighter.rb "$tap_dir/Casks/lighter.rb"
+          sed -i "s/version \".*\"/version \"${VERSION}\"/" "$tap_dir/Casks/lighter.rb"
+          sed -i "s/sha256 .*/sha256 \"${dmg_sha}\"/" "$tap_dir/Casks/lighter.rb"
+
+          cd "$tap_dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/lighter.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "Update lighter to ${VERSION}"
+            git push origin HEAD:main
+          fi
+
+  scoop:
+    needs: resolve
+    if: needs.resolve.outputs.is_stable == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Update Scoop manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP" -p SHA256SUMS
+          export VERSION
+          export SUMS_FILE="$RUNNER_TEMP/SHA256SUMS"
+          export REPO="$GITHUB_REPOSITORY"
+          python3 - <<'PY'
+          import json, os, pathlib
+
+          ver = os.environ["VERSION"]
+          repo = os.environ["REPO"]
+          sums = {}
+          for line in pathlib.Path(os.environ["SUMS_FILE"]).read_text(encoding="utf-8").splitlines():
+              parts = line.split(None, 1)
+              if len(parts) == 2:
+                  sums[parts[1].lstrip("*")] = parts[0]
+
+          x64 = f"Lighter-{ver}-x64-portable.zip"
+          arm64 = f"Lighter-{ver}-arm64-portable.zip"
+          path = pathlib.Path("packaging/scoop/lighter.json")
+          data = json.loads(path.read_text(encoding="utf-8"))
+          data["version"] = ver
+          data["architecture"]["64bit"]["url"] = f"https://github.com/{repo}/releases/download/v{ver}/{x64}"
+          data["architecture"]["64bit"]["hash"] = sums[x64]
+          data["architecture"]["arm64"]["url"] = f"https://github.com/{repo}/releases/download/v{ver}/{arm64}"
+          data["architecture"]["arm64"]["hash"] = sums[arm64]
+          path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packaging/scoop/lighter.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Update Scoop manifest to ${VERSION} [skip ci]"
+            git push origin HEAD:main
+          fi
+
+  winget:
+    needs: resolve
+    if: needs.resolve.outputs.is_stable == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - id: winget_check
+        env:
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -n "$WINGET_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Winget publishing skipped: set \`WINGET_TOKEN\` in repository secrets to submit \`416rehman.Lighter\` to winget-pkgs." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Submit to winget-pkgs
+        if: steps.winget_check.outputs.enabled == 'true'
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: 416rehman.Lighter
+          installers-regex: '^Lighter-.*-(x64|arm64)\.msi$'
+          release-tag: ${{ needs.resolve.outputs.tag }}
+          token: ${{ secrets.WINGET_TOKEN }}
