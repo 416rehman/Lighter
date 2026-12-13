@@ -1,0 +1,81 @@
+# Maintainer: The Lighter Authors <https://github.com/416rehman/Lighter>
+
+pkgname=lighter-app
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Make images, videos, documents and audio smaller without visible loss"
+arch=('x86_64' 'aarch64')
+url="https://github.com/416rehman/Lighter"
+license=('MIT' 'Apache-2.0' 'GPL-3.0-or-later')
+depends=('glibc' 'gcc-libs' 'ffmpeg' 'qpdf')
+makedepends=('cargo' 'clang' 'cmake')
+makedepends_x86_64=('nasm')
+optdepends=(
+  'vulkan-icd-loader: GPU rendering for the desktop app'
+  'wayland: Wayland desktop window support'
+  'libxkbcommon: Wayland and X11 keyboard support'
+  'libxkbcommon-x11: X11 keyboard support'
+  'fontconfig: system font fallback'
+  'nautilus: Make Lighter context menu in GNOME Files'
+  'dolphin: Make Lighter context menu in Dolphin'
+  'nemo: Make Lighter context menu in Nemo'
+  'thunar: Make Lighter custom action in Thunar'
+)
+provides=('lighter')
+conflicts=('lighter')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "Lighter-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  cargo fetch --locked --target "$(rustc --print host-tuple 2>/dev/null || rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd "Lighter-$pkgver"
+  export RUSTUP_TOOLCHAIN=stable
+  export CARGO_TARGET_DIR="$PWD/target"
+
+  # Build each executable in its own invocation so Cargo feature unification
+  # never leaks GPL engines into MIT/Apache binaries or Wasmtime into the CLI.
+  cargo build --frozen --profile dist-small -p lighter-cli --no-default-features --features bundled-host,system-codecs --bin lighter
+  cargo build --frozen --release -p lighter-ui --features system-codecs --bin lighter-app
+  cargo build --frozen --release -p lighter-worker --bin lighter-worker
+  cargo build --frozen --release -p lighter-worker-gpl --bin lighter-worker-gpl
+  cargo build --frozen --release -p lighter-shell-nautilus --lib
+}
+
+package() {
+  cd "Lighter-$pkgver"
+
+  install -Dm755 target/dist-small/lighter "$pkgdir/usr/lib/lighter/lighter"
+  install -Dm755 target/release/lighter-app "$pkgdir/usr/lib/lighter/lighter-app"
+  install -Dm755 target/release/lighter-worker "$pkgdir/usr/lib/lighter/lighter-worker"
+  install -Dm755 target/release/lighter-worker-gpl "$pkgdir/usr/lib/lighter/lighter-worker-gpl"
+  install -Dm755 target/release/libnautilus_lighter.so "$pkgdir/usr/lib/lighter/libnautilus-lighter.so"
+
+  install -d "$pkgdir/usr/bin"
+  ln -s ../lib/lighter/lighter "$pkgdir/usr/bin/lighter"
+  ln -s ../lib/lighter/lighter-app "$pkgdir/usr/bin/lighter-app"
+
+  install -d "$pkgdir/usr/lib/nautilus/extensions-4" "$pkgdir/usr/lib/nautilus/extensions-3.0"
+  ln -s ../../lighter/libnautilus-lighter.so "$pkgdir/usr/lib/nautilus/extensions-4/libnautilus-lighter.so"
+  ln -s ../../lighter/libnautilus-lighter.so "$pkgdir/usr/lib/nautilus/extensions-3.0/libnautilus-lighter.so"
+
+  while IFS= read -r -d '' file; do
+    rel="${file#packaging/linux/share/}"
+    install -Dm644 "$file" "$pkgdir/usr/share/$rel"
+  done < <(find packaging/linux/share -type f -print0)
+
+  install -Dm644 packaging/linux/system/etc/xdg/autostart/io.github.lighter_app.lighter-shell.desktop \
+    "$pkgdir/etc/xdg/autostart/io.github.lighter_app.lighter-shell.desktop"
+  install -Dm644 packaging/linux/system/usr/lib/systemd/system/lighter-serve.service \
+    "$pkgdir/usr/lib/systemd/system/lighter-serve.service"
+  install -Dm644 packaging/linux/system/usr/lib/systemd/user/lighter-serve.service \
+    "$pkgdir/usr/lib/systemd/user/lighter-serve.service"
+
+  install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+  install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+  install -Dm644 crates/lighter-worker-gpl/LICENSE "$pkgdir/usr/share/licenses/$pkgname/lighter-worker-gpl-LICENSE.txt"
+}

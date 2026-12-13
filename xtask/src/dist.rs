@@ -46,6 +46,9 @@ pub struct Args {
     /// signing certificate's subject
     #[arg(long, env = "LIGHTER_PUBLISHER", default_value = DEFAULT_PUBLISHER)]
     pub publisher: String,
+    /// Omit bundled FFmpeg, ffprobe and qpdf and resolve them from PATH at runtime
+    #[arg(long)]
+    pub system_codecs: bool,
 }
 
 pub fn run_dist(workspace: &Workspace, args: &Args) -> Result<()> {
@@ -113,14 +116,24 @@ fn dist_target(
     args: &Args,
 ) -> Result<()> {
     let started = std::time::Instant::now();
-    let prepared = tools::prepare(workspace, lock, cache, target, false)?;
+    let prepared = if args.system_codecs {
+        ui::note("system-codecs enabled: skipping bundled FFmpeg and qpdf (expects ffmpeg, ffprobe and qpdf on PATH)");
+        tools::PreparedTools {
+            dir: workspace.tools_dir(target),
+            target: target.clone(),
+            tools: Vec::new(),
+            files: Vec::new(),
+        }
+    } else {
+        tools::prepare(workspace, lock, cache, target, false)?
+    };
 
     // Licence policy first: it needs no build and fails in seconds.
     let exes = executables::for_target(target);
     let mut graphs = Vec::new();
     let mut violations = Vec::new();
     for exe in &exes {
-        let graph = Graph::resolve(workspace, exe.package, target)?;
+        let graph = Graph::resolve_for(workspace, exe.package, target, args.system_codecs)?;
         violations.extend(license::check(exe, target, &graph, metadata)?);
         graphs.push(graph);
     }
@@ -132,7 +145,14 @@ fn dist_target(
     let mut failed = Vec::new();
     for exe in &exes {
         let path = if exe.needs_nasm { build_path } else { &[] };
-        match exe.build(workspace, target, args.jobs, path, &[("LIGHTER_PUBLISHER", args.publisher.as_str())]) {
+        match exe.build_with_features(
+            workspace,
+            target,
+            args.jobs,
+            path,
+            &[("LIGHTER_PUBLISHER", args.publisher.as_str())],
+            args.system_codecs,
+        ) {
             Ok(file) => built.push((exe, file)),
             Err(e) => {
                 ui::error(&e);
@@ -177,8 +197,10 @@ fn dist_target(
         let file = exe.shipped_file(target);
         table.row(vec![file.clone(), ui::bytes(std::fs::metadata(dist.join(&file))?.len())]);
     }
-    let tools_size: u64 = prepared.files.iter().map(|f| f.size).sum();
-    table.row(vec!["tools/".to_owned(), ui::bytes(tools_size)]);
+    if !args.system_codecs {
+        let tools_size: u64 = prepared.files.iter().map(|f| f.size).sum();
+        table.row(vec!["tools/".to_owned(), ui::bytes(tools_size)]);
+    }
     println!("{target}");
     table.print();
     ui::status(

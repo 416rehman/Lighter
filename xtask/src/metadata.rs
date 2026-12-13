@@ -129,8 +129,12 @@ pub struct Graph {
 
 impl Graph {
     pub fn resolve(workspace: &Workspace, package: &str, target: &Target) -> Result<Graph> {
-        let full = tree(workspace, package, target, "normal,build")?;
-        let shipped = tree(workspace, package, target, "normal,no-proc-macro")?;
+        Self::resolve_for(workspace, package, target, false)
+    }
+
+    pub fn resolve_for(workspace: &Workspace, package: &str, target: &Target, system_codecs: bool) -> Result<Graph> {
+        let full = tree(workspace, package, target, "normal,build", system_codecs)?;
+        let shipped = tree(workspace, package, target, "normal,no-proc-macro", system_codecs)?;
         let mut graph = full;
         for (key, node) in &mut graph.nodes {
             node.shipped = shipped.nodes.contains_key(key);
@@ -167,19 +171,21 @@ impl Graph {
 
 const FORMAT: &str = "{p}|{l}|{f}";
 
-fn tree(workspace: &Workspace, package: &str, target: &Target, edges: &str) -> Result<Graph> {
-    let text = output(workspace.cargo("tree").args(crate::executables::distribution_features(package)).args([
-        "-p",
-        package,
-        "--target",
-        target.triple(),
-        "-e",
-        edges,
-        "--prefix",
-        "depth",
-        "--format",
-        FORMAT,
-    ]))?;
+fn tree(workspace: &Workspace, package: &str, target: &Target, edges: &str, system_codecs: bool) -> Result<Graph> {
+    let text = output(
+        workspace.cargo("tree").args(crate::executables::distribution_features_for(package, system_codecs)).args([
+            "-p",
+            package,
+            "--target",
+            target.triple(),
+            "-e",
+            edges,
+            "--prefix",
+            "depth",
+            "--format",
+            FORMAT,
+        ]),
+    )?;
     parse_tree(&text).with_context(|| format!("reading cargo tree for {package} ({target})"))
 }
 

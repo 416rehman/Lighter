@@ -93,8 +93,15 @@ pub const EXECUTABLES: [Executable; 6] = [
 
 /// Keep the SBOM, licence audit and cargo build on exactly the same feature set.
 pub fn distribution_features(package: &str) -> &'static [&'static str] {
-    match package {
-        "lighter-cli" => &["--no-default-features", "--features", "bundled-host"],
+    distribution_features_for(package, false)
+}
+
+/// Cargo feature flags for `package`, optionally enabling `system-codecs` fallback to `PATH`.
+pub fn distribution_features_for(package: &str, system_codecs: bool) -> &'static [&'static str] {
+    match (package, system_codecs) {
+        ("lighter-cli", false) => &["--no-default-features", "--features", "bundled-host"],
+        ("lighter-cli", true) => &["--no-default-features", "--features", "bundled-host,system-codecs"],
+        ("lighter-ui", true) => &["--features", "system-codecs"],
         _ => &[],
     }
 }
@@ -141,11 +148,24 @@ impl Executable {
         path_prefix: &[PathBuf],
         env: &[(&str, &str)],
     ) -> Result<PathBuf> {
+        self.build_with_features(workspace, target, jobs, path_prefix, env, false)
+    }
+
+    /// Same as [`Self::build`], with optional `system-codecs` feature forwarding.
+    pub fn build_with_features(
+        &self,
+        workspace: &Workspace,
+        target: &Target,
+        jobs: Option<u32>,
+        path_prefix: &[PathBuf],
+        env: &[(&str, &str)],
+        system_codecs: bool,
+    ) -> Result<PathBuf> {
         ui::status("Building", format!("{} ({}, {} profile)", self.name(), target, self.profile));
         let static_cxx = target.os()? == Os::Linux && matches!(self.package, "lighter-worker" | "lighter-worker-gpl");
         let mut cargo = workspace.cargo(if static_cxx { "rustc" } else { "build" });
         cargo.args(["-p", self.package, "--profile", self.profile, "--target", target.triple()]);
-        cargo.args(distribution_features(self.package));
+        cargo.args(distribution_features_for(self.package, system_codecs));
         match self.artifact {
             Artifact::Bin(name) => cargo.args(["--bin", name]),
             Artifact::Cdylib { .. } => cargo.arg("--lib"),
@@ -217,5 +237,17 @@ mod tests {
     fn only_the_gpl_worker_may_be_copyleft() {
         let copyleft: Vec<_> = EXECUTABLES.iter().filter(|e| !e.permissive).map(|e| e.package).collect();
         assert_eq!(copyleft, ["lighter-worker-gpl"]);
+    }
+
+    #[test]
+    fn system_codecs_features_keep_cli_and_ui_flags_distinct() {
+        assert_eq!(distribution_features("lighter-cli"), ["--no-default-features", "--features", "bundled-host"]);
+        assert_eq!(
+            distribution_features_for("lighter-cli", true),
+            ["--no-default-features", "--features", "bundled-host,system-codecs"]
+        );
+        assert!(distribution_features_for("lighter-ui", false).is_empty());
+        assert_eq!(distribution_features_for("lighter-ui", true), ["--features", "system-codecs"]);
+        assert!(distribution_features_for("lighter-worker", true).is_empty());
     }
 }

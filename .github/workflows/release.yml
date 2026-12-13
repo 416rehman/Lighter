@@ -139,10 +139,47 @@ jobs:
       - name: Publish the verified draft
         if: "!inputs.dry_run"
         run: |
+          ver="${TAG#v}"
           gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
           flags=(--latest)
           if [[ $TAG == *-* ]]; then flags=(--prerelease --latest=false); fi
+          sed \
+            -e "s|__TAG__|$TAG|g" \
+            -e "s|__VER__|$ver|g" \
+            -e "s|__REPO__|$GITHUB_REPOSITORY|g" \
+            -e "s|__LIGHTER_REPO__|$LIGHTER_REPOSITORY|g" \
+            > "$RUNNER_TEMP/release-notes.md" <<'EOF'
+          See [CHANGELOG.md](__LIGHTER_REPO__/blob/__TAG__/CHANGELOG.md) and the [installation guide](__LIGHTER_REPO__/blob/__TAG__/docs/INSTALL.md) for checksums, system requirements, and removal instructions.
+
+          ### Quick install (Linux / macOS)
+
+          ```sh
+          curl -fsSL https://raw.githubusercontent.com/__REPO__/__TAG__/scripts/install.sh | sh
+          ```
+
+          ### Downloads
+
+          | Platform | Package | Portable / Container |
+          | --- | --- | --- |
+          | Windows x64 / ARM64 | `Lighter-__VER__-x64.msi`, `Lighter-__VER__-arm64.msi` | `Lighter-__VER__-x64-portable.zip`, `Lighter-__VER__-arm64-portable.zip` |
+          | macOS Universal | `Lighter-__VER__-universal.dmg` | `lighter-__VER__-macos-universal.tar.xz` |
+          | Debian / Ubuntu | `lighter-app___VER__-1_amd64.deb`, `lighter-app___VER__-1_arm64.deb` | `Lighter-__VER__-x86_64.AppImage`, `Lighter-__VER__-aarch64.AppImage` |
+          | Fedora / RHEL / openSUSE | `lighter-app-__VER__-1.x86_64.rpm`, `lighter-app-__VER__-1.aarch64.rpm` | `lighter-__VER__-linux-x86_64.tar.xz`, `lighter-__VER__-linux-aarch64.tar.xz` |
+          | OCI Container | `lighter-__VER__-oci-amd64.tar`, `lighter-__VER__-oci-arm64.tar` | Load with `docker load -i` or `podman load -i` |
+
+          On Debian/Ubuntu, install with `sudo apt install ./lighter-app___VER__-1_amd64.deb` (named `lighter-app` to avoid conflicting with Debian's unrelated `lighter` package).
+
+          ### Verification & Source
+
+          Every asset is listed in `SHA256SUMS`, accompanied by a CycloneDX SBOM (`*.cdx.json`), and attested on public releases:
+
+          ```sh
+          gh attestation verify <FILE> --repo __REPO__
+          ```
+
+          Corresponding sources: `lighter-__VER__-src.tar.xz` and `lighter-__VER__-third-party-src.tar.xz`.
+          EOF
           gh release create "$TAG" --verify-tag --draft --title "Lighter $TAG" \
-            --notes "For offline installation and downloads see [Install]($LIGHTER_REPOSITORY/blob/$TAG/docs/INSTALL.md). Corresponding sources are attached as lighter-${TAG#v}-src.tar.xz and lighter-${TAG#v}-third-party-src.tar.xz."
+            --notes-file "$RUNNER_TEMP/release-notes.md"
           gh release upload "$TAG" "$ROOT/release/"*
           gh release edit "$TAG" --draft=false "${flags[@]}"

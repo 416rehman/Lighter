@@ -1,0 +1,72 @@
+# Maintainer: The Lighter Authors <https://github.com/416rehman/Lighter>
+
+pkgname=lighter-app-bin
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Make images, videos, documents and audio smaller without visible loss (prebuilt offline bundle)"
+arch=('x86_64' 'aarch64')
+url="https://github.com/416rehman/Lighter"
+license=('MIT' 'Apache-2.0' 'GPL-3.0-or-later')
+depends=('glibc' 'gcc-libs')
+optdepends=(
+  'vulkan-icd-loader: GPU rendering for the desktop app'
+  'wayland: Wayland desktop window support'
+  'libxkbcommon: Wayland and X11 keyboard support'
+  'libxkbcommon-x11: X11 keyboard support'
+  'fontconfig: system font fallback'
+  'nautilus: Make Lighter context menu in GNOME Files'
+  'dolphin: Make Lighter context menu in Dolphin'
+  'nemo: Make Lighter context menu in Nemo'
+  'thunar: Make Lighter custom action in Thunar'
+)
+provides=('lighter' 'lighter-app')
+conflicts=('lighter' 'lighter-app')
+options=('!strip')
+source_x86_64=("$url/releases/download/v$pkgver/lighter-$pkgver-linux-x86_64.tar.xz")
+source_aarch64=("$url/releases/download/v$pkgver/lighter-$pkgver-linux-aarch64.tar.xz")
+sha256sums_x86_64=('SKIP')
+sha256sums_aarch64=('SKIP')
+
+package() {
+  local root="lighter-$pkgver-linux-$CARCH"
+  cd "$srcdir/$root"
+
+  install -Dm755 lighter "$pkgdir/usr/lib/lighter/lighter"
+  install -Dm755 lighter-app "$pkgdir/usr/lib/lighter/lighter-app"
+  install -Dm755 lighter-worker "$pkgdir/usr/lib/lighter/lighter-worker"
+  install -Dm755 lighter-worker-gpl "$pkgdir/usr/lib/lighter/lighter-worker-gpl"
+  install -Dm755 libnautilus-lighter.so "$pkgdir/usr/lib/lighter/libnautilus-lighter.so"
+
+  while IFS= read -r -d '' entry; do
+    rel="${entry#./}"
+    if [ -L "$entry" ]; then
+      install -d "$pkgdir/usr/lib/lighter/$(dirname "$rel")"
+      cp -P "$entry" "$pkgdir/usr/lib/lighter/$rel"
+    elif [ -x "$entry" ]; then
+      install -Dm755 "$entry" "$pkgdir/usr/lib/lighter/$rel"
+    else
+      install -Dm644 "$entry" "$pkgdir/usr/lib/lighter/$rel"
+    fi
+  done < <(find ./tools \( -type f -o -type l \) -print0)
+
+  install -d "$pkgdir/usr/bin"
+  ln -s ../lib/lighter/lighter "$pkgdir/usr/bin/lighter"
+  ln -s ../lib/lighter/lighter-app "$pkgdir/usr/bin/lighter-app"
+
+  install -d "$pkgdir/usr/lib/nautilus/extensions-4" "$pkgdir/usr/lib/nautilus/extensions-3.0"
+  ln -s ../../lighter/libnautilus-lighter.so "$pkgdir/usr/lib/nautilus/extensions-4/libnautilus-lighter.so"
+  ln -s ../../lighter/libnautilus-lighter.so "$pkgdir/usr/lib/nautilus/extensions-3.0/libnautilus-lighter.so"
+
+  while IFS= read -r -d '' file; do
+    rel="${file#./share/}"
+    install -Dm644 "$file" "$pkgdir/usr/share/$rel"
+  done < <(find ./share -type f -print0)
+
+  install -Dm644 LICENSE-MIT "$pkgdir/usr/share/licenses/$pkgname/LICENSE-MIT"
+  install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/$pkgname/LICENSE-APACHE"
+  install -Dm644 THIRD_PARTY_NOTICES.txt "$pkgdir/usr/share/licenses/$pkgname/THIRD_PARTY_NOTICES.txt"
+  while IFS= read -r -d '' file; do
+    rel="${file#./licenses/}"
+    install -Dm644 "$file" "$pkgdir/usr/share/licenses/$pkgname/licenses/$rel"
+  done < <(find ./licenses -type f -print0)
+}
