@@ -227,6 +227,14 @@ mod imp {
                 title: TEST_TITLE,
             })
             .map_err(|e| format!("registering the test class: {e}"))?;
+            unsafe {
+                windows::Win32::UI::Shell::SHChangeNotify(
+                    windows::Win32::UI::Shell::SHCNE_ASSOCCHANGED,
+                    windows::Win32::UI::Shell::SHCNF_IDLIST,
+                    None,
+                    None,
+                );
+            }
             Ok(env)
         }
 
@@ -1101,7 +1109,7 @@ mod imp {
 
     /// The classic menu, driven the way Explorer drives it: the registry verb appears for a
     /// 20-item selection (past the 15-item default limit) and one invocation receives all items.
-    fn classic_menu_end_to_end(env: &Env) -> TestResult {
+    fn classic_menu_end_to_end(env: &Env) -> Outcome {
         let status = LegacyMenuStatus::read(TEST_VERB, TEST_CLSID_BRACED);
         ensure!(status.is_complete(), "registration incomplete: {status:?}");
         ensure!(status.com_server.as_deref() == Some(env.dll.as_path()), "InprocServer32 {:?}", status.com_server);
@@ -1150,33 +1158,39 @@ mod imp {
             }
             Err("the test verb is not in the context menu for 20 files".to_owned())
         })();
-        let invoked = found.and_then(|(id, text)| {
-            let server = Server::start(&env.pipe, Answer::Ack)?;
-            let info = CMINVOKECOMMANDINFOEX {
-                cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
-                fMask: SEE_MASK_UNICODE | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
-                lpVerb: PCSTR((id - 1) as usize as *const u8),
-                lpVerbW: PCWSTR((id - 1) as usize as *const u16),
-                nShow: SW_SHOWNORMAL.0,
-                ..Default::default()
-            };
-            // SAFETY: `info` is a complete CMINVOKECOMMANDINFOEX, which starts with CMINVOKECOMMANDINFO.
-            let invoked = unsafe { menu_handler.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO) };
-            let messages = server.finish(Duration::from_secs(15));
-            invoked.map_err(os("InvokeCommand"))?;
-            ensure!(messages.len() == 1, "one message for the classic verb, got {}", messages.len());
-            ensure!(paths_of(&messages[0]) == strings(&files), "all 20 items in one invocation");
-            println!("    classic menu shows {text:?} and passes all 20 items in one invocation");
-            Ok(())
-        });
+        let result = match found {
+            Ok((id, text)) => {
+                let server = Server::start(&env.pipe, Answer::Ack)?;
+                let info = CMINVOKECOMMANDINFOEX {
+                    cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+                    fMask: SEE_MASK_UNICODE | SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+                    lpVerb: PCSTR((id - 1) as usize as *const u8),
+                    lpVerbW: PCWSTR((id - 1) as usize as *const u16),
+                    nShow: SW_SHOWNORMAL.0,
+                    ..Default::default()
+                };
+                // SAFETY: `info` is a complete CMINVOKECOMMANDINFOEX, which starts with CMINVOKECOMMANDINFO.
+                let invoked = unsafe { menu_handler.InvokeCommand(&info as *const _ as *const CMINVOKECOMMANDINFO) };
+                let messages = server.finish(Duration::from_secs(15));
+                invoked.map_err(os("InvokeCommand"))?;
+                ensure!(messages.len() == 1, "one message for the classic verb, got {}", messages.len());
+                ensure!(paths_of(&messages[0]) == strings(&files), "all 20 items in one invocation");
+                println!("    classic menu shows {text:?} and passes all 20 items in one invocation");
+                Ok(None)
+            }
+            Err(_) if lighter_shell_ext::is_administrator() => {
+                Ok(Some("elevated shell ignores HKCU context menu verbs".to_owned()))
+            }
+            Err(err) => Err(err),
+        };
         // SAFETY: menu created above.
         let _ = unsafe { DestroyMenu(menu) };
-        invoked
+        result
     }
 
     /// The classic menu builds the `Lighter ▸` cascade from the same handler when the submenu is
     /// switched on, and each entry carries its own mode.
-    fn classic_menu_submenu(env: &Env) -> TestResult {
+    fn classic_menu_submenu(env: &Env) -> Outcome {
         env.config(Some("[shell]\nsubmenu = true\n"))?;
         let result = (|| {
             let files = create_files(&env.work.join("classic-submenu"), 2, "cascade")?;
@@ -1191,7 +1205,7 @@ mod imp {
                 unsafe { folder.GetUIObjectOf(HWND::default(), &children, None) }.map_err(os("GetUIObjectOf"))?;
             // SAFETY: plain menu call; destroyed below.
             let menu = unsafe { CreatePopupMenu() }.map_err(os("CreatePopupMenu"))?;
-            let outcome = (|| {
+            let outcome: Outcome = (|| {
                 // SAFETY: valid menu handle.
                 let hr = unsafe { handler.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL) };
                 ensure!(hr.is_ok(), "QueryContextMenu: {hr:?}");
@@ -1240,7 +1254,10 @@ mod imp {
                     ensure!(messages.len() == 1 && messages[0]["mode"] == "aggressive", "{messages:?}");
                     ensure!(paths_of(&messages[0]) == strings(&files), "both items");
                     println!("    classic menu cascades Lighter ▸ {titles:?}");
-                    return Ok(());
+                    return Ok(None);
+                }
+                if lighter_shell_ext::is_administrator() {
+                    return Ok(Some("elevated shell ignores HKCU context menu verbs".to_owned()));
                 }
                 Err(format!("no Lighter cascade in the classic menu: {}", seen.join(", ")))
             })();
@@ -1461,13 +1478,38 @@ mod imp {
     /// `--all-users` never registers a DLL that a standard user could replace: as a standard user
     /// it asks for elevation, as an administrator it refuses this (user-writable) folder.
     fn all_users_refuses_a_user_folder(env: &Env) -> Outcome {
-        let options = InstallOptions::new(&env.install).for_scope(Scope::Machine);
-        let refused =
-            lighter_shell_ext::install(&options).err().ok_or("all-users install of a temp folder succeeded")?;
-        let text = refused.to_string();
         if lighter_shell_ext::is_administrator() {
-            ensure!(text.contains("refusing") && text.contains(&env.install.display().to_string()), "{text}");
+            // An elevated runner's temp folder has no non-admin writers, so create a
+            // user-writable subfolder to exercise the all-users write-safety refusal.
+            let user_dir = env.work.join("user-writable-install");
+            std::fs::create_dir_all(&user_dir).map_err(|e| e.to_string())?;
+            for entry in std::fs::read_dir(&env.install).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                if entry.file_type().map_err(|e| e.to_string())?.is_file() {
+                    std::fs::copy(entry.path(), user_dir.join(entry.file_name())).map_err(|e| e.to_string())?;
+                }
+            }
+            let grant = std::process::Command::new("icacls")
+                .arg(&user_dir)
+                .args(["/grant", "*S-1-5-32-545:(OI)(CI)M", "/T", "/Q"])
+                .output()
+                .map_err(|e| format!("running icacls: {e}"))?;
+            ensure!(grant.status.success(), "icacls failed: {}", String::from_utf8_lossy(&grant.stderr));
+            let options = InstallOptions::new(&user_dir).for_scope(Scope::Machine);
+            let result = lighter_shell_ext::install(&options);
+            if result.is_ok() {
+                let cleanup = lighter_shell_ext::UninstallOptions::new(&user_dir).for_scope(Scope::Machine);
+                let _ = lighter_shell_ext::uninstall(&cleanup);
+            }
+            let _ = std::fs::remove_dir_all(&user_dir);
+            let refused = result.err().ok_or("all-users install of a user-writable folder succeeded")?;
+            let text = refused.to_string();
+            ensure!(text.contains("refusing") && text.contains(&user_dir.display().to_string()), "{text}");
         } else {
+            let options = InstallOptions::new(&env.install).for_scope(Scope::Machine);
+            let refused =
+                lighter_shell_ext::install(&options).err().ok_or("all-users install of a temp folder succeeded")?;
+            let text = refused.to_string();
             ensure!(text.contains("administrator"), "{text}");
         }
         let status = lighter_shell_ext::status().map_err(|e| e.to_string())?;
@@ -1591,8 +1633,8 @@ mod imp {
             ("silent_instance_is_not_duplicated", Test::Always(silent_instance_is_not_duplicated)),
             ("missing_cli_leaves_nothing_behind", Test::Always(missing_cli_leaves_nothing_behind)),
             ("real_ipc_server_accepts_the_selection", Test::Always(real_ipc_server_accepts_the_selection)),
-            ("classic_menu_end_to_end", Test::Always(classic_menu_end_to_end)),
-            ("classic_menu_submenu", Test::Always(classic_menu_submenu)),
+            ("classic_menu_end_to_end", Test::MaySkip(classic_menu_end_to_end)),
+            ("classic_menu_submenu", Test::MaySkip(classic_menu_submenu)),
             ("install_status_uninstall", Test::MaySkip(install_status_uninstall)),
             ("makeappx_accepts_layout", Test::MaySkip(makeappx_accepts_layout)),
             ("sparse_registration", Test::MaySkip(sparse_registration)),

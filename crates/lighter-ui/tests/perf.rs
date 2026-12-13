@@ -39,6 +39,10 @@ fn run(name: &'static str, size: (f32, f32), scale: f32) -> Option<Report> {
     let backend = FixtureBackend::new(million(&[(0, 1_000_000)], 0.4));
     let state = backend.state.clone();
     let mut h = Harness::new(Box::new(backend), size, scale)?;
+    if h.gpu_renderer()?.is_software_adapter() {
+        eprintln!("{name}: software GPU adapter; skipping 120 Hz timing");
+        return None;
+    }
     if !h.gpu_renderer()?.profiling_supported() {
         eprintln!("{name}: adapter has no timestamp queries; skipping GPU timing");
         return None;

@@ -294,6 +294,28 @@ mod imp {
         }
     }
 
+    /// Expands Windows 8.3 short path components on an existing directory to match how the
+    /// Recycle Bin records original locations (such as `RUNNER~1` vs `runneradmin`).
+    #[cfg(windows)]
+    fn long_path(path: &Path) -> PathBuf {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
+
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+        // SAFETY: `wide` is NUL-terminated; passing null and length 0 queries the required buffer size.
+        let needed = unsafe { GetLongPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) };
+        if needed == 0 {
+            return path.to_path_buf();
+        }
+        let mut buf = vec![0u16; needed as usize];
+        // SAFETY: `wide` is NUL-terminated and `buf` has space for `needed` UTF-16 code units.
+        let written = unsafe { GetLongPathNameW(wide.as_ptr(), buf.as_mut_ptr(), needed) };
+        if written == 0 || written as usize >= buf.len() {
+            return path.to_path_buf();
+        }
+        PathBuf::from(std::ffi::OsString::from_wide(&buf[..written as usize]))
+    }
+
     /// The Recycle Bin lists names without their leading spaces (`  a.png` as `a.png`); both
     /// sides of a comparison drop them.
     #[cfg(windows)]
@@ -301,10 +323,11 @@ mod imp {
         use std::os::windows::ffi::{OsStrExt, OsStringExt};
         match (path.parent(), path.file_name()) {
             (Some(parent), Some(name)) => {
+                let parent = long_path(parent);
                 let wide: Vec<u16> = name.encode_wide().skip_while(|&c| c == u16::from(b' ')).collect();
                 paths::path_key(&parent.join(std::ffi::OsString::from_wide(&wide)))
             }
-            _ => paths::path_key(path),
+            _ => paths::path_key(&long_path(path)),
         }
     }
 

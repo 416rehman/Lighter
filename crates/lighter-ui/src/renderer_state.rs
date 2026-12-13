@@ -46,7 +46,7 @@ impl Mode {
     }
 }
 
-fn software(info: &wgpu::AdapterInfo) -> bool {
+pub(crate) fn software(info: &wgpu::AdapterInfo) -> bool {
     let name = info.name.to_ascii_lowercase();
     info.device_type == wgpu::DeviceType::Cpu
         || (info.vendor == 0x1414 && info.device == 0x8c)

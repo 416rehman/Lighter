@@ -786,7 +786,7 @@ mod tests {
         std::fs::create_dir_all(repo.join("src")).unwrap();
         std::fs::write(
             repo.join("Cargo.toml"),
-            "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2024\"\n\n[dependencies]\ncfg-if = \"1\"\n",
+            "[package]\nname = \"demo\"\nversion = \"1.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\ncfg-if = \"1\"\n",
         )
         .unwrap();
         std::fs::write(repo.join("src/main.rs"), "fn main() {}\n").unwrap();

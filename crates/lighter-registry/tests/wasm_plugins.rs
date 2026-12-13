@@ -184,10 +184,37 @@ fn corpus(count: u64) -> (Vec<u8>, Vec<u8>) {
     (input.into_bytes(), expected.into_bytes())
 }
 
+/// Appends a benign empty WebAssembly custom section so this test's plugin bytes have a unique
+/// SHA-256 and never hit another parallel test's in-memory cache entry.
+fn with_custom_section(wasm: &[u8], name: &str) -> Vec<u8> {
+    fn push_leb_u32(out: &mut Vec<u8>, mut value: usize) {
+        loop {
+            let byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value == 0 {
+                out.push(byte);
+                break;
+            }
+            out.push(byte | 0x80);
+        }
+    }
+    let mut section_body = Vec::new();
+    push_leb_u32(&mut section_body, name.len());
+    section_body.extend_from_slice(name.as_bytes());
+    let mut out = Vec::with_capacity(wasm.len() + 2 + section_body.len());
+    out.extend_from_slice(wasm);
+    out.push(0x00);
+    push_leb_u32(&mut out, section_body.len());
+    out.extend_from_slice(&section_body);
+    out
+}
+
 #[test]
 fn jsonl_plugin_registers_routes_and_compresses() {
     let c = require_components!();
-    let dir = plugin_dir(&[(&c.jsonl, "jsonl.wasm")]);
+    let dir = tempfile::tempdir().unwrap();
+    let unique_wasm = with_custom_section(&fs::read(&c.jsonl).unwrap(), "jsonl-disk-cache-test");
+    fs::write(dir.path().join("jsonl.wasm"), unique_wasm).unwrap();
     let (registry, errors) = load(dir.path(), PluginLimits::default());
     assert!(errors.is_empty(), "{errors:?}");
 

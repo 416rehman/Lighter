@@ -131,6 +131,12 @@ fn unreadable_folders_are_reported_and_skipped() {
         assert!(cmd.output().unwrap().status.success(), "icacls failed");
     };
     deny(true);
+    if std::fs::read_dir(&locked).is_ok() {
+        // Elevated tokens on Windows Server runners can bypass deny ACEs.
+        deny(false);
+        eprintln!("skipping unreadable_folders_are_reported_and_skipped: current token can read denied directory");
+        return;
+    }
     let mut sink = Paths::default();
     let report =
         discovery::walk(&pool(), std::slice::from_ref(&root), DiscoveryOptions::default(), Arc::default(), &mut sink);

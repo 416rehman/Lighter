@@ -157,6 +157,10 @@ impl GpuContext {
         let info = self.adapter.get_info();
         format!("{} ({:?})", info.name, info.backend)
     }
+
+    pub fn is_software_adapter(&self) -> bool {
+        crate::renderer_state::software(&self.adapter.get_info())
+    }
 }
 
 /// The swapchain extent for a window of `px` device pixels. A side beyond the
@@ -353,6 +357,7 @@ pub struct Renderer {
     mosaic: Option<MosaicGpu>,
     timestamps: Option<Timestamps>,
     profiling: bool,
+    software_adapter: bool,
     staging: Vec<Prim>,
 }
 
@@ -553,6 +558,7 @@ impl Renderer {
             mosaic: None,
             timestamps,
             profiling: false,
+            software_adapter: gpu.is_software_adapter(),
             staging: Vec::new(),
         }
     }
@@ -651,6 +657,10 @@ impl Renderer {
 
     pub fn profiling_supported(&self) -> bool {
         self.timestamps.is_some()
+    }
+
+    pub fn is_software_adapter(&self) -> bool {
+        self.software_adapter
     }
 
     /// GPU milliseconds of the most recently read-back frame.

@@ -252,11 +252,18 @@ mod tests {
         let user = sys::current_user().unwrap();
         let stream = sys::connect(endpoint.as_os_str(), Duration::from_secs(1), user).ok().unwrap();
         let sddl = pipe_sddl(stream.raw_handle());
-        assert!(sddl.starts_with(&format!("O:{}D:P", user.string)), "{sddl}");
+        // SDDL abbreviates the built-in local administrator SID (-500) as "LA".
+        let matches_user = |id: &str| id == user.string || (user.string.ends_with("-500") && id == "LA");
+        let owner = sddl
+            .strip_prefix("O:")
+            .and_then(|rest| rest.split_once("D:P("))
+            .map(|(owner, _)| owner)
+            .unwrap_or_default();
+        assert!(matches_user(owner), "{sddl}");
         let aces: Vec<&str> = sddl.split('(').skip(1).map(|ace| ace.trim_end_matches(')')).collect();
         assert_eq!(aces.len(), 2, "{sddl}");
         let trustees: Vec<&str> = aces.iter().map(|ace| ace.rsplit(';').next().unwrap()).collect();
-        assert!(trustees.contains(&"SY") && trustees.contains(&user.string.as_str()), "{sddl}");
+        assert!(trustees.contains(&"SY") && trustees.iter().any(|&t| matches_user(t)), "{sddl}");
         assert!(aces.iter().all(|ace| ace.starts_with("A;")), "only allow ACEs expected: {sddl}");
         assert_eq!(SecurityDescriptor::sddl_for(user), format!("O:{0}D:P(A;;GA;;;SY)(A;;GA;;;{0})", user.string));
     }
