@@ -278,13 +278,14 @@ jobs:
           persist-credentials: false
       - id: tap_check
         env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
-          if [ -n "$HOMEBREW_TAP_TOKEN" ]; then
+          if [ -n "$HOMEBREW_TAP_DEPLOY_KEY" ] || [ -n "$HOMEBREW_TAP_TOKEN" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "Homebrew publishing skipped: set \`HOMEBREW_TAP_TOKEN\` in repository secrets to update \`${GITHUB_REPOSITORY_OWNER}/homebrew-tap\`." >> "$GITHUB_STEP_SUMMARY"
+            echo "Homebrew publishing skipped: set \`HOMEBREW_TAP_DEPLOY_KEY\` or \`HOMEBREW_TAP_TOKEN\` in repository secrets to update \`${GITHUB_REPOSITORY_OWNER}/homebrew-tap\`." >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Update Homebrew tap cask
         if: steps.tap_check.outputs.enabled == 'true'
@@ -292,6 +293,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
           VERSION: ${{ needs.resolve.outputs.version }}
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP" -p SHA256SUMS
@@ -299,7 +301,17 @@ jobs:
           test -n "$dmg_sha"
 
           tap_dir="$RUNNER_TEMP/homebrew-tap"
-          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${GITHUB_REPOSITORY_OWNER}/homebrew-tap.git" "$tap_dir"
+          if [ -n "$HOMEBREW_TAP_DEPLOY_KEY" ]; then
+            mkdir -p "$HOME/.ssh"
+            chmod 700 "$HOME/.ssh"
+            printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" > "$HOME/.ssh/homebrew_tap_key"
+            chmod 600 "$HOME/.ssh/homebrew_tap_key"
+            ssh-keyscan -H github.com >> "$HOME/.ssh/known_hosts"
+            export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/homebrew_tap_key -o IdentitiesOnly=yes"
+            git clone "git@github.com:${GITHUB_REPOSITORY_OWNER}/homebrew-tap.git" "$tap_dir"
+          else
+            git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${GITHUB_REPOSITORY_OWNER}/homebrew-tap.git" "$tap_dir"
+          fi
           mkdir -p "$tap_dir/Casks"
           cp packaging/homebrew/Casks/lighter.rb "$tap_dir/Casks/lighter.rb"
           sed -i "s/version \".*\"/version \"${VERSION}\"/" "$tap_dir/Casks/lighter.rb"
