@@ -1,0 +1,43 @@
+[package]
+name = "lighter-shell-nautilus"
+description = "GNOME Files (Nautilus) native context menu extension"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+# Installed as `libnautilus-lighter.so` (see packaging/linux/README.md); Nautilus loads any
+# shared object in its extension directory regardless of the file name.
+name = "nautilus_lighter"
+crate-type = ["cdylib", "rlib"]
+
+[[test]]
+name = "nautilus_host"
+path = "tests/nautilus_host.rs"
+# Custom main: sets the environment (runtime dir, config dir, PATH) before any thread exists
+# and loads the built extension into a GObject host the way Nautilus does.
+harness = false
+
+# Linux only. On every other target the crate compiles to nothing, so workspace builds stay
+# green everywhere.
+[target.'cfg(target_os = "linux")'.dependencies]
+# The `[shell]` config parser and the inline-message size estimate the Explorer handler uses, so
+# both file managers read the same settings and split large selections the same way. The crate's
+# Windows parts are behind cfg(windows); on Linux it is std, miniz_oxide and thiserror.
+lighter-shell-win = { path = "../lighter-shell-win", version = "1.0.0" }
+# Synchronous client, wire format and list files only (the workspace entry leaves the `server`
+# feature off): no tokio or serde inside Nautilus.
+lighter-ipc.workspace = true
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The instance side, to check what the extension sends.
+lighter-ipc = { workspace = true, features = ["server"] }
+tempfile.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

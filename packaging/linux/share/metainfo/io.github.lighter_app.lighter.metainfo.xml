@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.lighter_app.lighter</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT OR Apache-2.0</project_license>
+
+  <name>Lighter</name>
+  <summary>Make files smaller without visible loss</summary>
+  <developer id="io.github.lighter_app">
+    <name>The Lighter Authors</name>
+  </developer>
+
+  <description>
+    <p>
+      Lighter shrinks images, videos, documents, audio and archives right on your computer.
+      Drop files on its window, or right-click them in your file manager and choose
+      Make Lighter.
+    </p>
+    <ul>
+      <li>Images: PNG, JPEG, WebP, AVIF, JPEG XL, GIF, HEIC, TIFF and SVG</li>
+      <li>Video: MP4, MOV, MKV, WebM and AVI</li>
+      <li>Documents: PDF, Word, PowerPoint, Excel, OpenDocument and EPUB</li>
+      <li>Audio: WAV, FLAC, MP3, AAC, Ogg and M4A</li>
+      <li>Archives and web files: ZIP, TAR, JSON, XML, WOFF2 and WebAssembly</li>
+    </ul>
+    <p>
+      Everything runs offline; no file leaves your computer. A file that would not get smaller
+      is left untouched, and when you choose to overwrite originals they go to the trash, so
+      you can undo the change.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.lighter_app.lighter.desktop</launchable>
+  <provides>
+    <binary>lighter</binary>
+    <binary>lighter-app</binary>
+  </provides>
+
+  <url type="homepage">https://github.com/416rehman/Lighter</url>
+  <url type="bugtracker">https://github.com/416rehman/Lighter/issues</url>
+  <url type="vcs-browser">https://github.com/416rehman/Lighter</url>
+
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+
+  <branding>
+    <color type="primary" scheme_preference="light">#f4f4f5</color>
+    <color type="primary" scheme_preference="dark">#141415</color>
+  </branding>
+
+  <content_rating type="oars-1.1"/>
+</component>

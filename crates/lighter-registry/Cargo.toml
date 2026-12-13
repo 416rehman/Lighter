@@ -1,0 +1,43 @@
+[package]
+name = "lighter-registry"
+description = "Magic-byte sniffer, built-in plugin collection and Wasmtime component plugin loader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = ["wasm-plugins"]
+# Wasmtime component plugins (spec §6.3). Binaries that never load external plugins (the
+# sandbox workers) can build without it to save several megabytes of Cranelift.
+wasm-plugins = ["dep:wasmtime", "dep:wasmtime-wasi", "dep:sha2", "dep:bytes", "dep:tokio"]
+
+[dependencies]
+lighter-plugin-sdk.workspace = true
+inventory.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+wasmtime = { version = "47.0.4", default-features = false, optional = true, features = [
+    "component-model",
+    "cranelift",
+    "parallel-compilation",
+    "runtime",
+    "std",
+] }
+wasmtime-wasi = { version = "47.0.4", default-features = false, optional = true, features = ["p2"] }
+sha2 = { version = "0.11.3", optional = true }
+# The WASI stream traits our capped stdout/stderr implement.
+bytes = { version = "1.11.1", default-features = false, optional = true }
+# The one-worker runtime wasmtime-wasi's synchronous shims block on (see `wasm::runtime`). These
+# features are the ones wasmtime-wasi already enables, so they add no code.
+tokio = { version = "1.54", default-features = false, optional = true, features = ["rt", "rt-multi-thread", "time", "net"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { version = "1.54", default-features = false, features = ["rt", "rt-multi-thread"] }
+wat = "1.244.0"
+
+[lints]
+workspace = true

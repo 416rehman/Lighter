@@ -1,0 +1,16 @@
+# Dolphin (and every KIO file dialog) context menu entry. Install to
+# $prefix/share/kio/servicemenus/ for KDE Frameworks 5.85+ and 6, or to
+# $prefix/share/kservices5/ServiceMenus/ for older Frameworks 5 (never both: 5.85+ reads the
+# old directory too and would show the entry twice). See packaging/linux/README.md.
+[Desktop Entry]
+Type=Service
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+MimeType=all/allfiles;inode/directory;
+X-KDE-Protocols=file
+X-KDE-Priority=TopLevel
+Actions=makeLighter;
+
+[Desktop Action makeLighter]
+Name=Make Lighter
+Icon=io.github.lighter_app.lighter
+Exec=lighter --from-shell %F

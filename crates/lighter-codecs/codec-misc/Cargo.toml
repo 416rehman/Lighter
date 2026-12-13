@@ -1,0 +1,53 @@
+[package]
+name = "codec-misc"
+description = "ZIP, TAR, GZip, JSON, XML, font and WASM codecs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+build = "build.rs"
+
+[features]
+default = []
+# C/C++ engines; enabled only by the lighter-worker executables (docs/ARCHITECTURE.md §1.1).
+# Binaryen (wasm-opt) is compiled from source by wasm-opt-sys and driven in memory through
+# src/wasm/binaryen_shim.h, because sandboxed workers cannot open files.
+engine-native = ["dep:wasm-opt-sys", "dep:cxx", "dep:cxx-build"]
+# GPL-3.0-or-later engines; enabled only by lighter-worker-gpl. This crate has none.
+engine-gpl = ["engine-native"]
+
+[dependencies]
+lighter-plugin-sdk.workspace = true
+lighter-registry.workspace = true
+rayon.workspace = true
+tempfile.workspace = true
+
+# Deflate: zenzop (pure-Rust Zopfli, cancellable) to encode, miniz_oxide via flate2 to decode.
+zenzop = { version = "0.4.3", default-features = false, features = ["std", "parallel"] }
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+crc32fast = "1.5.0"
+# zstd: libzstd (C, BSD-3-Clause) only encodes; untrusted .zst input is decoded by pure-Rust ruzstd.
+zstd = { version = "0.13.3", default-features = false, features = ["zstdmt", "experimental"] }
+ruzstd = "0.9.1"
+xz-native = "1.3.0"
+brotli = { version = "8.0.4", default-features = false, features = ["std"] }
+twox-hash = { version = "2.1.5", default-features = false, features = ["std", "xxhash3_128"] }
+memchr = "2.8.0"
+wasmparser = { version = "0.264.0", default-features = false, features = ["std", "validate", "features", "component-model", "simd"] }
+
+wasm-opt-sys = { version = "=0.133.0", optional = true, default-features = false }
+cxx = { version = "1.0.206", optional = true }
+
+[build-dependencies]
+cxx-build = { version = "1.0.206", optional = true }
+
+[dev-dependencies]
+wasm-encoder = "0.264.0"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2", "aes-crypto"] }
+tar = { version = "0.4.46", default-features = false }
+woofwoof = "1.0.2"
+
+[lints]
+workspace = true

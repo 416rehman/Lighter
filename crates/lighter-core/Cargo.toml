@@ -1,0 +1,88 @@
+[package]
+name = "lighter-core"
+description = "Scheduler, 3-tier cascade, target-size solver, atomic I/O, trash and undo, sandbox runner"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+# On for this crate's own builds and tests; the workspace entry turns it off, so dependents opt in.
+default = ["wasm-plugins"]
+# Load WebAssembly plugins (Wasmtime). The app enables it; the sandbox workers never do.
+wasm-plugins = ["lighter-registry/wasm-plugins"]
+codec-client = []
+# Fall back to ffmpeg/ffprobe/qpdf on PATH when no bundled copy exists (distro packages).
+system-codecs = []
+
+[dependencies]
+lighter-plugin-sdk.workspace = true
+lighter-registry.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+uuid.workspace = true
+tokio.workspace = true
+rayon.workspace = true
+crossbeam-queue.workspace = true
+crossbeam-channel.workspace = true
+trash.workspace = true
+base64.workspace = true
+# Comment- and order-preserving edits of config.toml (unknown keys survive a save).
+toml_edit = "0.25"
+# Known-folder lookup (SHGetKnownFolderPath on Windows, XDG on Linux, NSSearchPath dirs on macOS).
+dirs = "6"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSError",
+    "NSFileManager",
+    "NSString",
+    "NSURL",
+] }
+
+# Runtime (MoveFileExW, GetSystemPowerStatus, file identity) and sandbox workstreams (job objects,
+# restricted tokens, pipes, process mitigation policies on Windows; Landlock and seccomp-bpf on Linux).
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+] }
+# The Recycle Bin through the shell's file operation and a progress sink (trash/recycle_bin.rs).
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = "0.4.8"
+seccompiler = "0.5"
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+# Sandbox integration tests: the test binary doubles as a worker and as a tool, so it needs its
+# own `main`.
+[[test]]
+name = "sandbox"
+harness = false

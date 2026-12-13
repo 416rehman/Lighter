@@ -1,0 +1,12 @@
+# Thunar reads custom actions only from each user's ~/.config/Thunar/uca.xml, which a package
+# cannot write, so XFCE sessions add Make Lighter there at login. `--if-missing` writes nothing
+# when the entries exist or after the user ran `lighter shell uninstall`.
+[Desktop Entry]
+Type=Application
+Name=Lighter file manager actions
+Comment=Adds Make Lighter to Thunar for this user when it is missing
+Exec=lighter shell install --quiet --if-missing
+TryExec=lighter
+OnlyShowIn=XFCE;
+NoDisplay=true
+Terminal=false

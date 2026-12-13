@@ -1,0 +1,23 @@
+# The library sources of Martin Riedl's macOS FFmpeg 8.1.2 builds, collected once by the deps
+# workflow and kept on our own release.
+
+name = "ffmpeg-riedl-src"
+inputs = ["Martin Riedl FFmpeg build script bb1d6db29cee948f9685bcd69e6caf17d960662b"]
+records = "source"
+# 2026-07-02T00:00:00Z, when the pinned builds were made
+source_date_epoch = 1782950400
+
+[[output]]
+runner = "ubuntu-24.04"
+script = "collect.sh"
+image = "docker.io/library/ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd"
+platform = "linux/amd64"
+network = true
+file = "ffmpeg-macos-libs-8.1.2.tar.xz"
+
+[template]
+name = "Martin Riedl FFmpeg library sources"
+version = "8.1.2"
+license = "GPL-3.0-or-later"
+dir = "ffmpeg-macos"
+covers = ["tool:ffmpeg@*-apple-darwin"]

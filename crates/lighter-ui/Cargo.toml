@@ -1,0 +1,190 @@
+[package]
+name = "lighter-ui"
+description = "Lighter desktop slab: 120 FPS GPU interface"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "lighter_ui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "lighter-app"
+path = "src/main.rs"
+
+[features]
+system-codecs = ["lighter-core/system-codecs"]
+
+[dependencies]
+tempfile.workspace = true
+lighter-plugin-sdk.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
+bytemuck = { version = "1.25", features = ["derive"] }
+pollster = "1.0"
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+swash = "0.2.10"
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+accesskit = "0.25.2"
+accesskit_winit = { version = "0.34.3", default-features = false, features = ["rwh_06"] }
+rfd = { version = "0.18", default-features = false }
+sys-locale = "0.3"
+# The engine (`src/engine/`): created off the UI thread when first needed; the app loads
+# WebAssembly plugins. The pure-Rust codec halves link here like in `lighter`; their C/C++
+# engines run in the sandbox workers.
+lighter-core = { workspace = true, features = ["wasm-plugins"] }
+codec-images.workspace = true
+codec-video.workspace = true
+codec-docs.workspace = true
+codec-audio.workspace = true
+codec-misc.workspace = true
+# The app serves the single-instance endpoint in `src/instance.rs`.
+lighter-ipc = { workspace = true, features = ["server"] }
+tokio.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "dx12"] }
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Controls",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Input_Pointer",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# Drag-out and the clipboard (`src/platform/transfer/`): COM objects for OLE drag and drop, WIC
+# for the clipboard's bitmap fallback, PNG for bitmaps read off the clipboard.
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+png = "0.18"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "metal"] }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSGeometry",
+    "NSAppleEventDescriptor",
+    "NSAppleEventManager",
+    "objc2-core-services",
+    "NSString",
+    "NSUserDefaults",
+    # Drag-out and the clipboard (`src/platform/transfer/`).
+    "NSArray",
+    "NSData",
+    "NSDictionary",
+    "NSObject",
+    "NSProcessInfo",
+    "NSURL",
+    "NSValue",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+    "std",
+    "NSAccessibility",
+    "NSApplication",
+    "NSEvent",
+    "NSGraphics",
+    "NSMenu",
+    "NSMenuItem",
+    "NSResponder",
+    "NSScreen",
+    "NSView",
+    "NSWindow",
+    "NSWorkspace",
+    "objc2-core-foundation",
+    # Drag-out and the clipboard (`src/platform/transfer/`).
+    "NSBitmapImageRep",
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
+    "NSGraphicsContext",
+    "NSImage",
+    "NSImageRep",
+    "NSPasteboard",
+] }
+# The CPU first frame as layer contents (already in the tree through wgpu and winit).
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "objc2", "CFCGTypes", "CFData"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2",
+    "CGColorSpace",
+    "CGDataProvider",
+    "CGImage",
+] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = [
+    "std",
+    "objc2-core-foundation",
+    "CALayer",
+    "CATransaction",
+] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan", "gles"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+accesskit_winit = { version = "0.34.3", default-features = false, features = ["rwh_06", "accesskit_unix", "async-io"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+x11-dl = "2.21"
+# The CPU first frame on Wayland: a wl_shm buffer on winit's surface (crates already in the tree
+# through winit; memfd for the shared memory).
+wayland-client = { version = "0.31", default-features = false }
+wayland-backend = { version = "0.3", default-features = false, features = ["client_system", "dlopen"] }
+libc = "0.2"
+# Drag-out and the clipboard (`src/platform/transfer/`): X11 selections and XDND on a connection
+# of our own (x11rb is already in the tree through winit), PNG for bitmaps read off the clipboard.
+x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb", "xinput", "cursor"] }
+png = "0.18"
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dev-dependencies]
+# The transfer tests' own clients: XTest input and a drop target on X11; xdg-shell windows
+# (the app, a drop target, a clipboard owner) and a virtual pointer and keyboard on Wayland.
+x11rb = { version = "0.13", default-features = false, features = ["allow-unsafe-code", "dl-libxcb", "xtest"] }
+wayland-protocols = { version = "0.32", default-features = false, features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", default-features = false, features = ["client"] }
+wayland-protocols-misc = { version = "0.3", default-features = false, features = ["client"] }
+
+[dev-dependencies]
+png = "0.18"
+naga = { version = "31", features = ["wgsl-in"] }
+
+[lints]
+workspace = true
+
+[build-dependencies]
+miniz_oxide = "0.9.1"

@@ -1,0 +1,26 @@
+# Lighter's web interface and HTTP API (`lighter serve`) for one user, without root. Installed by
+# the lighter-app .deb and .rpm and left disabled; start it with
+#   systemctl --user enable --now lighter-serve
+# It listens on 127.0.0.1:8080. LIGHTER_BIND and LIGHTER_AUTH_TOKEN can be set in
+# ~/.config/lighter/serve.env; a non-loopback address without a token refuses to start.
+#
+# The system unit's mount-namespace options (PrivateTmp, ProtectSystem, ProtectHome) are left out:
+# a user manager can only apply them where unprivileged user namespaces are allowed, and where
+# they are not (Debian 10, Ubuntu 24.04's AppArmor default) the unit would fail to start. The
+# service runs as the user, keeps its settings in the user's own folders, and each conversion
+# worker still confines itself with seccomp and Landlock.
+
+[Unit]
+Description=Lighter web interface for this user (lighter serve)
+Documentation=https://github.com/416rehman/Lighter
+
+[Service]
+Type=simple
+Environment=LIGHTER_BIND=127.0.0.1:8080
+EnvironmentFile=-%E/lighter/serve.env
+ExecStart=/usr/bin/lighter serve --bind ${LIGHTER_BIND}
+NoNewPrivileges=yes
+Restart=on-failure
+
+[Install]
+WantedBy=default.target

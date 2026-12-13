@@ -1,0 +1,124 @@
+[package]
+name = "lighter-cli"
+description = "Lighter command line"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+build = "build.rs"
+
+[[bin]]
+name = "lighter"
+path = "src/main.rs"
+
+[features]
+default = ["wasm-plugins"]
+# WebAssembly plugins (Wasmtime with Cranelift: about a third of the binary). Builds without it
+# report every `*.wasm` in the plugins folder as unsupported by this build.
+wasm-plugins = ["lighter-core/wasm-plugins", "lighter-registry/wasm-plugins"]
+# Distributions share Wasmtime and the SVG renderer with the bundled headless host.
+bundled-host = ["lighter-core/codec-client", "codec-images/compact"]
+# For distribution packagers: use ffmpeg, ffprobe and qpdf from PATH when no bundled copy exists.
+system-codecs = ["lighter-core/system-codecs"]
+
+[dependencies]
+lighter-plugin-sdk.workspace = true
+lighter-core.workspace = true
+lighter-registry.workspace = true
+lighter-ipc = { workspace = true, features = ["server"] }
+lighter-server.workspace = true
+# Pure-Rust codec halves only: the C/C++ engines live in the sandbox workers (ARCHITECTURE §1.1).
+codec-images.workspace = true
+codec-video.workspace = true
+codec-docs.workspace = true
+codec-audio.workspace = true
+codec-misc.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+clap = { workspace = true, features = ["env"] }
+clap_complete.workspace = true
+# File-system events for `lighter watch` (ReadDirectoryChangesW, inotify, FSEvents).
+notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
+
+[target.'cfg(windows)'.dependencies]
+# `lighter shell install|uninstall|status`: sparse package, registry verbs.
+lighter-shell-win = { path = "../lighter-shell-win" }
+windows-core = "0.62.2"
+windows = { version = "0.62.2", features = [
+    "Data_Xml_Dom",
+    "Foundation",
+    "UI_Notifications",
+    "Win32_Foundation",
+    "Win32_Storage_EnhancedStorage",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WinRT",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Desktop notifications (org.freedesktop.Notifications) and Reveal (org.freedesktop.FileManager1).
+zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
+futures-util = { version = "0.3", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "NSArray",
+    "NSBundle",
+    "NSDate",
+    "NSError",
+    "NSRunLoop",
+    "NSSet",
+    "NSString",
+    "NSURL",
+] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"] }
+objc2-user-notifications = { version = "0.3", default-features = false, features = [
+    "std",
+    "block2",
+    "UNNotification",
+    "UNNotificationAction",
+    "UNNotificationCategory",
+    "UNNotificationContent",
+    "UNNotificationRequest",
+    "UNNotificationResponse",
+    "UNNotificationTrigger",
+    "UNUserNotificationCenter",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true
+# Real PNG and JPEG inputs for the integration tests.
+image = { workspace = true, features = ["png", "jpeg"] }
+# The undo tests take their own files back out of the Trash / Recycle Bin.
+trash.workspace = true
+
+[lints]
+workspace = true
+
+[build-dependencies]
+miniz_oxide = "0.9.1"

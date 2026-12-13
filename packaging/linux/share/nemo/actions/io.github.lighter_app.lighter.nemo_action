@@ -1,0 +1,9 @@
+[Nemo Action]
+Name=Make Lighter
+Comment=Optimize the selected files with your Global Defaults
+Exec=lighter --from-shell %F
+Icon-Name=io.github.lighter_app.lighter-symbolic
+Selection=notnone
+Extensions=any;
+Quote=double
+Dependencies=lighter;

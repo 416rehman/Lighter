@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Lighter</title>
+  <rect x="8" y="8" width="112" height="112" rx="24.64" fill="#141415"/>
+  <rect x="8.5" y="8.5" width="111" height="111" rx="24.14" fill="none" stroke="#44444a" stroke-width="1"/>
+  <g fill="#f4f4f5">
+    <circle cx="43" cy="43" r="5.04"/>
+    <circle cx="64" cy="43" r="3.36"/>
+    <circle cx="85" cy="43" r="1.68"/>
+    <circle cx="43" cy="64" r="6.72"/>
+    <circle cx="64" cy="64" r="5.04"/>
+    <circle cx="85" cy="64" r="3.36"/>
+    <circle cx="43" cy="85" r="8.4"/>
+    <circle cx="64" cy="85" r="6.72"/>
+    <circle cx="85" cy="85" r="5.04"/>
+  </g>
+</svg>

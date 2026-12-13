@@ -1,0 +1,71 @@
+{
+  "spec_version": "1.1",
+  "global_icon_rule": "Top-right Global Settings icon MUST be the custom 6-tooth 1px hairline gear (14x14px, 30% rest opacity, 60deg open rotation) shown in 01_idle_slab.png, 02_drag_over_release.png, and 13_split_loupe_inspect.png.",
+  "visuals": [
+    {
+      "file": "01_idle_slab.png",
+      "state_id": "IDLE",
+      "description": "Updated matte graphite horizontal slab with dot-matrix texture, centered Lighter / Drop files, and canonical 6-tooth 1px hairline gear."
+    },
+    {
+      "file": "02_drag_over_release.png",
+      "state_id": "DRAG_OVER",
+      "description": "Active drag-over state with illuminated 1px off-white outer border, contracted dot matrix, and Release + file count/size."
+    },
+    {
+      "file": "03_single_file.png",
+      "state_id": "SINGLE",
+      "description": "1 file full-bleed dark-veiled representation with bottom-left filename and byte delta."
+    },
+    {
+      "file": "04_dual_file_split.png",
+      "state_id": "DUAL",
+      "description": "2 files split 50/50 vertically by 1px hairline (image left, document right)."
+    },
+    {
+      "file": "05_ten_files_single_row.png",
+      "state_id": "SINGLE_ROW",
+      "description": "10 files in 10 equal full-height vertical slices showing completed, active (64%), and queued states."
+    },
+    {
+      "file": "06_twentyfour_files_grid.png",
+      "state_id": "GRID_WRAP",
+      "description": "24 files wrapped cleanly into 2x12 grid with zero scrollbars."
+    },
+    {
+      "file": "07_one_million_files_mosaic.png",
+      "state_id": "MICRO_MOSAIC",
+      "description": "1,000,000 files rendered as uniform micro-squares with bright white active worker frontier."
+    },
+    {
+      "file": "08_grouped_500img_100docs.png",
+      "state_id": "GROUPED",
+      "description": "500 Images (~80% width, cool slate) + 100 Docs (~20% width, warm ash) proportional partitioning."
+    },
+    {
+      "file": "09_session_group_config_docs.png",
+      "state_id": "SESSION_GROUP_CONFIG",
+      "description": "100 Docs selected; Images dimmed to 35%; downward obsidian compartment scoped to SESSION \u00b7 DOCS (100)."
+    },
+    {
+      "file": "10_single_file_override_1mb.png",
+      "state_id": "FILE_OVERRIDE",
+      "description": "Single tile framed in 1px white with 3px override pip; bottom strip scoped to FILE \u00b7 hero_a.png capped at 1 MB."
+    },
+    {
+      "file": "11_extreme_100types_filter_bar.png",
+      "state_id": "EXTREME_MULTI_TYPE_FILTER",
+      "description": "10,000 files across 100 types with inline filter row and highlighted SVG vertical sliver."
+    },
+    {
+      "file": "12_global_defaults_expanded.png",
+      "state_id": "GLOBAL_DEFAULTS",
+      "description": "Downward obsidian compartment scoped to GLOBAL DEFAULTS with inline category tabs."
+    },
+    {
+      "file": "13_split_loupe_inspect.png",
+      "state_id": "SPLIT_LOUPE",
+      "description": "Before/After split loupe (hold Space) with 1px vertical divider, hollow midpoint node, byte delta, and SSIM 94 score."
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+[package]
+name = "codec-audio"
+description = "WAV, FLAC, MP3, AAC, OGG, M4A and Opus codecs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+# C/C++ engines; enabled only by the lighter-worker executables (docs/ARCHITECTURE.md §1.1).
+engine-native = []
+# GPL-3.0-or-later engines; enabled only by lighter-worker-gpl.
+engine-gpl = ["engine-native"]
+
+[dependencies]
+lighter-plugin-sdk.workspace = true
+lighter-registry.workspace = true
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+# MPL-2.0. Pure Rust demuxing/decoding for analysis and the waveform preview; all encoding runs
+# in the bundled, sandboxed FFmpeg.
+symphonia = { version = "0.5.5", default-features = false, features = [
+    "aac",
+    "adpcm",
+    "aiff",
+    "alac",
+    "flac",
+    "isomp4",
+    "mp1",
+    "mp2",
+    "mp3",
+    "ogg",
+    "pcm",
+    "vorbis",
+    "wav",
+] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

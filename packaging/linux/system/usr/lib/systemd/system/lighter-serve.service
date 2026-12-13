@@ -1,0 +1,36 @@
+# Lighter's web interface and HTTP API (`lighter serve`) as a system service. Installed by the
+# lighter-app .deb and .rpm and left disabled; start it with
+#   sudo systemctl enable --now lighter-serve
+# It listens on 127.0.0.1:8080. To serve other machines, set LIGHTER_BIND and an access token in
+# /etc/lighter/serve.env (mode 0600, as it holds a secret):
+#   LIGHTER_BIND=0.0.0.0:8080
+#   LIGHTER_AUTH_TOKEN=<long random string>
+# A non-loopback address without a token refuses to start.
+#
+# Hardening: a dynamic user with no home, a private /tmp and a read-only system. Not
+# MemoryDenyWriteExecute (the WebAssembly plugins' JIT needs writable code pages) and no
+# SystemCallFilter (each conversion worker installs its own seccomp and Landlock filters).
+
+[Unit]
+Description=Lighter web interface (lighter serve)
+Documentation=https://github.com/416rehman/Lighter
+After=network.target
+
+[Service]
+Type=simple
+Environment=LIGHTER_BIND=127.0.0.1:8080
+EnvironmentFile=-/etc/lighter/serve.env
+ExecStart=/usr/bin/lighter serve --bind ${LIGHTER_BIND}
+DynamicUser=yes
+StateDirectory=lighter-serve
+CacheDirectory=lighter-serve
+Environment=HOME=%S/lighter-serve
+Environment=XDG_CACHE_HOME=%C/lighter-serve
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

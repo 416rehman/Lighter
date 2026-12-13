@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Lighter's Windows Installer package (docs/DISTRIBUTION.md §4.1.1). `cargo xtask package-windows`
+  builds it once per architecture with the WiX pinned in packaging/deps.lock.toml, together with
+  the Files.wxs it generates from the signed dist folder:
+
+    wix build -arch x64|arm64 -ext WixToolset.Util.wixext.dll -ext WixToolset.UI.wixext.dll
+      -d ProductVersion=<ver> -d Dist=<dist folder> -d License=<LICENSE.rtf> -d Icon=<lighter.ico>
+      -d AboutUrl=<repository> -d HelpUrl=<issues> Lighter.wxs Files.wxs
+
+  The package is dual purpose: per user by default (%LOCALAPPDATA%\Programs\Lighter, no UAC),
+  per machine with ALLUSERS=1, the "Advanced" button, or Lighter-<ver>-<arch>-machine.mst.
+  It must also compile unchanged with WiX 7 (§8, D3).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Lighter"
+           Manufacturer="The Lighter Authors"
+           Version="$(var.ProductVersion)"
+           UpgradeCode="{5FFBB46D-C30A-4AA0-87B6-5C54556033DE}"
+           Scope="perUserOrMachine"
+           Compressed="yes"
+           InstallerVersion="500"
+           Language="1033">
+    <SummaryInformation Description="Lighter $(var.ProductVersion) ($(sys.BUILDARCH))" Manufacturer="The Lighter Authors" />
+
+    <!-- The old product is removed completely first, so its ShellUninstall* actions take the
+         old sparse package and its certificate away before any file is replaced. -->
+    <MajorUpgrade Schedule="afterInstallInitialize"
+                  DowngradeErrorMessage="A newer version of Lighter is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Feature Id="Lighter" Title="Lighter" Description="The Lighter app, command line, workers, bundled tools and the Make Lighter menu." AllowAbsent="no">
+      <ComponentGroupRef Id="Payload" />
+      <ComponentRef Id="InstallRecord" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="PathUser" />
+      <ComponentRef Id="PathMachine" />
+      <ComponentRef Id="DesktopShortcut" />
+    </Feature>
+
+    <!-- Public properties (docs/ENTERPRISE.md). -->
+    <Property Id="ADDTOPATH" Value="1" Secure="yes" />
+    <Property Id="SHELLINTEGRATION" Value="1" Secure="yes" />
+    <Property Id="DESKTOPSHORTCUT" Value="0" Secure="yes" />
+    <Property Id="LIGHTER_CHANNEL" Value="msi" Secure="yes" />
+    <Property Id="APPLICATIONFOLDER" Secure="yes" />
+    <!-- Windows Installer never offers to close Explorer, which may have the shell extension
+         loaded; `lighter shell uninstall` handles a loaded DLL itself. -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+
+    <!-- Add or Remove Programs. -->
+    <Icon Id="lighter.ico" SourceFile="$(var.Icon)" />
+    <Property Id="ARPPRODUCTICON" Value="lighter.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="$(var.AboutUrl)" />
+    <Property Id="ARPHELPLINK" Value="$(var.HelpUrl)" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <SetProperty Id="ARPINSTALLLOCATION" Value="[APPLICATIONFOLDER]" After="CostFinalize" Sequence="execute" />
+
+    <!-- Launch condition 1: Windows 10 1809 (build 17763) or later. CurrentBuildNumber is a
+         REG_SZ of digits, which Windows Installer compares as an integer. -->
+    <Property Id="WINBUILD">
+      <RegistrySearch Id="WindowsBuild" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" Type="raw" Bitness="always64" />
+    </Property>
+    <Launch Condition="Installed OR WINBUILD &gt;= 17763" Message="Lighter needs Windows 10 version 1809 or later." />
+
+    <!-- Launch condition 2: a per-machine install cannot see (or upgrade) a per-user one. -->
+    <Property Id="LIGHTER_USER_INSTALL">
+      <RegistrySearch Id="UserInstall" Root="HKCU" Key="Software\Lighter\Install" Name="Dir" Type="raw" />
+    </Property>
+    <Launch Condition="NOT (ALLUSERS=1 AND LIGHTER_USER_INSTALL AND NOT Installed)" Message="Lighter is installed for your account only. Remove it in Settings &gt; Apps, then install for all users." />
+
+    <!-- APPLICATIONFOLDER is the install folder: ProgramFiles64Folder\Lighter, which Windows
+         Installer puts in %LOCALAPPDATA%\Programs\Lighter for a per-user install and in
+         C:\Program Files\Lighter for a per-machine one. WixUI_Advanced owns the name and picks the
+         folder before costing; its defaults (%LOCALAPPDATA%\Apps and the 32-bit Program Files)
+         are replaced with the Windows conventions. -->
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="APPLICATIONFOLDER" Name="Lighter" />
+    </StandardDirectory>
+    <Property Id="ApplicationFolderName" Value="Lighter" />
+    <Property Id="WixAppFolder" Value="WixPerUserFolder" />
+    <SetProperty Id="WixPerUserFolder" Value="[LocalAppDataFolder]Programs\Lighter\" After="WixSetDefaultPerUserFolder" Sequence="both" />
+    <SetProperty Id="WixPerMachineFolder" Value="[%ProgramW6432]\Lighter\" After="WixSetDefaultPerMachineFolder" Sequence="both" />
+
+    <!-- Software\Lighter\Install under HKCU (per user) or HKLM (per machine): what `lighter
+         update` and `lighter shell install` read. -->
+    <Property Id="LIGHTER_SCOPE" Value="user" />
+    <SetProperty Id="LIGHTER_SCOPE" Value="machine" Before="InstallInitialize" Sequence="execute" Condition="ALLUSERS=1" />
+    <Component Id="InstallRecord" Directory="APPLICATIONFOLDER" Guid="{FA33777B-5D6D-4AE2-AD91-35806BB0D43B}">
+      <RegistryKey Root="HKMU" Key="Software\Lighter\Install">
+        <RegistryValue Name="Dir" Type="string" Value="[APPLICATIONFOLDER]" KeyPath="yes" />
+        <RegistryValue Name="Scope" Type="string" Value="[LIGHTER_SCOPE]" />
+        <RegistryValue Name="Channel" Type="string" Value="[LIGHTER_CHANNEL]" />
+        <RegistryValue Name="Version" Type="string" Value="$(var.ProductVersion)" />
+      </RegistryKey>
+    </Component>
+
+    <!-- The notification identity makes toasts work, and `lighter shell install` sees an
+         installer-owned shortcut and creates none. Shortcut folders follow the install scope; a
+         component holding a shortcut keeps an HKCU key path (ICE38, ICE43, ICE57). -->
+    <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder" Guid="{EFAFEBCB-7170-40CA-94B1-98C948002474}">
+      <RegistryValue Root="HKCU" Key="Software\Lighter\Install" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      <Shortcut Id="StartMenuShortcut" Name="Lighter" Description="Make files smaller"
+                Target="[APPLICATIONFOLDER]lighter-app.exe" WorkingDirectory="APPLICATIONFOLDER">
+        <ShortcutProperty Key="System.AppUserModel.ID" Value="Lighter.Lighter" />
+      </Shortcut>
+    </Component>
+    <Component Id="DesktopShortcut" Directory="DesktopFolder" Guid="{D54E0451-150F-4DA2-9BA5-6D8E9CB3FCA4}" Condition="DESKTOPSHORTCUT=1">
+      <RegistryValue Root="HKCU" Key="Software\Lighter\Install" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      <Shortcut Id="DesktopShortcut" Name="Lighter" Description="Make files smaller"
+                Target="[APPLICATIONFOLDER]lighter-app.exe" WorkingDirectory="APPLICATIONFOLDER">
+        <ShortcutProperty Key="System.AppUserModel.ID" Value="Lighter.Lighter" />
+      </Shortcut>
+    </Component>
+
+    <!-- PATH: the user's per user, the system's per machine. Windows Installer broadcasts
+         WM_SETTINGCHANGE, and removes exactly this entry on uninstall. -->
+    <Component Id="PathUser" Directory="APPLICATIONFOLDER" Guid="{26314C86-7F7E-4D43-AFFA-9A15038C964B}" Condition="ADDTOPATH=1 AND NOT ALLUSERS=1">
+      <CreateFolder />
+      <Environment Id="PathUser" Name="PATH" Value="[APPLICATIONFOLDER]" Part="last" Action="set" Permanent="no" System="no" />
+    </Component>
+    <Component Id="PathMachine" Directory="APPLICATIONFOLDER" Guid="{94ABFD67-C344-4AFE-8EF2-33FE87AA8FE7}" Condition="ADDTOPATH=1 AND ALLUSERS=1">
+      <CreateFolder />
+      <Environment Id="PathMachine" Name="PATH" Value="[APPLICATIONFOLDER]" Part="last" Action="set" Permanent="no" System="yes" />
+    </Component>
+
+    <!-- Shell integration through `lighter shell` (docs/DISTRIBUTION.md §4.1.1, CLI contract).
+         All deferred and quiet (no console window); a failure never aborts the install, because
+         the CLI and the app still work, and `lighter shell status` and the shell log say why.
+         Installing runs after the registry record and the shortcut exist, which the command
+         reads; uninstalling runs before anything is removed. -->
+    <SetProperty Id="ShellInstallUser" Value="&quot;[APPLICATIONFOLDER]lighter.exe&quot; shell install --quiet" Before="ShellInstallUser" Sequence="execute" />
+    <SetProperty Id="ShellInstallMachine" Value="&quot;[APPLICATIONFOLDER]lighter.exe&quot; shell install --all-users --quiet" Before="ShellInstallMachine" Sequence="execute" />
+    <SetProperty Id="ShellRegisterCurrentUser" Value="&quot;[APPLICATIONFOLDER]lighter.exe&quot; shell install --quiet" Before="ShellRegisterCurrentUser" Sequence="execute" />
+    <SetProperty Id="ShellUninstallUser" Value="&quot;[APPLICATIONFOLDER]lighter.exe&quot; shell uninstall --quiet" Before="ShellUninstallUser" Sequence="execute" />
+    <SetProperty Id="ShellUninstallMachine" Value="&quot;[APPLICATIONFOLDER]lighter.exe&quot; shell uninstall --all-users --quiet" Before="ShellUninstallMachine" Sequence="execute" />
+
+    <CustomAction Id="ShellInstallUser" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="ShellInstallMachine" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="ignore" />
+    <CustomAction Id="ShellRegisterCurrentUser" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="ShellUninstallUser" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="yes" Return="ignore" />
+    <CustomAction Id="ShellUninstallMachine" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixQuietExec" Execute="deferred" Impersonate="no" Return="ignore" />
+
+    <InstallExecuteSequence>
+      <Custom Action="ShellUninstallUser" Before="RemoveRegistryValues" Condition="REMOVE~=&quot;ALL&quot; AND NOT ALLUSERS=1" />
+      <Custom Action="ShellUninstallMachine" After="ShellUninstallUser" Condition="REMOVE~=&quot;ALL&quot; AND ALLUSERS=1" />
+      <Custom Action="ShellInstallUser" After="PublishProduct" Condition="NOT REMOVE~=&quot;ALL&quot; AND SHELLINTEGRATION=1 AND NOT ALLUSERS=1" />
+      <Custom Action="ShellInstallMachine" After="ShellInstallUser" Condition="NOT REMOVE~=&quot;ALL&quot; AND SHELLINTEGRATION=1 AND ALLUSERS=1" />
+      <Custom Action="ShellRegisterCurrentUser" After="ShellInstallMachine" Condition="NOT REMOVE~=&quot;ALL&quot; AND SHELLINTEGRATION=1 AND ALLUSERS=1" />
+    </InstallExecuteSequence>
+
+    <!-- "Install" installs for this account; "Advanced" offers all users. The exit dialog can
+         start the app. -->
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.License)" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch Lighter" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#LighterAppExe]" />
+    <CustomAction Id="LaunchLighter" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
+    <UI>
+      <ui:WixUI Id="WixUI_Advanced" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchLighter" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+    </UI>
+  </Package>
+</Wix>

@@ -1,0 +1,29 @@
+[package]
+name = "lighter-worker"
+description = "Sandboxed worker hosting Lighter's C/C++ engines"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "lighter-worker"
+path = "src/main.rs"
+
+[dependencies]
+lighter-core.workspace = true
+lighter-plugin-sdk.workspace = true
+lighter-registry.workspace = true
+codec-images = { workspace = true, features = ["engine-native"] }
+codec-video = { workspace = true, features = ["engine-native"] }
+codec-docs = { workspace = true, features = ["engine-native"] }
+codec-audio = { workspace = true, features = ["engine-native"] }
+codec-misc = { workspace = true, features = ["engine-native"] }
+
+[lints]
+workspace = true
+
+[build-dependencies]
+miniz_oxide = "0.9.1"

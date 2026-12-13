@@ -1,0 +1,58 @@
+[package]
+name = "lighter-server"
+description = "Embedded HTTP and WebSocket server with the static WebGPU mirror"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+build = "build.rs"
+
+[dependencies]
+lighter-plugin-sdk.workspace = true
+lighter-core.workspace = true
+lighter-registry.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+base64.workspace = true
+tokio.workspace = true
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws", "multipart", "json", "query"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["std", "sink"] }
+tokio-util = { version = "0.7.18", default-features = false, features = ["io"] }
+percent-encoding = "2.3.2"
+crc32fast = "1.5.0"
+sha2 = "0.11.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+# Pre-compression and strong ETags of the embedded mirror, computed once at build time.
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+brotli = { version = "8.0.4", default-features = false, features = ["std"] }
+sha2 = "0.11.3"
+
+[dev-dependencies]
+# Real engine and real in-process codecs (JSON, XML, SVG) for the integration tests.
+codec-images.workspace = true
+codec-misc.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tokio-tungstenite = { version = "0.29", default-features = false, features = ["connect", "handshake"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["multipart", "json", "stream"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+tempfile.workspace = true
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+
+[[test]]
+name = "mirror"
+harness = false
+
+[lints]
+workspace = true

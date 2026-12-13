@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#1C1C1E">
+<meta name="format-detection" content="telephone=no">
+<title>Lighter</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preload" href="assets/Inter-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="assets/JetBrainsMono-Variable.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="app.css">
+<link rel="modulepreload" href="js/api.js">
+<link rel="modulepreload" href="js/cells.js">
+<link rel="modulepreload" href="js/compartment.js">
+<link rel="modulepreload" href="js/filter.js">
+<link rel="modulepreload" href="js/format.js">
+<link rel="modulepreload" href="js/history.js">
+<link rel="modulepreload" href="js/knockout.js">
+<link rel="modulepreload" href="js/labels.js">
+<link rel="modulepreload" href="js/layout.js">
+<link rel="modulepreload" href="js/motion.js">
+<link rel="modulepreload" href="js/paste.js">
+<link rel="modulepreload" href="js/preview.js">
+<link rel="modulepreload" href="js/rungs.js">
+<link rel="modulepreload" href="js/scene.js">
+<link rel="modulepreload" href="js/schema.js">
+<link rel="modulepreload" href="js/session.js">
+<link rel="modulepreload" href="js/stage.js">
+<link rel="modulepreload" href="js/viewport.js">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<main id="slab" class="slab" aria-label="Lighter">
+  <div id="stage" class="stage" data-tier="idle">
+    <canvas id="canvas" aria-hidden="true"></canvas>
+    <div id="files" class="files" role="listbox" tabindex="0" aria-label="Drop files, paste or press Enter to browse"></div>
+    <div id="labels" class="labels" aria-hidden="true"></div>
+    <div id="idle" class="idle">
+      <div class="idle-text">
+        <h1 id="title" class="title">Lighter</h1>
+        <p id="hint" class="hint">Drop files, paste or click to browse</p>
+        <form id="auth" class="auth" hidden>
+          <label for="token" class="label">Access token</label>
+          <input id="token" class="token" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go">
+          <p id="auth-note" class="hint" role="alert"></p>
+        </form>
+      </div>
+    </div>
+    <div class="chrome">
+      <div class="dots" role="group" aria-label="Window">
+        <button type="button" class="dot" data-action="clear" aria-label="Clear session"><svg viewBox="0 0 8 8" aria-hidden="true"><path d="M2.5 2.5l3 3M5.5 2.5l-3 3"/></svg></button>
+        <button type="button" class="dot" data-action="restore" aria-label="Default size"><svg viewBox="0 0 8 8" aria-hidden="true"><path d="M2 4h4"/></svg></button>
+        <button type="button" class="dot" data-action="zoom" aria-label="Fill window"><svg viewBox="0 0 8 8" aria-hidden="true"><path d="M2 4h4M4 2v4"/></svg></button>
+      </div>
+      <div class="status">
+        <button id="download" type="button" class="text-button mono" hidden></button>
+      </div>
+      <button id="gear" type="button" class="gear" aria-label="Settings" aria-expanded="false" aria-controls="compartment" aria-keyshortcuts="Control+Comma">
+        <svg viewBox="0 0 14 14" aria-hidden="true"><path d="M5.32 2.61L5.8 0.82L8.2 0.82L8.68 2.61L9.96 3.35L11.75 2.87L12.96 4.95L11.64 6.26L11.64 7.74L12.96 9.05L11.75 11.13L9.96 10.65L8.68 11.39L8.2 13.18L5.8 13.18L5.32 11.39L4.04 10.65L2.25 11.13L1.04 9.05L2.36 7.74L2.36 6.26L1.04 4.95L2.25 2.87L4.04 3.35Z"/><circle cx="7" cy="7" r="2.5"/></svg>
+      </button>
+    </div>
+    <div id="upload" class="upload" role="progressbar" aria-label="Uploading" aria-valuemin="0" aria-valuemax="100" hidden></div>
+    <button id="filter-band" type="button" class="f-band" aria-label="Filter files" aria-expanded="false" aria-controls="compartment" aria-keyshortcuts="Control+K Meta+K Control+F Meta+F"></button>
+  </div>
+  <section id="compartment" class="compartment" aria-label="Settings" inert>
+    <div class="c-head">
+      <div class="c-line">
+        <h2 class="c-title label"></h2>
+        <button type="button" class="c-reset text-button">Reset</button>
+        <button type="button" class="c-download text-button" hidden>Download</button>
+        <div class="c-tabs" role="tablist" aria-label="Scope"></div>
+      </div>
+    </div>
+    <div class="c-params"></div>
+    <div class="c-actions" hidden>
+      <button type="button" class="c-discard text-button">Discard</button>
+      <button type="button" class="c-apply text-button"></button>
+    </div>
+  </section>
+</main>
+<div id="live" class="sr-only" aria-live="polite"></div>
+<input id="picker" type="file" multiple hidden>
+<input id="folder" type="file" webkitdirectory multiple hidden>
+</body>
+</html>

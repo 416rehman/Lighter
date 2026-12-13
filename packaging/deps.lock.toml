@@ -1,0 +1,997 @@
+# Pinned third-party downloads: the programs Lighter installers bundle, the tools that build
+# and package them, the upstream fonts behind assets/fonts, and the corresponding source of
+# everything Lighter distributes in object form (docs/DISTRIBUTION.md §5.3, §5.7).
+#
+# `cargo xtask fetch-deps` downloads each file once into the dependency cache, verifies the
+# SHA-256 below and prepares <target-dir>/lighter-tools/<triple>/ (bundled programs) and
+# <target-dir>/lighter-build-tools/<host>/ (build tools). Every later build, test and packaging
+# step runs offline; `fetch-deps --offline` checks that the cache is complete without the
+# network, and `fetch-deps --all` fetches everything below.
+#
+#   Cache:    $LIGHTER_DEPS_CACHE, default <user cache dir>/lighter-build/deps
+#             (%LOCALAPPDATA%\lighter-build\deps, ~/.cache/lighter-build/deps,
+#             ~/Library/Caches/lighter-build/deps). Files are named
+#             <sha256[..16]>-<file name>, with only A-Z a-z 0-9 . _ - in the name.
+#   Mirror:   $LIGHTER_DEPS_MIRROR, a directory or https base URL laid out like the cache; tried
+#             before the upstream URL (`fetch-deps --mirror-only` never uses upstream). The
+#             deps workflow publishes every file as the pre-release deps-<lockhash>, where
+#             lockhash = `cargo xtask deps lockhash`: the first 12 hex digits of this file's
+#             SHA-256, read with LF line ends.
+#   Recipes:  packaging/deps/<recipe>/ builds tools from source (static qpdf) and collects
+#             library sources; outputs go to the toolsrc-<recipe hash> release and are recorded
+#             here by `cargo xtask deps record` (the deps workflow opens the pull request).
+#
+# Schema:
+#   [[tool]]       a program shipped as <install>/tools/<name>/
+#   name           folder name under tools/
+#   target         Rust target triple the archive is for
+#   version        upstream version
+#   url            pinned download URL (never a moving "latest" link)
+#   sha256         hex digest of the archive
+#   strip          leading folders removed from member paths ("*/" = any one folder, "" = none)
+#   files          globs (after stripping) extracted into tools/<name>/
+#   libs           globs extracted into tools/lib/, the folder the program's run path
+#                  ($ORIGIN/../lib, @loader_path/../lib) names
+#   license        SPDX expression of the program
+#   notices        licence files (after stripping) shipped next to it; when empty, xtask
+#                  writes the standard texts of `license` instead
+#   source         where the upstream source is published (the copy that ships with each
+#                  release is a [[source]])
+#   [[tool.component]]  a separately licensed library inside the archive (or linked into
+#                  one of its files): listed in tools/<name>/COMPONENTS.txt and
+#                  THIRD_PARTY_NOTICES.txt; `files` must match extracted members
+#
+#   [[build_tool]] a tool used while building or packaging (never shipped), prepared in
+#                  <target-dir>/lighter-build-tools/<host>/<name>/
+#   hosts          the build machines (target triples) that use it
+#   files          what the folder must hold (globs after `strip`), copied flat; with
+#                  `tree = true` everything below `strip` keeps its folders
+#   build          a script that builds `files` from the source archive, offline
+#   on_path        put the folder on PATH while `cargo xtask dist` builds
+#
+#   [[appimage_runtime]]  the AppImage type2 runtime per Linux target, with the libraries
+#                  linked into it ([[appimage_runtime.part]]) for THIRD_PARTY_NOTICES.txt
+#   [[base_image]] an OCI base image by the digest of its index; fetch-deps keeps the listed
+#                  platforms' manifests, configs and layers (an OCI layout for buildx)
+#   [[source]]     one file of lighter-<ver>-third-party-src.tar.xz, at <dir>/<file>
+#   covers         what it is the source of: tool:<name>@<target glob>,
+#                  appimage-runtime@<target glob> or base-image:<name>. Every copyleft program
+#                  and runtime must be covered.
+#   [[source_font]] an upstream variable font `cargo xtask fonts` subsets; the recipe fields
+#                  (axes, features, unicodes, modified) reproduce assets/fonts byte for byte
+
+# FFmpeg ----------------------------------------------------------------------------------
+# Windows and Linux: BtbN/FFmpeg-Builds (static GPL builds of the release/8.1 branch).
+# BtbN prunes old autobuilds; the deps-<lockhash> mirror keeps a copy of every archive.
+
+[[tool]]
+name = "ffmpeg"
+target = "x86_64-pc-windows-msvc"
+version = "8.1.4-18-g22b33bc196"
+url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-11-12-45/ffmpeg-n8.1.4-18-g22b33bc196-win64-gpl-8.1.zip"
+sha256 = "a225e9a7a1e51cf153ee24190fc128853c6c989874fb04d30cff130072291e3d"
+strip = "ffmpeg-n8.1.4-18-g22b33bc196-win64-gpl-8.1/"
+files = ["bin/ffmpeg.exe", "bin/ffprobe.exe"]
+license = "GPL-3.0-or-later"
+notices = ["LICENSE.txt"]
+source = "https://github.com/FFmpeg/FFmpeg/tree/22b33bc196"
+
+[[tool]]
+name = "ffmpeg"
+target = "aarch64-pc-windows-msvc"
+version = "8.1.4-18-g22b33bc196"
+url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-11-12-45/ffmpeg-n8.1.4-18-g22b33bc196-winarm64-gpl-8.1.zip"
+sha256 = "2ef372ef226edb527812e44660beb2ec613ebfc708071a24856349653ed8dc7c"
+strip = "ffmpeg-n8.1.4-18-g22b33bc196-winarm64-gpl-8.1/"
+files = ["bin/ffmpeg.exe", "bin/ffprobe.exe"]
+license = "GPL-3.0-or-later"
+notices = ["LICENSE.txt"]
+source = "https://github.com/FFmpeg/FFmpeg/tree/22b33bc196"
+
+[[tool]]
+name = "ffmpeg"
+target = "x86_64-unknown-linux-gnu"
+version = "8.1.4-18-g22b33bc196"
+url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-11-12-45/ffmpeg-n8.1.4-18-g22b33bc196-linux64-gpl-8.1.tar.xz"
+sha256 = "9077fa82c2d54c6322c0d094ae4a174efd423e87acebe8653fe5e8de989f0911"
+strip = "ffmpeg-n8.1.4-18-g22b33bc196-linux64-gpl-8.1/"
+files = ["bin/ffmpeg", "bin/ffprobe"]
+license = "GPL-3.0-or-later"
+notices = ["LICENSE.txt"]
+source = "https://github.com/FFmpeg/FFmpeg/tree/22b33bc196"
+
+[[tool]]
+name = "ffmpeg"
+target = "aarch64-unknown-linux-gnu"
+version = "8.1.4-18-g22b33bc196"
+url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-11-12-45/ffmpeg-n8.1.4-18-g22b33bc196-linuxarm64-gpl-8.1.tar.xz"
+sha256 = "e4fb0162dbc3bd83d10decb92813373599fef93e47e65038ef6fefa10f53c3fd"
+strip = "ffmpeg-n8.1.4-18-g22b33bc196-linuxarm64-gpl-8.1/"
+files = ["bin/ffmpeg", "bin/ffprobe"]
+license = "GPL-3.0-or-later"
+notices = ["LICENSE.txt"]
+source = "https://github.com/FFmpeg/FFmpeg/tree/22b33bc196"
+
+# D7 (docs/DISTRIBUTION.md §8): BtbN's gpl-shared builds of the same autobuild put the
+# FFmpeg libraries in DLLs that ffmpeg.exe and ffprobe.exe share (x64: a 91 MB download
+# instead of 198 MB, and tools/ffmpeg of 203 MB instead of 336 MB). To switch, replace the two
+# Windows [[tool]] blocks above with these two; the licence and the corresponding source stay
+# the same (the FFmpeg-Builds collection covers both variants).
+#
+# [[tool]]
+# name = "ffmpeg"
+# target = "x86_64-pc-windows-msvc"
+# version = "8.1.4-18-g22b33bc196"
+# url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-11-12-45/ffmpeg-n8.1.4-18-g22b33bc196-win64-gpl-shared-8.1.zip"
+# sha256 = "7446c5ed774e1a098cd0696ecc34eab272bbee356c982cc07696284404cb3186"
+# strip = "ffmpeg-n8.1.4-18-g22b33bc196-win64-gpl-shared-8.1/"
+# files = ["bin/ffmpeg.exe", "bin/ffprobe.exe", "bin/*.dll"]
+# license = "GPL-3.0-or-later"
+# notices = ["LICENSE.txt"]
+# source = "https://github.com/FFmpeg/FFmpeg/tree/22b33bc196"
+#
+# [[tool]]
+# name = "ffmpeg"
+# target = "aarch64-pc-windows-msvc"
+# version = "8.1.4-18-g22b33bc196"
+# url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-11-12-45/ffmpeg-n8.1.4-18-g22b33bc196-winarm64-gpl-shared-8.1.zip"
+# sha256 = "b86302537d1bc6894cc5989c502aa0ca8c00c6117806fb25949867de964d3fbd"
+# strip = "ffmpeg-n8.1.4-18-g22b33bc196-winarm64-gpl-shared-8.1/"
+# files = ["bin/ffmpeg.exe", "bin/ffprobe.exe", "bin/*.dll"]
+# license = "GPL-3.0-or-later"
+# notices = ["LICENSE.txt"]
+# source = "https://github.com/FFmpeg/FFmpeg/tree/22b33bc196"
+
+# macOS: Martin Riedl's static builds (listed on ffmpeg.org/download.html), FFmpeg 8.1.2
+# release with --enable-gpl --enable-version3. Each zip holds one binary at its root and no
+# licence file, so the GPL-3.0 text is written next to it. The pinned build folders are
+# permanent; each archive has a published .sha256 beside it that matches the digest below.
+
+[[tool]]
+name = "ffmpeg"
+target = "aarch64-apple-darwin"
+version = "8.1.2"
+url = "https://ffmpeg.martin-riedl.de/download/macos/arm64/1783011502_8.1.2/ffmpeg.zip"
+sha256 = "ef1aa60006c7b77ce170c1608c08d8e4ba1c30c5746f2ac986ded932d0ac2c3c"
+strip = ""
+files = ["ffmpeg"]
+license = "GPL-3.0-or-later"
+source = "https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz"
+
+[[tool]]
+name = "ffmpeg"
+target = "aarch64-apple-darwin"
+version = "8.1.2"
+url = "https://ffmpeg.martin-riedl.de/download/macos/arm64/1783011502_8.1.2/ffprobe.zip"
+sha256 = "c39787f4af7a3932502d2d48db6f6feaaa836b48a73ef78c32cc3285df61dfaf"
+strip = ""
+files = ["ffprobe"]
+license = "GPL-3.0-or-later"
+source = "https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz"
+
+[[tool]]
+name = "ffmpeg"
+target = "x86_64-apple-darwin"
+version = "8.1.2"
+url = "https://ffmpeg.martin-riedl.de/download/macos/amd64/1783018342_8.1.2/ffmpeg.zip"
+sha256 = "a52ef43883f44c219766d4b3bdde4e635b35465d0b704c01c3a0566b59775df9"
+strip = ""
+files = ["ffmpeg"]
+license = "GPL-3.0-or-later"
+source = "https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz"
+
+[[tool]]
+name = "ffmpeg"
+target = "x86_64-apple-darwin"
+version = "8.1.2"
+url = "https://ffmpeg.martin-riedl.de/download/macos/amd64/1783018342_8.1.2/ffprobe.zip"
+sha256 = "5408ca588c8c72b0dde3afe676d0a7acf25ef97e55ae6eba5c7bede1cda42695"
+strip = ""
+files = ["ffprobe"]
+license = "GPL-3.0-or-later"
+source = "https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.xz"
+
+# qpdf ------------------------------------------------------------------------------------
+# Windows: official release binaries (digests match the signed qpdf.sha256 of v12.4.3). The
+# archives' own licence page only links the Apache-2.0 text, so the full text is written instead.
+
+[[tool]]
+name = "qpdf"
+target = "x86_64-pc-windows-msvc"
+version = "12.4.3"
+url = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3-msvc64.zip"
+sha256 = "ca71e0cf021ba87613d791ac4c5ce735c10b6e21aee3ed1dae40a87f48cb7e30"
+strip = "qpdf-12.4.3-msvc64/"
+files = ["bin/qpdf.exe", "bin/*.dll"]
+license = "Apache-2.0"
+source = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3.tar.gz"
+
+[[tool.component]]
+name = "libjpeg-turbo"
+version = "3.2.1"
+license = "IJG AND BSD-3-Clause AND Zlib"
+files = ["bin/qpdf30.dll"]
+copyright = ["Copyright (C) 1991-2026 The libjpeg-turbo Project and many others"]
+notice = "This software is based in part on the work of the Independent JPEG Group."
+source = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.1"
+
+[[tool.component]]
+name = "zlib"
+version = "1.4"
+license = "Zlib"
+files = ["bin/qpdf30.dll"]
+copyright = ["Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler"]
+source = "https://github.com/madler/zlib"
+
+[[tool.component]]
+name = "Microsoft Visual C++ runtime"
+version = "14"
+license = "LicenseRef-Microsoft-Visual-Studio-Distributable-Code"
+files = ["bin/concrt140.dll", "bin/msvcp140*.dll", "bin/vcruntime140*.dll"]
+notice = "Redistributed as Distributable Code under the Microsoft Visual Studio license terms (https://visualstudio.microsoft.com/license-terms/)."
+source = "https://visualstudio.microsoft.com/license-terms/"
+
+[[tool]]
+name = "qpdf"
+target = "aarch64-pc-windows-msvc"
+version = "12.4.3"
+url = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3-msvc-arm64.zip"
+sha256 = "b3dbb3a1e478b3cecdb9d0b35fefc5477e06eb3aeeede91443998c6885dc39b6"
+strip = "qpdf-12.4.3-msvc-arm64/"
+files = ["bin/qpdf.exe", "bin/*.dll"]
+license = "Apache-2.0"
+source = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3.tar.gz"
+
+[[tool.component]]
+name = "libjpeg-turbo"
+version = "3.2.1"
+license = "IJG AND BSD-3-Clause AND Zlib"
+files = ["bin/qpdf30.dll"]
+copyright = ["Copyright (C) 1991-2026 The libjpeg-turbo Project and many others"]
+notice = "This software is based in part on the work of the Independent JPEG Group."
+source = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.1"
+
+[[tool.component]]
+name = "zlib"
+version = "1.4"
+license = "Zlib"
+files = ["bin/qpdf30.dll"]
+copyright = ["Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler"]
+source = "https://github.com/madler/zlib"
+
+[[tool.component]]
+name = "Microsoft Visual C++ runtime"
+version = "14"
+license = "LicenseRef-Microsoft-Visual-Studio-Distributable-Code"
+files = ["bin/concrt140.dll", "bin/msvcp140*.dll", "bin/vcruntime140*.dll"]
+notice = "Redistributed as Distributable Code under the Microsoft Visual Studio license terms (https://visualstudio.microsoft.com/license-terms/)."
+source = "https://visualstudio.microsoft.com/license-terms/"
+
+# Linux: static builds of the packaging/deps/qpdf recipe (manylinux_2_28, glibc 2.28; nothing
+# but glibc is loaded). Recorded by `cargo xtask deps record`.
+
+[[tool]]
+name = "qpdf"
+target = "x86_64-unknown-linux-gnu"
+version = "12.4.3"
+url = "https://github.com/416rehman/Lighter/releases/download/toolsrc-1ab3e1ffb658/qpdf-12.4.3-x86_64-unknown-linux-gnu.tar.xz"
+sha256 = "7ba0aaa67d35d85bd282b55880a5a8c89b71ee1ba25b31111de77c2f5e83afad"
+strip = "qpdf-12.4.3-x86_64-unknown-linux-gnu/"
+files = ["bin/qpdf"]
+license = "Apache-2.0"
+notices = ["LICENSE.txt", "NOTICE.md"]
+source = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3.tar.gz"
+
+[[tool.component]]
+name = "libjpeg-turbo"
+version = "3.2.1"
+license = "IJG AND BSD-3-Clause AND Zlib"
+files = ["bin/qpdf"]
+copyright = ["Copyright (C) 1991-2026 The libjpeg-turbo Project and many others"]
+notice = "This software is based in part on the work of the Independent JPEG Group."
+source = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.1"
+
+[[tool.component]]
+name = "zlib"
+version = "1.4"
+license = "Zlib"
+files = ["bin/qpdf"]
+copyright = ["Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler"]
+source = "https://github.com/madler/zlib/releases/tag/v1.4"
+
+[[tool]]
+name = "qpdf"
+target = "aarch64-unknown-linux-gnu"
+version = "12.4.3"
+url = "https://github.com/416rehman/Lighter/releases/download/toolsrc-1ab3e1ffb658/qpdf-12.4.3-aarch64-unknown-linux-gnu.tar.xz"
+sha256 = "634f1e051bc9979112f59094fad785fad09838824e6de784fc7e5f4a14fbd450"
+strip = "qpdf-12.4.3-aarch64-unknown-linux-gnu/"
+files = ["bin/qpdf"]
+license = "Apache-2.0"
+notices = ["LICENSE.txt", "NOTICE.md"]
+source = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3.tar.gz"
+
+[[tool.component]]
+name = "libjpeg-turbo"
+version = "3.2.1"
+license = "IJG AND BSD-3-Clause AND Zlib"
+files = ["bin/qpdf"]
+copyright = ["Copyright (C) 1991-2026 The libjpeg-turbo Project and many others"]
+notice = "This software is based in part on the work of the Independent JPEG Group."
+source = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.1"
+
+[[tool.component]]
+name = "zlib"
+version = "1.4"
+license = "Zlib"
+files = ["bin/qpdf"]
+copyright = ["Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler"]
+source = "https://github.com/madler/zlib/releases/tag/v1.4"
+
+# macOS: official release binaries until the deps workflow's first run on macos-15 records the
+# static builds of the packaging/deps/qpdf recipe here (they cannot be built on other hosts).
+# No top-level folder; bin/qpdf finds libqpdf through @loader_path/../lib. OpenSSL and
+# libjpeg-turbo are linked statically into libqpdf (zlib is the system's).
+
+[[tool]]
+name = "qpdf"
+target = "aarch64-apple-darwin"
+version = "12.4.3"
+url = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3-bin-macos-arm64.zip"
+sha256 = "037bd95c5ebce1fea87ee4da7e4c03a0fa1dd3aba048965e0fd666280154f7bb"
+strip = ""
+files = ["bin/qpdf"]
+libs = ["lib/*"]
+license = "Apache-2.0"
+source = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3.tar.gz"
+
+[[tool.component]]
+name = "OpenSSL"
+version = "3.5.9"
+license = "Apache-2.0"
+files = ["lib/libqpdf.*.dylib"]
+source = "https://github.com/openssl/openssl/releases/tag/openssl-3.5.9"
+
+[[tool.component]]
+name = "libjpeg-turbo"
+version = "3.2.1"
+license = "IJG AND BSD-3-Clause AND Zlib"
+files = ["lib/libqpdf.*.dylib"]
+copyright = ["Copyright (C) 1991-2026 The libjpeg-turbo Project and many others"]
+notice = "This software is based in part on the work of the Independent JPEG Group."
+source = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.1"
+
+[[tool]]
+name = "qpdf"
+target = "x86_64-apple-darwin"
+version = "12.4.3"
+url = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3-bin-macos-x86_64.zip"
+sha256 = "0cb25c87144b084f4b964c032490c89d4af174cd6fde58204194250726f29778"
+strip = ""
+files = ["bin/qpdf"]
+libs = ["lib/*"]
+license = "Apache-2.0"
+source = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3.tar.gz"
+
+[[tool.component]]
+name = "OpenSSL"
+version = "3.6.3"
+license = "Apache-2.0"
+files = ["lib/libqpdf.*.dylib"]
+source = "https://github.com/openssl/openssl/releases/tag/openssl-3.6.3"
+
+[[tool.component]]
+name = "libjpeg-turbo"
+version = "3.2.0"
+license = "IJG AND BSD-3-Clause AND Zlib"
+files = ["lib/libqpdf.*.dylib"]
+copyright = ["Copyright (C) 1991-2026 The libjpeg-turbo Project and many others"]
+notice = "This software is based in part on the work of the Independent JPEG Group."
+source = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.0"
+
+# Linux packaging inputs -------------------------------------------------------------------
+# The AppImage type2 runtime (MIT; statically linked with libfuse, LGPL-2.1, so its source
+# ships below). The versions of the linked libraries are those the release binaries report.
+
+[[appimage_runtime]]
+target = "x86_64-unknown-linux-gnu"
+version = "20251108"
+url = "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64"
+sha256 = "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
+license = "MIT"
+source = "https://github.com/AppImage/type2-runtime/tree/dd6cebedcbddde9c82f89b011e8e1d40b6e43868"
+copyright = ["Copyright (c) 2004-23 probonopd"]
+
+[[appimage_runtime.part]]
+name = "libfuse"
+version = "3.15.0"
+license = "LGPL-2.1-only"
+source = "https://github.com/libfuse/libfuse/releases/tag/fuse-3.15.0"
+
+[[appimage_runtime.part]]
+name = "squashfuse"
+version = "0.5.2"
+license = "BSD-2-Clause"
+source = "https://github.com/vasi/squashfuse/releases/tag/0.5.2"
+copyright = ["Copyright (c) 2012 Dave Vasilevsky <dave@vasilevsky.ca>", "                   Phillip Lougher <phillip@squashfs.org.uk>", "All rights reserved."]
+notice = """
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR(S) ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+"""
+
+[[appimage_runtime.part]]
+name = "zstd"
+version = "1.5.6"
+license = "BSD-3-Clause OR GPL-2.0-only"
+source = "https://github.com/facebook/zstd/releases/tag/v1.5.6"
+copyright = ["Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved."]
+
+[[appimage_runtime.part]]
+name = "zlib"
+version = "1.3.1"
+license = "Zlib"
+source = "https://github.com/madler/zlib/releases/tag/v1.3.1"
+copyright = ["Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler"]
+
+[[appimage_runtime.part]]
+name = "mimalloc"
+version = "2.1.7"
+license = "MIT"
+source = "https://github.com/microsoft/mimalloc/releases/tag/v2.1.7"
+copyright = ["Copyright (c) 2018-2021 Microsoft Corporation, Daan Leijen"]
+
+[[appimage_runtime.part]]
+name = "musl"
+version = "1.2.5"
+license = "MIT"
+source = "https://musl.libc.org/releases/musl-1.2.5.tar.gz"
+copyright = ["Copyright (c) 2005-2020 Rich Felker, et al."]
+
+[[appimage_runtime]]
+target = "aarch64-unknown-linux-gnu"
+version = "20251108"
+url = "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-aarch64"
+sha256 = "00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444"
+license = "MIT"
+source = "https://github.com/AppImage/type2-runtime/tree/dd6cebedcbddde9c82f89b011e8e1d40b6e43868"
+copyright = ["Copyright (c) 2004-23 probonopd"]
+
+[[appimage_runtime.part]]
+name = "libfuse"
+version = "3.15.0"
+license = "LGPL-2.1-only"
+source = "https://github.com/libfuse/libfuse/releases/tag/fuse-3.15.0"
+
+[[appimage_runtime.part]]
+name = "squashfuse"
+version = "0.5.2"
+license = "BSD-2-Clause"
+source = "https://github.com/vasi/squashfuse/releases/tag/0.5.2"
+copyright = ["Copyright (c) 2012 Dave Vasilevsky <dave@vasilevsky.ca>", "                   Phillip Lougher <phillip@squashfs.org.uk>", "All rights reserved."]
+notice = """
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR(S) ``AS IS'' AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED.
+IN NO EVENT SHALL THE AUTHOR(S) BE LIABLE FOR ANY DIRECT, INDIRECT,
+INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT
+NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF
+THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+"""
+
+[[appimage_runtime.part]]
+name = "zstd"
+version = "1.5.6"
+license = "BSD-3-Clause OR GPL-2.0-only"
+source = "https://github.com/facebook/zstd/releases/tag/v1.5.6"
+copyright = ["Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved."]
+
+[[appimage_runtime.part]]
+name = "zlib"
+version = "1.3.1"
+license = "Zlib"
+source = "https://github.com/madler/zlib/releases/tag/v1.3.1"
+copyright = ["Copyright (C) 1995-2024 Jean-loup Gailly and Mark Adler"]
+
+[[appimage_runtime.part]]
+name = "mimalloc"
+version = "2.1.7"
+license = "MIT"
+source = "https://github.com/microsoft/mimalloc/releases/tag/v2.1.7"
+copyright = ["Copyright (c) 2018-2021 Microsoft Corporation, Daan Leijen"]
+
+[[appimage_runtime.part]]
+name = "musl"
+version = "1.2.5"
+license = "MIT"
+source = "https://musl.libc.org/releases/musl-1.2.5.tar.gz"
+copyright = ["Copyright (c) 2005-2020 Rich Felker, et al."]
+
+# The OCI images' base (§4.3.6). Its Debian packages include glibc (LGPL) and the GCC
+# runtime libraries (GPL with the runtime exception), so their Debian sources ship below.
+
+[[base_image]]
+name = "distroless-cc"
+reference = "gcr.io/distroless/cc-debian13:nonroot"
+digest = "sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd"
+platforms = ["linux/amd64", "linux/arm64"]
+
+# Build and packaging tools (never shipped) -------------------------------------------------
+# NASM assembles mozjpeg's x86 SIMD code. Windows uses nasm.us's win64 build (it also runs on
+# Windows on Arm through emulation); Linux and macOS hosts build the release tarball, because
+# nasm.us has no build for the manylinux_2_28 container or for Apple silicon.
+
+[[build_tool]]
+name = "nasm"
+version = "2.16.03"
+hosts = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
+url = "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/nasm-2.16.03-win64.zip"
+sha256 = "3ee4782247bcb874378d02f7eab4e294a84d3d15f3f6ee2de2f47a46aa7226e6"
+strip = "nasm-2.16.03/"
+files = ["nasm.exe"]
+on_path = true
+
+[[build_tool]]
+name = "nasm"
+version = "2.16.03"
+hosts = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "aarch64-apple-darwin"]
+url = "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/nasm-2.16.03.tar.xz"
+sha256 = "1412a1c760bbd05db026b6c0d1657affd6631cd0a63cddb6f73cc6d4aa616148"
+strip = "nasm-2.16.03/"
+files = ["nasm"]
+build = "packaging/deps/nasm/build.sh"
+on_path = true
+
+# WiX Toolset 6 builds both MSIs on the x64 Windows host (§4.1.1): the .NET tool from NuGet
+# (runs on .NET 6 or later) and the two extensions the installer uses, passed with -ext. WiX 6
+# builds without an EULA step; its Open Source Maintenance Fee applies to revenue-generating
+# use only.
+
+[[build_tool]]
+name = "wix"
+version = "6.0.2"
+hosts = ["x86_64-pc-windows-msvc"]
+url = "https://api.nuget.org/v3-flatcontainer/wix/6.0.2/wix.6.0.2.nupkg"
+sha256 = "13caed0aa86898c9952eb8ba82c6ac6b43d1575bb731ac848e5edf5490a10428"
+strip = "tools/net6.0/any/"
+files = ["wix.exe", "wix.dll"]
+tree = true
+
+[[build_tool]]
+name = "wix-util"
+version = "6.0.2"
+hosts = ["x86_64-pc-windows-msvc"]
+url = "https://api.nuget.org/v3-flatcontainer/wixtoolset.util.wixext/6.0.2/wixtoolset.util.wixext.6.0.2.nupkg"
+sha256 = "19166934d5bcb47857869e943bc55822955d95a0cac17c9dd9956a4705335b3b"
+strip = "wixext6/"
+files = ["WixToolset.Util.wixext.dll"]
+
+[[build_tool]]
+name = "wix-ui"
+version = "6.0.2"
+hosts = ["x86_64-pc-windows-msvc"]
+url = "https://api.nuget.org/v3-flatcontainer/wixtoolset.ui.wixext/6.0.2/wixtoolset.ui.wixext.6.0.2.nupkg"
+sha256 = "5a9b12517290ca6fe8ba4280845291e31964dd2a2dd671aacebd2faa10c04a95"
+strip = "wixext6/"
+files = ["WixToolset.UI.wixext.dll"]
+
+# Corresponding source ---------------------------------------------------------------------
+# lighter-<ver>-third-party-src.tar.xz holds each file at <dir>/<file>; THIRD_PARTY_NOTICES.txt
+# points to it. The FFmpeg library collections are recipe outputs (packaging/deps/ffmpeg-*-src).
+
+[[source]]
+name = "FFmpeg"
+version = "8.1.4-18-g22b33bc196"
+url = "https://github.com/FFmpeg/FFmpeg/archive/22b33bc19642b4bb46470fb06dd78706c07d8eb9.tar.gz"
+sha256 = "29036ae975674902f9cccb72bc2e68413692cca510d76a9a98447edddb579fa5"
+file = "FFmpeg-22b33bc19642b4bb46470fb06dd78706c07d8eb9.tar.gz"
+license = "GPL-3.0-or-later"
+dir = "ffmpeg"
+covers = ["tool:ffmpeg@*-pc-windows-msvc", "tool:ffmpeg@*-unknown-linux-gnu"]
+
+[[source]]
+name = "FFmpeg-Builds"
+version = "autobuild-2026-12-11-12-45"
+url = "https://github.com/BtbN/FFmpeg-Builds/archive/572b5a81cf03f3b5cee8763e21d8bac1201edf0b.tar.gz"
+sha256 = "857aeddbd608832a924b1256b85ef6dff43a55e3f6d7e6a49608ff2f9ce58348"
+file = "FFmpeg-Builds-572b5a81cf03f3b5cee8763e21d8bac1201edf0b.tar.gz"
+license = "MIT"
+dir = "ffmpeg-builds"
+covers = ["tool:ffmpeg@*-pc-windows-msvc", "tool:ffmpeg@*-unknown-linux-gnu"]
+
+[[source]]
+name = "FFmpeg"
+version = "8.1.2"
+url = "https://ffmpeg.org/releases/ffmpeg-8.1.2.tar.bz2"
+sha256 = "b4925bd4411e654ad3884bc8da1860b0d860bd64a95a17220de48cfcd5f0a859"
+license = "GPL-3.0-or-later"
+dir = "ffmpeg"
+covers = ["tool:ffmpeg@*-apple-darwin"]
+
+[[source]]
+name = "Martin Riedl FFmpeg build script"
+version = "bb1d6db29cee948f9685bcd69e6caf17d960662b"
+url = "https://git.martin-riedl.de/ffmpeg/build-script/archive/bb1d6db29cee948f9685bcd69e6caf17d960662b.tar.gz"
+sha256 = "b4bcb3aa69bb16304a5b69c62837ec01c167909136afe477df452e8c178e0d5f"
+file = "build-script-bb1d6db29cee948f9685bcd69e6caf17d960662b.tar.gz"
+license = "Apache-2.0"
+dir = "ffmpeg-macos"
+covers = ["tool:ffmpeg@*-apple-darwin"]
+
+[[source]]
+name = "qpdf"
+version = "12.4.3"
+url = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3.tar.gz"
+sha256 = "c65364f01a47bdbbe3347288fcb47974138192b780827ef815fc677429733563"
+license = "Apache-2.0"
+dir = "qpdf"
+covers = ["tool:qpdf@*"]
+
+[[source]]
+name = "zlib"
+version = "1.4"
+url = "https://github.com/madler/zlib/releases/download/v1.4/zlib-1.4.tar.gz"
+sha256 = "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
+license = "Zlib"
+dir = "qpdf"
+covers = ["tool:qpdf@*"]
+
+[[source]]
+name = "libjpeg-turbo"
+version = "3.2.1"
+url = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.1/libjpeg-turbo-3.2.1.tar.gz"
+sha256 = "c27ad72a68da151177929aa969ae773a2da5ac2af9ce946079314fdac8cece7f"
+license = "IJG AND BSD-3-Clause AND Zlib"
+dir = "qpdf"
+covers = ["tool:qpdf@*"]
+
+[[source]]
+name = "AppImage type2-runtime"
+version = "20251108"
+url = "https://github.com/AppImage/type2-runtime/archive/dd6cebedcbddde9c82f89b011e8e1d40b6e43868.tar.gz"
+sha256 = "f5fec23be76e50e2445ed2d018bac49b367490fc483c62c4637e99ec705d27ba"
+file = "type2-runtime-dd6cebedcbddde9c82f89b011e8e1d40b6e43868.tar.gz"
+license = "MIT"
+dir = "appimage-runtime"
+covers = ["appimage-runtime@*"]
+
+[[source]]
+name = "libfuse"
+version = "3.15.0"
+url = "https://github.com/libfuse/libfuse/releases/download/fuse-3.15.0/fuse-3.15.0.tar.xz"
+sha256 = "70589cfd5e1cff7ccd6ac91c86c01be340b227285c5e200baa284e401eea2ca0"
+license = "LGPL-2.1-only AND GPL-2.0-only"
+dir = "appimage-runtime"
+covers = ["appimage-runtime@*"]
+
+[[source]]
+name = "squashfuse"
+version = "0.5.2"
+url = "https://github.com/vasi/squashfuse/archive/0.5.2.tar.gz"
+sha256 = "db0238c5981dabbd80ee09ae15387f390091668ca060a7bc38047912491443d3"
+file = "squashfuse-0.5.2.tar.gz"
+license = "BSD-2-Clause"
+dir = "appimage-runtime"
+covers = ["appimage-runtime@*"]
+
+# The Debian source packages of every package in the distroless base image (dpkg status of
+# the pinned digest), from snapshot.debian.org.
+
+[[source]]
+name = "base-files"
+version = "13.8+deb13u8"
+url = "https://snapshot.debian.org/archive/debian/20261116T143410Z/pool/main/b/base-files/base-files_13.8+deb13u8.dsc"
+sha256 = "034d399f488ceb536a407fd1138eb6b564ec709be4c19f636ff9166bb7295472"
+license = "GPL-2.0-or-later"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "base-files"
+version = "13.8+deb13u8"
+url = "https://snapshot.debian.org/archive/debian/20261116T143410Z/pool/main/b/base-files/base-files_13.8+deb13u8.tar.xz"
+sha256 = "a86beb649384499dfa575d52dca5cc8418a51b60b4ea081dd00a68c1abd792c2"
+license = "GPL-2.0-or-later"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "ca-certificates"
+version = "20250419+deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261022T203737Z/pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1.dsc"
+sha256 = "347487e99c0b9f09150c8d78ad03e3552545c3904d5e0d7f731ef2ef79d484d4"
+license = "GPL-2.0-or-later AND MPL-2.0"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "ca-certificates"
+version = "20250419+deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261022T203737Z/pool/main/c/ca-certificates/ca-certificates_20250419+deb13u1.tar.xz"
+sha256 = "1b2e3d0b90cfc62ac8033d64e18ea4649fbb2a01c937c9ac9d36e762da6b9446"
+license = "GPL-2.0-or-later AND MPL-2.0"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "gcc-14"
+version = "14.2.0-19"
+url = "https://snapshot.debian.org/archive/debian/20250315T094245Z/pool/main/g/gcc-14/gcc-14_14.2.0-19.dsc"
+sha256 = "7db1e202cce66617e9134a662c877a3a773de5b612fd52179815877e0ecfb847"
+license = "GPL-3.0-or-later WITH GCC-exception-3.1"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "gcc-14"
+version = "14.2.0-19"
+url = "https://snapshot.debian.org/archive/debian/20240801T204303Z/pool/main/g/gcc-14/gcc-14_14.2.0.orig.tar.gz"
+sha256 = "e162a5ef3f0077ecae598c6556908d2ab80841532df3398072a96a6df6e6aa29"
+license = "GPL-3.0-or-later WITH GCC-exception-3.1"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "gcc-14"
+version = "14.2.0-19"
+url = "https://snapshot.debian.org/archive/debian/20250315T094245Z/pool/main/g/gcc-14/gcc-14_14.2.0-19.debian.tar.xz"
+sha256 = "31cbab4bafa48aa1c540497bd8098cbcf98e673778f927651ed944709f687781"
+license = "GPL-3.0-or-later WITH GCC-exception-3.1"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "glibc"
+version = "2.41-12+deb13u6"
+url = "https://snapshot.debian.org/archive/debian-security/20261208T173612Z/pool/updates/main/g/glibc/glibc_2.41-12+deb13u6.debian.tar.xz"
+sha256 = "04dbed3792de0b90cef921e4c52720f62b1706703943dc3883d8249ecc2bf1e0"
+license = "LGPL-2.1-or-later"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "glibc"
+version = "2.41-12+deb13u6"
+url = "https://snapshot.debian.org/archive/debian-security/20261208T173612Z/pool/updates/main/g/glibc/glibc_2.41-12+deb13u6.dsc"
+sha256 = "9d517f8d3de5e02723cae4a72cecb6716c12124650a1a5b64512cea6b5193bb3"
+license = "LGPL-2.1-or-later"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "glibc"
+version = "2.41-12+deb13u6"
+url = "https://snapshot.debian.org/archive/debian/20250131T023820Z/pool/main/g/glibc/glibc_2.41.orig.tar.xz"
+sha256 = "f24aa441021121a79266f0d75242706cab8843a47901fefe74527491807f1998"
+license = "LGPL-2.1-or-later"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "openssl"
+version = "3.5.10-1~deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261206T150553Z/pool/main/o/openssl/openssl_3.5.10-1~deb13u1.dsc"
+sha256 = "6f27da43277909bd1552ee6b8e3b004d42d49f3482366fb5a87338f354771b8f"
+license = "Apache-2.0"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "openssl"
+version = "3.5.10-1~deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261206T150553Z/pool/main/o/openssl/openssl_3.5.10.orig.tar.gz.asc"
+sha256 = "4e5d2a47208b18db1859b1c612bdb09b57a53c2941b643ace215081a0582798d"
+license = "Apache-2.0"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "openssl"
+version = "3.5.10-1~deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261206T150553Z/pool/main/o/openssl/openssl_3.5.10.orig.tar.gz"
+sha256 = "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+license = "Apache-2.0"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "openssl"
+version = "3.5.10-1~deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261206T150553Z/pool/main/o/openssl/openssl_3.5.10-1~deb13u1.debian.tar.xz"
+sha256 = "f7070b93df6b523fedf2c54e1e4e9d7081e01d9bc1d34f8a305ba82390648d50"
+license = "Apache-2.0"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "libzstd"
+version = "1.5.7+dfsg-1+deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20250314T032421Z/pool/main/libz/libzstd/libzstd_1.5.7+dfsg.orig.tar.xz"
+sha256 = "0c092ef267edce57ba7f3f2645c861f72eaf5e76273c6c3632869423464b90a5"
+license = "BSD-3-Clause OR GPL-2.0-only"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "libzstd"
+version = "1.5.7+dfsg-1+deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261127T203736Z/pool/main/libz/libzstd/libzstd_1.5.7+dfsg-1+deb13u1.debian.tar.xz"
+sha256 = "adc44c628b74a7a4eff4fbed4681e8fdc8ffe8e4bc31aa9ea6a41a07a2281d23"
+license = "BSD-3-Clause OR GPL-2.0-only"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "libzstd"
+version = "1.5.7+dfsg-1+deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261127T203736Z/pool/main/libz/libzstd/libzstd_1.5.7+dfsg-1+deb13u1.dsc"
+sha256 = "32f2d49685864a4f03f639ac59cfd19674b650e1f2b007705b01342cb0fd5cc3"
+license = "BSD-3-Clause OR GPL-2.0-only"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "media-types"
+version = "13.0.0"
+url = "https://snapshot.debian.org/archive/debian/20250308T025545Z/pool/main/m/media-types/media-types_13.0.0.tar.xz"
+sha256 = "bcd40584a3e092fd33e45f324e10652a400fea3b0e206d286d1c2d6414d763e7"
+license = "LicenseRef-media-types"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "media-types"
+version = "13.0.0"
+url = "https://snapshot.debian.org/archive/debian/20250308T025545Z/pool/main/m/media-types/media-types_13.0.0.dsc"
+sha256 = "a664c287e8d358da16bae998374c546cf0eaf3e0416f7059a56818eefe018546"
+license = "LicenseRef-media-types"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "netbase"
+version = "6.5"
+url = "https://snapshot.debian.org/archive/debian/20250316T025729Z/pool/main/n/netbase/netbase_6.5.tar.xz"
+sha256 = "9116047aebbaa1698934052d01c6e09b4c3aed643e93df63d2ddcbec243c26d1"
+license = "GPL-2.0-only"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "netbase"
+version = "6.5"
+url = "https://snapshot.debian.org/archive/debian/20250316T025729Z/pool/main/n/netbase/netbase_6.5.dsc"
+sha256 = "e8691899f57c06fcc383b0f2214b662137df539227d9d7811dc8223f32ebe4c7"
+license = "GPL-2.0-only"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "tzdata"
+version = "2026f-0+deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261029T211301Z/pool/main/t/tzdata/tzdata_2026f-0+deb13u1.debian.tar.xz"
+sha256 = "1e591c778ef71dc461cdc3d16841edb48872c536cd04a27bf2ad86187126388c"
+license = "LicenseRef-public-domain"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "tzdata"
+version = "2026f-0+deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261028T143257Z/pool/main/t/tzdata/tzdata_2026f.orig.tar.gz"
+sha256 = "01b4a91cec5167ed48c11e8ab78f2048cead78ce94b0cafcad0ae8c5a3044d3d"
+license = "LicenseRef-public-domain"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "tzdata"
+version = "2026f-0+deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261029T211301Z/pool/main/t/tzdata/tzdata_2026f-0+deb13u1.dsc"
+sha256 = "5b054ca653d94f5c26e8485f002915cff2e542bd5be473b224708ae301c2f9df"
+license = "LicenseRef-public-domain"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "tzdata"
+version = "2026f-0+deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261028T143257Z/pool/main/t/tzdata/tzdata_2026f.orig.tar.gz.asc"
+sha256 = "21d673c017910cf47e392e2e8e23a855ed22456da16a9a26ae714bd1e723255d"
+license = "LicenseRef-public-domain"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "zlib"
+version = "1:1.3.dfsg+really1.3.1-1+deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20240510T150153Z/pool/main/z/zlib/zlib_1.3.dfsg+really1.3.1.orig.tar.gz"
+sha256 = "60dd315c07f616887caa029408308a018ace66e3d142726a97db164b3b8f69fb"
+license = "Zlib"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "zlib"
+version = "1:1.3.dfsg+really1.3.1-1+deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261107T144357Z/pool/main/z/zlib/zlib_1.3.dfsg+really1.3.1-1+deb13u1.debian.tar.xz"
+sha256 = "4e99de80447700cf16ecf8ed3e77fabb39f085a5fffc66713466ccf07397cc04"
+license = "Zlib"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "zlib"
+version = "1:1.3.dfsg+really1.3.1-1+deb13u1"
+url = "https://snapshot.debian.org/archive/debian/20261107T144357Z/pool/main/z/zlib/zlib_1.3.dfsg+really1.3.1-1+deb13u1.dsc"
+sha256 = "7954224611bd043d62c094abf81cefcf9d97276479fc495767fcbc92cc6552f2"
+license = "Zlib"
+dir = "base-image"
+covers = ["base-image:distroless-cc"]
+
+# The library sources of the FFmpeg builds (packaging/deps/ffmpeg-btbn-src and
+# ffmpeg-riedl-src) download from each library's own servers, so only the deps workflow
+# collects them: it publishes them on their toolsrc release and records them here through a
+# pull request. `cargo xtask deps third-party-source` refuses to run until they are recorded.
+
+# Fonts -----------------------------------------------------------------------------------
+# `cargo xtask fonts` (fontTools 4.69.1) subsets these into assets/fonts, then limits the axes;
+# `head.modified` is pinned so the output is byte-identical to the committed files.
+
+[[source_font]]
+name = "Inter"
+version = "4.1"
+url = "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip"
+sha256 = "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e"
+member = "InterVariable.ttf"
+license = "OFL-1.1"
+license_member = "LICENSE.txt"
+output = "Inter-Variable"
+license_output = "Inter-OFL.txt"
+axes = { wght = [400, 600], opsz = [14, 32] }
+features = ["calt", "case", "cv05", "cv08", "dnom", "frac", "kern", "numr", "ss01", "tnum", "zero"]
+unicodes = ["U+0000-024F", "U+0370-03FF", "U+0400-04FF", "U+1E00-1EFF", "U+2000-206F", "U+20A0-20CF", "U+2100-214F", "U+2190-21FF", "U+2200-22FF", "U+2300-23FF", "U+25A0-25FF", "U+2713", "U+2715", "U+27DC", "U+FEFF", "U+FFFD"]
+modified = { ttf = 2026-12-11T20:25:24Z, woff2 = 2026-12-11T20:26:42Z }
+
+[[source_font]]
+name = "JetBrains Mono"
+version = "2.304"
+url = "https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip"
+sha256 = "6f6376c6ed2960ea8a963cd7387ec9d76e3f629125bc33d1fdcd7eb7012f7bbf"
+member = "fonts/variable/JetBrainsMono[wght].ttf"
+license = "OFL-1.1"
+license_member = "OFL.txt"
+output = "JetBrainsMono-Variable"
+license_output = "JetBrainsMono-OFL.txt"
+axes = { wght = [400, 500] }
+features = ["kern", "tnum", "zero"]
+unicodes = ["U+0000-024F", "U+0370-03FF", "U+0400-04FF", "U+1E00-1EFF", "U+2000-206F", "U+20A0-20CF", "U+2100-214F", "U+2190-21FF", "U+2200-22FF", "U+2300-23FF", "U+25A0-25FF", "U+2713", "U+2715", "U+27DC", "U+FEFF", "U+FFFD"]
+modified = { ttf = 2026-12-11T20:25:26Z, woff2 = 2026-12-11T20:26:43Z }

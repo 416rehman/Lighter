@@ -1,0 +1,9 @@
+# Static CRT: Lighter's Windows binaries and the shell DLL must not need the VC++ redistributable.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+[alias]
+xtask = "run --package xtask --"

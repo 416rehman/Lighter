@@ -1,0 +1,42 @@
+[package]
+name = "codec-docs"
+description = "PDF, DOCX, PPTX, XLSX, ODT and EPUB codecs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+# C/C++ engines; enabled only by the lighter-worker executables (docs/ARCHITECTURE.md §1.1).
+engine-native = []
+# GPL-3.0-or-later engines; enabled only by lighter-worker-gpl.
+engine-gpl = ["engine-native"]
+
+[dependencies]
+lighter-plugin-sdk.workspace = true
+lighter-registry.workspace = true
+tracing.workspace = true
+lopdf = { version = "0.48", default-features = false }
+zopfli = { version = "0.8", default-features = false, features = ["std", "zlib"] }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+brotli = { version = "8", default-features = false, features = ["std"] }
+weezl = "0.2"
+subsetter = { version = "0.2", default-features = false }
+ttf-parser = { version = "0.25", default-features = false, features = ["std"] }
+zune-jpeg = "0.5"
+jpeg-encoder = "0.7"
+png = "0.18"
+quick-xml = "0.38"
+memchr = "2.7"
+
+tempfile.workspace = true
+
+[dev-dependencies]
+# An independent ZIP reader to check the packages this crate writes.
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
+
+[lints]
+workspace = true

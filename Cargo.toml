@@ -1,0 +1,97 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/lighter-plugin-sdk",
+    "crates/lighter-core",
+    "crates/lighter-registry",
+    "crates/lighter-ipc",
+    "crates/lighter-shell-win",
+    "crates/lighter-shell-nautilus",
+    "crates/lighter-codecs/codec-images",
+    "crates/lighter-codecs/codec-video",
+    "crates/lighter-codecs/codec-docs",
+    "crates/lighter-codecs/codec-audio",
+    "crates/lighter-codecs/codec-misc",
+    "crates/lighter-worker",
+    "crates/lighter-worker-gpl",
+    "crates/lighter-ui",
+    "crates/lighter-cli",
+    "crates/lighter-server",
+    "xtask",
+]
+exclude = ["plugins/example-jsonl-minify"]
+default-members = ["crates/lighter-cli", "crates/lighter-ui"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.94"
+repository = "https://github.com/416rehman/Lighter"
+authors = ["The Lighter Authors"]
+
+[workspace.dependencies]
+# internal
+lighter-plugin-sdk = { path = "crates/lighter-plugin-sdk" }
+# Optional parts are off for members; each opts in to what it needs, so the sandbox workers link
+# no Wasmtime and the shell extensions no tokio:
+# - lighter-core / lighter-registry `wasm-plugins`: only the binary that creates the Engine for
+#   the app (`features = ["wasm-plugins"]` on lighter-core) loads WebAssembly plugins.
+# - lighter-ipc `server`: only the app instance (and tests that play it) serves requests.
+# Features unify within one cargo invocation: build the workers on their own (as xtask does).
+lighter-core = { path = "crates/lighter-core", default-features = false }
+lighter-registry = { path = "crates/lighter-registry", default-features = false }
+lighter-ipc = { path = "crates/lighter-ipc", default-features = false }
+lighter-server = { path = "crates/lighter-server" }
+codec-images = { path = "crates/lighter-codecs/codec-images", default-features = false }
+codec-video = { path = "crates/lighter-codecs/codec-video", default-features = false }
+codec-docs = { path = "crates/lighter-codecs/codec-docs", default-features = false }
+codec-audio = { path = "crates/lighter-codecs/codec-audio", default-features = false }
+codec-misc = { path = "crates/lighter-codecs/codec-misc", default-features = false }
+
+# shared third-party
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+uuid = { version = "1", features = ["v4"] }
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net", "signal"] }
+rayon = "1.12"
+crossbeam-queue = "0.3"
+crossbeam-channel = "0.5"
+jwalk = "0.9"
+inventory = "0.3"
+trash = "5.4"
+clap = { version = "4.6", features = ["derive", "string", "wrap_help"] }
+clap_complete = "4.6"
+image = { version = "0.25", default-features = false }
+base64 = "0.22"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[profile.dev.package."*"]
+# Codecs are unusably slow unoptimized; keep our own crates fast to rebuild.
+opt-level = 3
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+# Unwind (not abort) so an in-process codec panic fails one file instead of the app.
+panic = "unwind"
+
+[profile.dist-small]
+# Used for `lighter` (core CLI) to hold the < 15 MB budget.
+inherits = "release"
+opt-level = "s"

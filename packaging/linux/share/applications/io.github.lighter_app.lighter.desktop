@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=Lighter
+GenericName=File Optimizer
+Comment=Make images, videos, documents and audio smaller without visible loss
+Keywords=compress;optimize;shrink;minify;reduce;image;photo;video;pdf;png;jpeg;webp;avif;
+Exec=lighter-app %F
+TryExec=lighter-app
+Icon=io.github.lighter_app.lighter
+Terminal=false
+Categories=Utility;
+MimeType=image/png;image/jpeg;image/webp;image/gif;image/tiff;image/svg+xml;video/mp4;video/quicktime;video/x-matroska;video/webm;video/vnd.avi;video/x-msvideo;audio/mpeg;audio/flac;audio/ogg;audio/x-vorbis+ogg;audio/x-opus+ogg;audio/vnd.wave;audio/x-wav;audio/mp4;application/pdf;
+StartupNotify=true
+StartupWMClass=io.github.lighter_app.lighter
+SingleMainWindow=true
+X-GNOME-UsesNotifications=true

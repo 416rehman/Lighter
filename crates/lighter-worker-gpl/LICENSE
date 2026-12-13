@@ -1,0 +1,20 @@
+lighter-worker-gpl
+==================
+
+This executable links GPL-licensed engines (libimagequant, GPL-3.0-or-later) and is
+therefore distributed under the GNU General Public License, version 3 or (at your option)
+any later version. The full license text is available at
+https://www.gnu.org/licenses/gpl-3.0.txt and must accompany every binary distribution of
+lighter-worker-gpl.
+
+The Rust sources in this directory, and the Lighter crates it links (lighter-core,
+lighter-registry, lighter-plugin-sdk and the codec crates), remain available under their own
+licenses (MIT OR Apache-2.0), which are compatible with the GPL.
+
+Lighter itself (lighter, lighter-app and lighter-worker) does not link any GPL code. It starts
+lighter-worker-gpl as a separate process and exchanges data with it only through pipes using the
+documented worker protocol (docs/ARCHITECTURE.md §6.2). Builds without the `engine-gpl`
+feature do not ship this executable at all.
+
+Corresponding source code for lighter-worker-gpl, including the exact versions of the GPL
+engines it was built with, is the Lighter source tree at the release tag of the binary.

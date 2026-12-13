@@ -1,0 +1,772 @@
+//! End-to-end: discovery → identification → compression → commit → undo, with test codecs.
+
+mod common;
+
+use std::collections::HashSet;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use common::*;
+use lighter_core::cascade::{Scope, Target, View};
+use lighter_core::cells::{Cell, CellState};
+use lighter_core::files::{FileId, FileStatus};
+use lighter_core::session::{ApplyMode, PreviewData, Session, SessionEvent, SessionOptions};
+use lighter_plugin_sdk::ParamValue;
+use tokio::sync::broadcast::error::TryRecvError;
+
+const WAIT: Duration = Duration::from_secs(60);
+
+fn drain(rx: &mut tokio::sync::broadcast::Receiver<SessionEvent>) -> Vec<SessionEvent> {
+    let mut v = Vec::new();
+    loop {
+        match rx.try_recv() {
+            Ok(e) => v.push(e),
+            Err(TryRecvError::Lagged(_)) => continue,
+            Err(_) => return v,
+        }
+    }
+}
+
+fn status_of(s: &Session, name: &str) -> FileStatus {
+    let n = s.len();
+    (0..n)
+        .filter_map(|i| s.file(FileId(i)))
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("{name} not in session"))
+        .status
+}
+
+fn id_of(s: &Session, name: &str) -> FileId {
+    (0..s.len()).filter_map(|i| s.file(FileId(i))).find(|f| f.name == name).unwrap().id
+}
+
+#[test]
+fn empty_files_with_a_supported_extension_stay_hidden_in_a_mixed_drop() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("drop");
+    write(&work, "empty.ltst", &[]);
+    write(&work, "valid.ltst", &sample(b"LTST", 9, 10));
+    let engine = engine(t.path());
+    let session = engine.create_session(SessionOptions::default());
+    let tap = session.cells().subscribe();
+    session.add_paths([work]);
+    assert!(session.wait_idle(WAIT));
+
+    let empty = id_of(&session, "empty.ltst");
+    tap.drain(usize::MAX, |u| {
+        assert_ne!(u.index, empty.0, "empty file must start hidden, without a queued-to-hidden pulse");
+    });
+    assert!(session.cells().get(empty.0).unwrap().is_hidden());
+    assert_eq!(status_of(&session, "empty.ltst"), FileStatus::Unsupported);
+    assert_eq!(status_of(&session, "valid.ltst"), FileStatus::Done);
+    let totals = session.totals();
+    assert_eq!((totals.files, totals.done, totals.unsupported), (1, 1, 1));
+}
+
+#[test]
+fn beside_batch_end_to_end() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("drop");
+    let mut originals = Vec::new();
+    for i in 0..20u8 {
+        let name = format!("album/img{i}.ltst");
+        originals.push((name.clone(), sample(b"LTST", i, 30)));
+        write(&work, &name, &originals.last().unwrap().1);
+    }
+    write(&work, "grow.lgrw", b"LGRW some bytes that will not shrink");
+    write(&work, "crash.lpnc", b"LPNC");
+    write(&work, "notes.txt", b"plain text no codec");
+    write(&work, "mystery.bin", b"\x00\x01\x02");
+    write(&work, ".hidden.ltst", &sample(b"LTST", 1, 5));
+    write(&work, "img0.min.ltst", b"an earlier output, skipped");
+    write(&work, "renamed.png", &sample(b"LTST", 9, 10));
+
+    let engine = engine(t.path());
+    let session = engine.create_session(SessionOptions::default());
+    // Shown in a viewer, so codec previews are kept.
+    session.set_preview_long_edge(Some(256));
+    let mut rx = session.subscribe();
+    let tap = session.cells().subscribe();
+    session.add_paths([work.clone()]);
+    assert!(session.wait_idle(WAIT), "session finishes");
+
+    let totals = session.totals();
+    assert_eq!(totals.done, 21, "{totals:?}");
+    assert_eq!(totals.optimal, 1);
+    assert_eq!(totals.failed, 1);
+    assert_eq!(totals.unsupported, 2);
+    assert_eq!(totals.files, 23);
+    assert!(totals.saved() > 0 && totals.bytes_after < totals.bytes_before);
+
+    // Outputs decode to the originals; originals untouched.
+    for (name, data) in &originals {
+        let orig = work.join(name);
+        assert_eq!(std::fs::read(&orig).unwrap(), *data);
+        let out = orig.with_file_name(format!("{}.min.ltst", orig.file_stem().unwrap().to_string_lossy()));
+        assert_eq!(rle_decode(&std::fs::read(&out).unwrap()), *data, "{}", out.display());
+    }
+    // Header beats extension: a PNG name with LTST content is compressed as LTST (a format change).
+    assert!(work.join("renamed.min.ltst").exists());
+    assert!(!work.join("grow.min.lgrw").exists(), "zero-regression writes nothing");
+    assert!(!work.join(".hidden.min.ltst").exists());
+    let errors = session.errors();
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].1.contains("crashed") && errors[0].1.contains("malformed chunk table"), "{errors:?}");
+
+    // Every file has a cell; states match.
+    let cells = session.cells().snapshot();
+    assert_eq!(cells.len() as u32, session.len());
+    let id = id_of(&session, "img3.ltst");
+    let c = Cell(cells[id.0 as usize]);
+    assert_eq!(c.state(), CellState::Done);
+    assert!(c.value() > 50, "savings in the cell");
+    assert_eq!(c.decay(), 0, "authoritative array never stores pulses");
+    assert!(Cell(cells[id_of(&session, "crash.lpnc").0 as usize]).is_error());
+    assert!(Cell(cells[id_of(&session, "grow.lgrw").0 as usize]).is_optimal());
+    assert!(Cell(cells[id_of(&session, "notes.txt").0 as usize]).is_hidden());
+    let mut pulses = 0;
+    tap.drain(usize::MAX, |u| pulses += (u.cell().decay() == 31) as usize);
+    assert!(pulses >= 23, "state changes were streamed with decay pulses ({pulses})");
+
+    let info = session.file(id).unwrap();
+    assert_eq!(info.status, FileStatus::Done);
+    assert!(info.size_after < info.size_before);
+    assert_eq!(info.ssim, Some(99.0));
+    assert!(info.output.as_ref().unwrap().ends_with("album/img3.min.ltst"));
+    assert!(matches!(session.preview(id), Some(PreviewData::Rgba { width: 2, height: 1, .. })));
+    assert_eq!(session.cells().get(id.0).unwrap().luma(), 150, "luma refined from the preview");
+
+    let events = drain(&mut rx);
+    let added: u32 = events
+        .iter()
+        .filter_map(|e| if let SessionEvent::FilesAdded { count, .. } = e { Some(*count) } else { None })
+        .sum();
+    assert_eq!(added, session.len());
+    let report = events
+        .iter()
+        .find_map(|e| if let SessionEvent::DiscoveryFinished(r) = e { Some(r.clone()) } else { None })
+        .unwrap();
+    assert_eq!(report.skipped.hidden, 1);
+    assert_eq!(report.skipped.outputs, 1);
+    assert!(events.iter().any(|e| matches!(e, SessionEvent::Idle(t) if t.done == 21)));
+    let finished = events.iter().filter(|e| matches!(e, SessionEvent::FileFinished { .. })).count();
+    assert_eq!(finished, 23);
+
+    // A second session over the same folder skips the outputs and never clobbers them.
+    let again = engine.create_session(SessionOptions::default());
+    again.add_paths([work.join("album")]);
+    assert!(again.wait_idle(WAIT));
+    assert_eq!(again.totals().done, 20);
+    assert!(work.join("album/img0.min (2).ltst").exists());
+    assert_eq!(rle_decode(&std::fs::read(work.join("album/img0.min.ltst")).unwrap()), originals[0].1);
+
+    // A file taken out of the session no longer reports its error.
+    assert_eq!(session.remove_files(&[id_of(&session, "crash.lpnc")]), 1);
+    assert!(session.errors().is_empty());
+}
+
+#[test]
+fn jobs_get_a_thread_share_and_the_preview_size() {
+    let t = tempfile::tempdir().unwrap();
+    let engine = engine(t.path());
+    let budget = engine.scheduler().limit();
+    let s = engine.create_session(SessionOptions::default());
+    let payload = |i: u8| {
+        let mut v = b"LCFG".to_vec();
+        v.resize(200, i);
+        v
+    };
+    let seen = |name: &str| CFG_SEEN.lock().unwrap().iter().find(|(n, ..)| n == name).cloned().unwrap();
+
+    assert_eq!(s.preview_long_edge(), None, "headless by default");
+    let lone = s.add_bytes("lone.lcfg", payload(1)).unwrap();
+    assert!(s.wait_idle(WAIT));
+    assert_eq!(s.file(lone).unwrap().status, FileStatus::Done);
+    assert_eq!(seen("lone.lcfg"), ("lone.lcfg".to_owned(), budget, None), "a lone file gets the whole budget");
+    assert!(s.preview(lone).is_none(), "nobody looks, so the codec made no preview");
+
+    s.set_preview_long_edge(Some(100_000));
+    assert_eq!(s.preview_long_edge(), Some(2048), "clamped to the top of the ladder");
+    s.set_preview_long_edge(Some(512));
+    let viewed = s.add_bytes("viewed.lcfg", payload(2)).unwrap();
+    assert!(s.wait_idle(WAIT));
+    assert_eq!(seen("viewed.lcfg").2, Some(512));
+    assert!(
+        matches!(s.preview(viewed), Some(PreviewData::Rgba { width: 512, height: 256, .. })),
+        "previews up to the requested size are kept"
+    );
+
+    s.set_preview_long_edge(None);
+    let work = t.path().join("batch");
+    for i in 0..40u8 {
+        write(&work, &format!("batch{i}.lcfg"), &payload(i));
+    }
+    s.add_paths([work]);
+    assert!(s.wait_idle(WAIT));
+    assert_eq!(s.totals().done, 42, "{:?}", s.errors());
+    let batch: Vec<usize> =
+        CFG_SEEN.lock().unwrap().iter().filter(|(n, ..)| n.starts_with("batch")).map(|(_, t, _)| *t).collect();
+    assert_eq!(batch.len(), 40);
+    assert!(batch.iter().filter(|&&t| t == 1).count() >= 30, "a batch runs one thread per file: {batch:?}");
+    assert!(CFG_MAX_THREADS.load(Ordering::SeqCst) <= budget, "threads never exceed the budget");
+    assert_eq!(engine.scheduler().slots_in_use(), 0);
+}
+
+#[test]
+fn mixed_batches_share_the_cpu_budget_and_only_viewers_get_previews() {
+    use lighter_core::preview::{PREVIEW_LADDER, preview_edge};
+
+    let t = tempfile::tempdir().unwrap();
+    let engine = engine(t.path());
+    let budget = engine.scheduler().limit();
+    let area = (1920, 1080);
+    let viewer = engine.create_session(SessionOptions::default());
+    viewer.set_preview_work_area(Some(area));
+    assert_eq!(viewer.preview_long_edge(), Some(2048), "one file would fill the monitor");
+    let headless = engine.create_session(SessionOptions::default());
+
+    // Images, docs and misc files in both sessions at once, from folders so each batch is
+    // queued before its jobs start.
+    let (exts, magics) = (["lmxi", "lmxd", "lmxm"], [b"LMXI", b"LMXD", b"LMXM"]);
+    let folder = |tag: &str, count: usize| {
+        let dir = t.path().join(tag);
+        for i in 0..count {
+            let mut data = magics[i % 3].to_vec();
+            data.resize(300, i as u8);
+            write(&dir, &format!("{tag}{i}.{}", exts[i % 3]), &data);
+        }
+        dir
+    };
+    let (viewed, unviewed) = (folder("v", 12), folder("h", 36));
+
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let monitor = {
+        let (stop, engine) = (std::sync::Arc::clone(&stop), engine.clone());
+        std::thread::spawn(move || {
+            let mut most = 0;
+            while !stop.load(Ordering::Relaxed) {
+                most = most.max(engine.scheduler().slots_in_use());
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            most
+        })
+    };
+    viewer.add_paths([viewed]);
+    headless.add_paths([unviewed]);
+    assert!(viewer.wait_idle(WAIT) && headless.wait_idle(WAIT));
+    stop.store(true, Ordering::Relaxed);
+    let most_slots = monitor.join().unwrap();
+    assert_eq!(viewer.totals().done, 12, "{:?}", viewer.errors());
+    assert_eq!(headless.totals().done, 36, "{:?}", headless.errors());
+
+    let seen = MIX_SEEN.lock().unwrap().clone();
+    assert_eq!(seen.len(), 48);
+    for (name, threads, edge) in &seen {
+        assert!((1..=budget).contains(threads), "{name}: {threads} threads of {budget}");
+        if name.starts_with('v') {
+            let e = edge.unwrap_or_else(|| panic!("{name}: a viewer session asks for previews"));
+            assert!(PREVIEW_LADDER.contains(&e) && e >= preview_edge(12, area).unwrap(), "{name}: {e}");
+        } else {
+            assert_eq!(*edge, None, "{name}: nobody looks at a headless session");
+        }
+    }
+    let ones = seen.iter().filter(|(_, threads, _)| *threads == 1).count();
+    assert!(ones >= seen.len() - 2 * budget, "a batch runs about one thread per file: {seen:?}");
+    assert!(MIX_MAX_THREADS.load(Ordering::SeqCst) <= budget, "running jobs never hold more than the budget");
+    assert!(most_slots <= budget, "held slots peaked at {most_slots} of {budget}");
+    assert_eq!(engine.scheduler().slots_in_use(), 0);
+
+    let final_edge = preview_edge(12, area).unwrap();
+    assert_eq!(viewer.preview_long_edge(), Some(final_edge), "the edge shrank as files arrived");
+    // Files dispatched while the session was still small got larger previews; the oldest of
+    // those may have been evicted to stay within the preview budget.
+    let mut stored = 0;
+    for i in 0..viewer.len() {
+        let file = viewer.file(FileId(i)).unwrap();
+        let name = file.name.to_string_lossy();
+        let asked = seen.iter().find(|(n, ..)| *n == name).unwrap().2.unwrap();
+        match viewer.preview(file.id) {
+            Some(PreviewData::Rgba { width, height, .. }) => {
+                assert_eq!((width, height), (asked, asked / 2), "{name}: twice-size preview downscaled");
+                stored += 1;
+            }
+            None => {}
+            Some(other) => panic!("{name}: expected an RGBA preview, got {other:?}"),
+        }
+    }
+    assert!(stored > 0, "the viewer keeps previews");
+    for i in 0..headless.len() {
+        assert!(headless.preview(FileId(i)).is_none(), "headless sessions store no previews");
+    }
+}
+
+#[test]
+fn codec_results_in_scratch_files_are_moved_into_place() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("f");
+    let data = sample(b"LFIL", 6, 30);
+    write(&work, "a.lfil", &data);
+    let engine = engine(t.path());
+    let s = engine.create_session(SessionOptions::default());
+    s.add_paths([work.clone()]);
+    assert!(s.wait_idle(WAIT));
+    assert_eq!(s.totals().done, 1, "{:?}", s.errors());
+    assert_eq!(names(&work), ["a.lfil", "a.min.lfil"]);
+    assert_eq!(rle_decode(&std::fs::read(work.join("a.min.lfil")).unwrap()), data);
+    // Job scratch directories are gone once the job ends; only the process lock remains.
+    for process in std::fs::read_dir(engine.paths().scratch_root()).unwrap() {
+        assert_eq!(names(&process.unwrap().path()), [".lock"]);
+    }
+}
+
+#[test]
+fn a_codec_cannot_hand_back_the_users_file() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("esc");
+    let original = write(&work, "keep.lesc", b"LESC precious bytes");
+    let engine = engine(t.path());
+    let s = engine.create_session(SessionOptions::default());
+    s.add_paths([work.clone()]);
+    assert!(s.wait_idle(WAIT));
+    let info = s.file(FileId(0)).unwrap();
+    assert_eq!(info.status, FileStatus::Failed);
+    assert!(info.error.as_deref().unwrap_or_default().contains("scratch"), "{info:?}");
+    assert_eq!(std::fs::read(&original).unwrap(), b"LESC precious bytes", "never moved or deleted");
+    assert_eq!(names(&work), ["keep.lesc"]);
+}
+
+#[test]
+fn dropping_the_same_selection_again_adds_nothing() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("sel");
+    let files: Vec<_> = (0..3000).map(|i| write(&work, &format!("f{i}.txt"), b"x")).collect();
+    let engine = engine(t.path());
+    let s = engine.create_session(SessionOptions { auto_start: false, ..SessionOptions::default() });
+    s.add_paths(files.clone());
+    assert!(s.wait_idle(WAIT));
+    assert_eq!(s.len(), 3000);
+    let start = Instant::now();
+    s.add_paths(files.clone());
+    s.add_paths(files);
+    assert!(s.wait_idle(WAIT));
+    assert_eq!(s.len(), 3000, "explicitly named files already in the session are not added again");
+    assert!(start.elapsed() < Duration::from_secs(10), "re-dropping is linear: {:?}", start.elapsed());
+}
+
+#[test]
+fn settings_draft_freezes_all_scopes_and_reruns_only_effective_changes() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("w");
+    write(&work, "a.ltst", &sample(b"LTST", 3, 20));
+    write(&work, "b.ltst", &sample(b"LTST", 4, 20));
+    let engine = engine(t.path());
+    let s = engine.create_session(SessionOptions::default());
+    s.add_paths([work]);
+    assert!(s.wait_idle(WAIT));
+    let a = id_of(&s, "a.ltst");
+    let info = s.file(a).unwrap();
+    let file = Target::File { file: a, group: info.group.unwrap(), codec: info.codec };
+    let all = Target::Session(Scope::All);
+    let group = Target::Session(Scope::Group(info.group.unwrap()));
+    let codec = Target::Session(Scope::Codec(info.codec.unwrap()));
+    let mut draft = s.settings_draft();
+    for target in [all, group, codec, file] {
+        draft.set(target, "intensity", ParamValue::Enum(2)).unwrap();
+        draft.set(target, "intensity", ParamValue::Enum(1)).unwrap();
+        assert!(!draft.has_changes(), "scrubbing back to the initial value must not pin {target:?}");
+        assert!(draft.take_update().is_none());
+    }
+    draft.set(file, "intensity", ParamValue::Enum(0)).unwrap();
+    draft.set(file, "max_size", ParamValue::ByteSize(Some(1_000_000))).unwrap();
+    assert_eq!(draft.affected(), 1);
+    assert!(!s.file(a).unwrap().has_override);
+    assert_eq!(s.pending_apply(), 0);
+    let first = draft.take_update().unwrap();
+    draft.set(group, "intensity", ParamValue::Enum(2)).unwrap();
+    assert_eq!(draft.affected(), 1, "the file override protects a");
+    assert_eq!(first.apply(), 1);
+    assert!(s.wait_idle(WAIT));
+    assert!(s.file(a).unwrap().has_override);
+    assert_eq!(s.lookup(View::Session(Scope::All), "intensity").unwrap().value, ParamValue::Enum(1));
+    assert_eq!(draft.take_update().unwrap().apply(), 1);
+    assert!(s.wait_idle(WAIT));
+
+    draft.reset(file);
+    assert_eq!(draft.affected(), 1);
+    draft.discard();
+    assert!(!draft.has_changes());
+    assert!(draft.settings().has_file_overrides(a));
+    engine.set_global(Scope::All, "intensity", ParamValue::Enum(2)).unwrap();
+    draft.refresh_defaults();
+    draft.reset(group);
+    assert!(draft.has_changes(), "clearing a pin must still be possible");
+    assert_eq!(draft.affected(), 0, "an equal global value is already effective");
+    assert_eq!(draft.take_update().unwrap().apply(), 0);
+    assert!(!s.lookup(View::Session(Scope::Group(info.group.unwrap())), "intensity").unwrap().explicit);
+}
+
+#[test]
+fn live_reapply_replaces_the_previous_output() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("w");
+    write(&work, "a.ltst", &sample(b"LTST", 3, 20));
+    write(&work, "b.ltst", &sample(b"LTST", 4, 20));
+    let engine = engine(t.path());
+    let s = engine.create_session(SessionOptions::default());
+    s.add_paths([work.clone()]);
+    assert!(s.wait_idle(WAIT));
+    assert_eq!(s.totals().done, 2);
+    let a = id_of(&s, "a.ltst");
+    let info = s.file(a).unwrap();
+    let before = RLE_CALLS.load(Ordering::SeqCst);
+
+    let mut rx = s.subscribe();
+    let target = Target::File { file: a, group: info.group.unwrap(), codec: info.codec };
+    let plan = s.set_override(target, "intensity", ParamValue::Enum(2)).unwrap();
+    assert_eq!((plan.affected, plan.mode), (1, ApplyMode::Live));
+    assert!(s.file(a).unwrap().has_override);
+    assert!(s.cells().get(a.0).unwrap().pip());
+    let lookup = s.lookup(View::File { file: a, group: info.group.unwrap(), codec: info.codec }, "intensity").unwrap();
+    assert!(lookup.explicit);
+    wait_applied(&s);
+    assert!(RLE_CALLS.load(Ordering::SeqCst) > before, "re-ran after the debounce");
+    assert!(drain(&mut rx).iter().any(|e| matches!(e, SessionEvent::Applied { files: 1, live: true })));
+    assert_eq!(s.file(a).unwrap().status, FileStatus::Done);
+    assert_eq!(names(&work), ["a.ltst", "a.min.ltst", "b.ltst", "b.min.ltst"], "replaced in place, no (2)");
+
+    // A session-wide change on many files waits for Apply.
+    for i in 0..60 {
+        write(&work, &format!("many/m{i}.ltst"), &sample(b"LTST", i as u8, 4));
+    }
+    s.add_paths([work.join("many")]);
+    assert!(s.wait_idle(WAIT));
+    let plan = s.set_override(Target::Session(Scope::All), "intensity", ParamValue::Enum(0)).unwrap();
+    assert_eq!(plan.mode, ApplyMode::Deferred);
+    assert_eq!(plan.affected, 62);
+    assert_eq!(s.pending_apply(), 62);
+    assert_eq!(s.apply(), 62);
+    assert!(s.wait_idle(WAIT));
+    assert_eq!(s.pending_apply(), 0);
+    assert_eq!(s.totals().done, 62);
+    assert_eq!(names(&work.join("many")).len(), 120, "60 originals + 60 outputs, nothing duplicated");
+
+    // Reset goes back to inheriting.
+    s.reset_override(Target::Session(Scope::All), None);
+    assert!(!s.lookup(View::Session(Scope::All), "intensity").unwrap().explicit);
+}
+
+/// Waits for a live re-apply to fire (debounced) and finish.
+fn wait_applied(s: &Session) {
+    let start = Instant::now();
+    while s.pending_apply() > 0 && start.elapsed() < WAIT {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(s.pending_apply(), 0);
+    assert!(s.wait_idle(WAIT));
+}
+
+#[test]
+fn overwrite_undo_redo_and_undo_after_exit() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("ow");
+    let a = write(&work, "a.ltst", &sample(b"LTST", 1, 25));
+    let b = write(&work, "b.lcnv", &sample(b"LCNV", 2, 25));
+    let (ha, hb) = (file_digest(&a), file_digest(&b));
+    let session_id;
+    {
+        let engine = engine(t.path());
+        let s = engine.create_session(SessionOptions::default());
+        s.set_override(Target::Session(Scope::All), "output", ParamValue::Enum(1)).unwrap();
+        s.add_paths([work.clone()]);
+        assert!(s.wait_idle(WAIT));
+        assert_eq!(s.totals().done, 2, "{:?}", s.errors());
+        session_id = s.id().to_owned();
+        assert_eq!(names(&work), ["a.ltst", "b.lcvx"], "same-format in place; format change renames");
+        assert_ne!(file_digest(&a), ha);
+        assert_eq!(rle_decode(&std::fs::read(&a).unwrap()), sample(b"LTST", 1, 25));
+        assert!(s.can_undo());
+        assert!(s.journal_path().unwrap().exists());
+
+        // Re-running an overwritten file starts from the original in the trash.
+        let ida = id_of(&s, "a.ltst");
+        let info = s.file(ida).unwrap();
+        s.set_override(
+            Target::File { file: ida, group: info.group.unwrap(), codec: info.codec },
+            "intensity",
+            ParamValue::Enum(2),
+        )
+        .unwrap();
+        wait_applied(&s);
+        assert_eq!(s.file(ida).unwrap().status, FileStatus::Done, "{:?}", s.errors());
+        assert_eq!(rle_decode(&std::fs::read(&a).unwrap()), sample(b"LTST", 1, 25), "not recompressed from the output");
+
+        let report = s.undo().unwrap();
+        assert_eq!((report.files, report.originals), (2, 2), "{report:?}");
+        assert_eq!(names(&work), ["a.ltst", "b.lcnv"]);
+        assert_eq!((file_digest(&a), file_digest(&b)), (ha, hb), "originals restored byte for byte");
+        assert!(s.can_redo());
+        assert_eq!(s.file(ida).unwrap().status, FileStatus::Cancelled);
+        assert!(s.file(ida).unwrap().undone);
+
+        let report = s.redo().unwrap();
+        assert_eq!(report.files, 2, "{report:?}");
+        assert_eq!(names(&work), ["a.ltst", "b.lcvx"]);
+        assert_eq!(s.file(ida).unwrap().status, FileStatus::Done);
+        engine.shutdown();
+    }
+    // The process is gone; a new engine undoes from the journal (lighter://undo/<id>).
+    let engine = engine(t.path());
+    assert!(engine.journals().iter().any(|j| j.session == session_id && j.applied == 2));
+    let report = engine.undo_session(&session_id).unwrap();
+    assert_eq!(report.files, 2, "{report:?}");
+    assert_eq!((file_digest(&a), file_digest(&b)), (ha, hb));
+    assert_eq!(names(&work), ["a.ltst", "b.lcnv"]);
+    assert!(engine.undo_session(&session_id).is_err(), "nothing left to undo");
+    purge_trash_from(&work);
+}
+
+#[test]
+fn cancellation_stops_running_and_queued_work() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("slow");
+    for i in 0..12 {
+        // Every other codec run reports the stop as a tool failure; the file still counts as
+        // cancelled, not failed.
+        let mut data = b"LSLW".to_vec();
+        data.resize(64, if i % 2 == 0 { b'L' } else { b'T' });
+        write(&work, &format!("s{i}.lslw"), &data);
+    }
+    let engine = engine(t.path());
+    let s = engine.create_session(SessionOptions::default());
+    s.set_preview_long_edge(Some(256));
+    let started = SLOW_STARTED.load(Ordering::SeqCst);
+    s.add_paths([work.clone()]);
+    let start = Instant::now();
+    while s.totals().active < 2 && start.elapsed() < WAIT {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(s.totals().active >= 1);
+    let one = (0..s.len()).map(FileId).find(|&id| s.file(id).unwrap().status == FileStatus::Active).unwrap();
+    s.cancel_file(one);
+    let t0 = Instant::now();
+    while s.file(one).unwrap().status == FileStatus::Active && t0.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(s.file(one).unwrap().status, FileStatus::Cancelled);
+    s.cancel();
+    let t0 = Instant::now();
+    assert!(s.wait_idle(Duration::from_secs(3)), "cancel takes effect within one poll interval");
+    assert!(t0.elapsed() < Duration::from_secs(2));
+    let totals = s.totals();
+    assert_eq!(totals.cancelled, 12, "{totals:?} {:?}", s.errors());
+    assert_eq!(names(&work).len(), 12, "nothing written");
+    assert!(SLOW_STARTED.load(Ordering::SeqCst) - started < 12, "queued files never started");
+    // Previews of running jobs reached the session.
+    assert!((0..s.len()).any(|i| matches!(s.preview(FileId(i)), Some(PreviewData::Waveform { .. }))));
+    // Resume, then cancel again via engine shutdown.
+    s.start();
+    let start = Instant::now();
+    while s.totals().active == 0 && start.elapsed() < WAIT {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.shutdown();
+    let start = Instant::now();
+    while s.totals().active > 0 && start.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(s.totals().active, 0, "running jobs observe shutdown");
+}
+
+#[test]
+fn in_memory_files_and_target_size() {
+    let t = tempfile::tempdir().unwrap();
+    let engine = engine(t.path());
+    let s = engine.create_session(SessionOptions::default());
+    let data = sample(b"LTST", 7, 40);
+    let id = s.add_bytes("clip.ltst", data.clone()).unwrap();
+    assert!(s.wait_idle(WAIT));
+    let (out, ext) = s.output_bytes(id).unwrap();
+    assert_eq!(ext, "ltst");
+    assert_eq!(rle_decode(&out), data);
+    assert!(s.file(id).unwrap().in_memory);
+    assert!(s.journal_path().is_none(), "nothing written to disk");
+
+    // MAX SIZE drives the solver for a codec that supports quality search.
+    let mut tun = b"LTUN".to_vec();
+    tun.resize(100_000, 7);
+    s.set_override(Target::Session(Scope::All), "max_size", ParamValue::ByteSize(Some(40_000))).unwrap();
+    let id = s.add_bytes("big.ltun", tun).unwrap();
+    assert!(s.wait_idle(WAIT));
+    let info = s.file(id).unwrap();
+    assert_eq!(info.status, FileStatus::Done, "{:?}", info.error);
+    assert!(info.size_after <= 40_000, "{}", info.size_after);
+    assert!(info.ssim.unwrap() >= 65.0, "never below the perceptual floor");
+
+    // Unreachable without going under the floor → downscale.
+    s.set_override(Target::Session(Scope::All), "max_size", ParamValue::ByteSize(Some(5_000))).unwrap();
+    let mut tun = b"LTUN".to_vec();
+    tun.resize(100_000, 9);
+    let id = s.add_bytes("tiny.ltun", tun).unwrap();
+    assert!(s.wait_idle(WAIT));
+    let info = s.file(id).unwrap();
+    assert!(info.size_after <= 5_000, "{info:?}");
+    assert!(info.notes.iter().any(|n| n.starts_with("downscaled")), "{:?}", info.notes);
+
+    let id = s.add_bytes("x.unknown", vec![1, 2, 3]).unwrap();
+    assert_eq!(s.file(id).unwrap().status, FileStatus::Unsupported);
+}
+
+#[test]
+fn dedupe_remove_and_explicit_files() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("d");
+    let a = write(&work, "sub/a.ltst", &sample(b"LTST", 1, 3));
+    write(&work, "sub/b.ltst", &sample(b"LTST", 2, 3));
+    write(&work, "c.ltst", &sample(b"LTST", 3, 3));
+    let explicit_output = write(&work, "kept.min.ltst", &sample(b"LTST", 4, 3));
+    let engine = engine(t.path());
+    let s = engine.create_session(SessionOptions { auto_start: false, ..SessionOptions::default() });
+    s.add_paths([a.clone()]);
+    assert!(s.wait_idle(WAIT));
+    s.add_paths([work.join("sub"), work.clone(), work.join("sub"), explicit_output.clone()]);
+    assert!(s.wait_idle(WAIT));
+    s.add_paths([work.clone()]);
+    assert!(s.wait_idle(WAIT));
+    let mut seen = HashSet::new();
+    for i in 0..s.len() {
+        if let Some(f) = s.file(FileId(i)) {
+            assert!(seen.insert(f.path.clone().unwrap()), "duplicate {}", f.path.unwrap().display());
+        }
+    }
+    assert_eq!(seen.len(), 4, "a, b, c and the explicitly named *.min file: {seen:?}");
+    assert_eq!(s.totals().queued, 4, "held until start");
+    assert_eq!(s.totals().done, 0);
+
+    let c = id_of(&s, "c.ltst");
+    assert_eq!(s.remove_files(&[c]), 1);
+    assert!(s.file(c).is_none());
+    assert!(work.join("c.ltst").exists(), "removing from the session never deletes from disk");
+    assert!(s.cells().get(c.0).unwrap().is_hidden());
+    s.start();
+    assert!(s.wait_idle(WAIT));
+    assert_eq!(s.totals().done, 3);
+    assert!(!work.join("c.min.ltst").exists());
+    assert!(work.join("kept.min.min.ltst").exists());
+    assert_eq!(status_of(&s, "a.ltst"), FileStatus::Done);
+}
+
+#[test]
+fn global_defaults_flow_into_sessions_and_save() {
+    let t = tempfile::tempdir().unwrap();
+    let engine = engine(t.path());
+    engine.set_global(Scope::All, "intensity", ParamValue::Enum(2)).unwrap();
+    let s = engine.create_session(SessionOptions::default());
+    let l = s.lookup(View::Session(Scope::All), "intensity").unwrap();
+    assert_eq!(l.value, ParamValue::Enum(2));
+    assert!(!l.explicit, "inherited from global");
+    engine.set_global_text(Scope::All, "max_size", "2MB").unwrap();
+    assert_eq!(s.lookup(View::Session(Scope::All), "max_size").unwrap().value, ParamValue::ByteSize(Some(2_000_000)));
+    assert!(engine.set_global(Scope::All, "no_such_key", ParamValue::Bool(true)).is_err());
+    engine.save_global().unwrap();
+    let text = std::fs::read_to_string(engine.paths().config_file()).unwrap();
+    assert!(text.contains("intensity = \"aggressive\"") && text.contains("max_size = \"2MB\""), "{text}");
+    assert!(engine.reset_global(Scope::All, Some("max_size")));
+    assert_eq!(s.lookup(View::Session(Scope::All), "max_size").unwrap().value, ParamValue::ByteSize(None));
+    let mut p = engine.performance();
+    p.hw_video_sessions = 3;
+    engine.set_performance(p);
+    assert_eq!(engine.scheduler().hw_video().capacity(), 3);
+}
+
+#[test]
+fn host_routes_embedded_media_through_the_registry() {
+    use lighter_plugin_sdk::host::{EmbeddedRequest, host, host_installed, with_host};
+    use lighter_plugin_sdk::{NullSink, ResolvedConfig};
+
+    let t = tempfile::tempdir().unwrap();
+    let engine = engine(t.path());
+    assert!(host_installed());
+    // Codecs reach the services of the engine that runs them, whichever engine installed the
+    // process-wide host first.
+    let host = with_host(engine.host_services(), host);
+    let cfg = ResolvedConfig::new();
+    let request = |data: &'static [u8], name: &'static str, allow: bool| -> Option<(String, String, Vec<u8>)> {
+        host.compress_embedded(
+            EmbeddedRequest { data, name_hint: name, config: &cfg, allow_format_change: allow, ..Default::default() },
+            &NullSink,
+        )
+        .unwrap()
+        .map(|r| (r.codec_id, r.extension, r.data))
+    };
+    let data: &'static [u8] = Box::leak(sample(b"LTST", 2, 20).into_boxed_slice());
+    let (codec, ext, out) = request(data, "word/media/image1.ltst", false).unwrap();
+    assert_eq!((codec.as_str(), ext.as_str()), ("ltst", "ltst"));
+    assert_eq!(rle_decode(&out), data);
+
+    let conv: &'static [u8] = Box::leak(sample(b"LCNV", 2, 20).into_boxed_slice());
+    assert!(request(conv, "x.lcnv", false).is_none(), "containers keep the format unless they allow a change");
+    assert_eq!(request(conv, "x.lcnv", true).unwrap().1, "lcvx");
+    assert!(request(b"LGRW grows", "g.lgrw", false).is_none(), "never larger");
+    assert!(request(b"unknown bytes", "u.bin", false).is_none());
+    assert!(request(b"", "e.ltst", false).is_none());
+
+    let (a, b) = (host.scratch_dir(), host.scratch_dir());
+    assert!(a != b && a.is_dir() && b.is_dir());
+    assert!(a.starts_with(engine.paths().scratch_root()), "this engine's scratch area");
+    drop(host.acquire_hw_video());
+    assert!(host.tool_path("definitely-not-a-bundled-tool").is_none());
+}
+
+#[test]
+fn embedded_requests_choose_the_format_and_bound_the_size() {
+    use lighter_plugin_sdk::common::reserved;
+    use lighter_plugin_sdk::host::{EmbeddedRequest, EmbeddedResult};
+    use lighter_plugin_sdk::{NullSink, ResolvedConfig};
+
+    let t = tempfile::tempdir().unwrap();
+    let engine = engine(t.path());
+    let host = engine.host_services();
+    let data = sample(b"LFMT", 3, 20);
+    let plain = ResolvedConfig::new();
+    // A container's own settings that must not reach the embedded codec.
+    let container = ResolvedConfig::new()
+        .with("max_size", ParamValue::ByteSize(Some(10)))
+        .with(reserved::PREVIEW_PX, ParamValue::Number(512.0))
+        .with(reserved::MAX_WIDTH, ParamValue::Number(7.0))
+        .with(reserved::MAX_HEIGHT, ParamValue::Number(7.0));
+    let embed = |request: EmbeddedRequest<'_>| -> Option<EmbeddedResult> {
+        host.compress_embedded(request, &NullSink).unwrap()
+    };
+    let last = || *FMT_SEEN.lock().unwrap().last().unwrap();
+    let base = EmbeddedRequest { data: &data, name_hint: "word/media/a.lfmt", config: &plain, ..Default::default() };
+
+    let kept = embed(base).unwrap();
+    assert_eq!((kept.extension.as_str(), kept.codec_id.as_str()), ("lfmt", "lfmt"), "the format is kept by default");
+    assert_eq!((kept.width, kept.height, kept.ssimulacra2), (Some(800), Some(600), Some(90.0)));
+    assert!(kept.data.len() < data.len());
+
+    let converted = embed(EmbeddedRequest { target_format: Some("LFMX"), ..base }).unwrap();
+    assert_eq!(converted.extension, "lfmx");
+    assert_eq!(embed(EmbeddedRequest { target_format: Some(" lfmt "), ..base }).unwrap().extension, "lfmt");
+    assert!(embed(EmbeddedRequest { target_format: Some("webp"), ..base }).is_none(), "a format the codec lacks");
+    assert!(
+        embed(EmbeddedRequest { target_format: Some("lfmy"), allow_format_change: true, ..base }).is_none(),
+        "a codec that writes another format than the one asked for"
+    );
+    assert_eq!(embed(EmbeddedRequest { allow_format_change: true, ..base }).unwrap().extension, "lfmx");
+
+    let bounded = EmbeddedRequest {
+        config: &container,
+        max_dimensions: Some((320, 200)),
+        preserve_orientation_tag: true,
+        ..base
+    };
+    let small = embed(bounded).unwrap();
+    assert_eq!((small.width, small.height), (Some(320), Some(200)));
+    let asked = last();
+    assert_eq!((asked.max_dimensions, asked.keep_orientation), (Some((320, 200)), true));
+    assert!(!asked.preview && !asked.max_size, "the container's size and preview settings stay behind: {asked:?}");
+    assert!(embed(EmbeddedRequest { max_dimensions: Some((50, 50)), ..bounded }).is_none(), "too large a result");
+    embed(EmbeddedRequest { config: &container, ..base }).unwrap();
+    assert_eq!(last().max_dimensions, None, "only the request sets the bound");
+}

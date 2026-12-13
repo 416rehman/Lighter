@@ -1,0 +1,83 @@
+[package]
+name = "codec-images"
+description = "PNG, JPEG, WebP, AVIF, JXL, GIF, HEIC, TIFF, BMP and SVG codecs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+build = "build.rs"
+
+[features]
+default = []
+# The distribution CLI sends SVG rendering to the same engine as the desktop.
+compact = []
+# C/C++ engines; enabled only by the lighter-worker executables (docs/ARCHITECTURE.md §1.1).
+engine-native = [
+    "dep:oxipng",
+    "dep:libdeflater",
+    "dep:libdeflate-sys",
+    "dep:mozjpeg-sys",
+    "dep:libwebp-sys",
+    "dep:ravif",
+    "dep:rav1d",
+    "dep:jpegxl-src",
+    "dep:rayon",
+]
+# GPL-3.0-or-later engines; enabled only by lighter-worker-gpl.
+engine-gpl = ["engine-native", "dep:imagequant"]
+
+[dependencies]
+lighter-plugin-sdk.workspace = true
+lighter-registry.workspace = true
+thiserror.workspace = true
+
+# Pure-Rust decoders and helpers, present in every build (display decode, SSIMULACRA2, TIFF/BMP parsing).
+image = { workspace = true, features = ["bmp"] }
+png = "0.18.1"
+gif = { version = "0.14.2", default-features = false, features = ["std", "raii_no_panic", "color_quant"] }
+tiff = { version = "0.11.3", default-features = false, features = ["deflate", "lzw", "jpeg", "fax", "webp"] }
+zune-jpeg = "0.5.15"
+zune-core = "0.5.3"
+image-webp = "0.2.4"
+jxl-oxide = { version = "0.12.6", default-features = false }
+fast_image_resize = "6.2.0"
+
+# Native engines (feature engine-native).
+oxipng = { version = "10.2.1", default-features = false, features = ["zopfli", "parallel"], optional = true }
+# libdeflate 1.27 includes <stdatomic.h>, which MSVC 14.51 rejects outside /std:c11; 1.26 builds everywhere.
+libdeflater = { version = "~1.26", optional = true }
+libdeflate-sys = { version = "~1.26", optional = true }
+mozjpeg-sys = { version = "2.2.3", default-features = false, features = ["unwinding", "nasm_simd", "arith_dec", "parallel"], optional = true }
+libwebp-sys = { version = "0.14.5", optional = true }
+ravif = { version = "0.13.0", default-features = false, features = ["asm", "threading"], optional = true }
+rav1d = { version = "1.1.0", default-features = false, features = ["asm", "bitdepth_8", "bitdepth_16"], optional = true }
+# Scoped thread pool that holds oxipng, libimagequant and rav1e to the job's `__threads`.
+rayon = { version = "1.12.0", optional = true }
+
+# GPL engines (feature engine-gpl).
+imagequant = { version = "4.4.1", default-features = false, features = ["threads"], optional = true }
+
+# svg — owned by the SVG workstream; edit freely.
+# usvg/resvg come through resvg's re-exports so their feature set is declared once here.
+resvg = { version = "0.51.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+# resvg's filter engine, for sizing filter buffers before rendering; same version resvg resolves.
+filtra = { version = "0.1.1", default-features = false }
+svgtypes = "0.16.2"
+roxmltree = "0.21.3"
+flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+zopfli = { version = "0.8.4", default-features = false, features = ["std", "gzip"] }
+imagesize = "0.15.0"
+# end svg
+
+[build-dependencies]
+# Builds the vendored libjxl (BSD-3-Clause) with CMake; only the build helper runs at build time.
+jpegxl-src = { version = "=0.13.0", optional = true }
+
+[dev-dependencies]
+ssimulacra2 = { version = "0.5.1", default-features = false }
+tempfile.workspace = true
+
+[lints]
+workspace = true

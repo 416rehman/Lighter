@@ -1,0 +1,79 @@
+[package]
+name = "lighter-shell-win"
+description = "Windows 11/10 Explorer IExplorerCommand handler and sparse MSIX manifest builder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+build = "build.rs"
+
+[lib]
+name = "lighter_shell_ext"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "lighter-sparse-manifest"
+path = "src/bin/lighter-sparse-manifest.rs"
+
+[[test]]
+name = "explorer_command"
+path = "tests/explorer_command.rs"
+# Custom main: the test binary doubles as the stub `lighter.exe` that the fallback path launches.
+harness = false
+
+[dependencies]
+lighter-plugin-sdk.workspace = true
+miniz_oxide = "0.9.1"
+thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+# Synchronous pipe client, wire format and list files only (the workspace entry leaves the
+# `server` feature off): no tokio or serde inside Explorer.
+lighter-ipc.workspace = true
+windows-collections = "0.3.2"
+windows-core = "0.62.2"
+windows-future = "0.3.2"
+windows = { version = "0.62.2", features = [
+    "ApplicationModel",
+    "Foundation",
+    "Foundation_Collections",
+    "Management_Deployment",
+    "Wdk_System_SystemServices",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_Storage_Packaging_Appx",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Accessibility",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+# The instance side (`server` feature) for end-to-end tests of what the DLL sends.
+lighter-ipc = { workspace = true, features = ["server"] }
+png = "0.18.1"
+roxmltree = "0.21.3"
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+# Only the tests impersonate an instance with a raw pipe server.
+windows = { version = "0.62.2", features = ["Win32_Security_Authorization", "Win32_System_IO", "Win32_System_Pipes"] }
+
+[lints]
+workspace = true

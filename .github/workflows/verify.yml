@@ -1,0 +1,67 @@
+name: Verify offline installation
+on:
+  workflow_call:
+    inputs:
+      smoke:
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.smoke && '["windows-2025","ubuntu-24.04","macos-15"]' || '["windows-2025","windows-2022","windows-11-arm","ubuntu-24.04","ubuntu-24.04-arm","macos-15","macos-15-intel","macos-26","macos-26-intel"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: ${{ runner.os == 'Linux' && format('packages-linux-{0}', runner.arch) || runner.os == 'macOS' && 'packages-macos' || 'packages-windows' }}
+          path: artifacts
+      - name: Install and verify on a fresh runner
+        run: |
+          case "$RUNNER_OS" in
+            Windows)
+              arch=$(echo "$RUNNER_ARCH" | tr '[:upper:]' '[:lower:]')
+              patterns=("*-$arch.msi" "*-$arch-machine.mst" "*-$arch-portable.zip")
+              ;;
+            macOS)
+              rustup target add wasm32-wasip2
+              patterns=('*.dmg' '*.tar.xz')
+              ;;
+            Linux)
+              sudo apt-get update
+              sudo apt-get install -y squashfs-tools rpm libfuse2t64
+              patterns=('*.deb' '*.rpm' '*.AppImage' '*.tar.xz' '*-oci-*.tar')
+              ;;
+          esac
+          for pattern in "${patterns[@]}"; do
+            count=0
+            while IFS= read -r -d '' file; do
+              cargo xtask verify-install --artifact "$file"
+              if [[ $file == *.msi ]]; then
+                cargo xtask verify-install --artifact "$file" --mode machine
+              fi
+              count=$((count + 1))
+            done < <(find artifacts -type f -name "$pattern" -print0)
+            if [[ $count -ne 1 ]]; then
+              echo "::error::Expected one package matching $pattern, found $count"
+              exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: verification-${{ matrix.os }}
+          path: target/packages/*/verify/*.json
+          if-no-files-found: error

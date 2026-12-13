@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Thunar custom action for Lighter. `lighter shell install` adds this <action> to
+  ~/.config/Thunar/uca.xml (Thunar keeps custom actions per user, in that one file) and
+  `lighter shell uninstall` removes the action with this unique-id again. Only elements every
+  Thunar since 4.16 understands are used: an unknown element makes Thunar reject the whole file.
+-->
+<action>
+	<icon>io.github.lighter_app.lighter</icon>
+	<name>Make Lighter</name>
+	<unique-id>io.github.lighter_app.lighter.make-lighter</unique-id>
+	<command>lighter --from-shell %F</command>
+	<description>Optimize the selected files with your Global Defaults</description>
+	<patterns>*</patterns>
+	<directories/>
+	<audio-files/>
+	<image-files/>
+	<other-files/>
+	<text-files/>
+	<video-files/>
+</action>

@@ -1,0 +1,29 @@
+[package]
+name = "example-jsonl-minify"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.94"
+license = "MIT OR Apache-2.0"
+description = "Reference Lighter plugin: lossless JSON Lines minifier as a WebAssembly component"
+publish = false
+
+# Standalone: built for wasm32-wasip2, excluded from the Lighter workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+# Builds the `hostile-test` component instead, which misbehaves on request so the registry's
+# tests can prove the sandbox limits. Never ship it.
+hostile = []
+
+[dependencies]
+wit-bindgen = { version = "0.61.1", default-features = false, features = ["macros", "realloc", "std"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

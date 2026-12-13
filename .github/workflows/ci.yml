@@ -1,0 +1,130 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      interactive:
+        description: Run native clipboard and drag tests on the isolated Windows desktop
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+# Bound native builds and concurrent encoders on small hosted runners.
+env:
+  CARGO_BUILD_JOBS: '2'
+  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  RUST_TEST_THREADS: '2'
+
+jobs:
+  lint:
+    name: Linux x64 · lint and native GIF tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check workflows and Rust formatting
+        run: |
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          cargo fmt --all --check
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: ci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+      - name: Check dependency recipes and per-executable licenses
+        run: |
+          cargo run --locked -p xtask -- --locked deps plan
+          cargo run --locked -p xtask -- --locked license-check
+      - name: Check workspace and packaged CLI feature sets
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm ninja-build libwayland-dev libxkbcommon-dev
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked -p lighter-cli --no-default-features --features bundled-host -- -D warnings
+      - name: Test GIF trimming and conversion without GPL engines
+        run: cargo test --locked -p codec-images --features engine-native --lib gif
+
+  web:
+    name: Browser settings and downloads
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: node --test --test-concurrency=2 crates/lighter-server/web/test/*.test.mjs
+      - run: node crates/lighter-server/web/test/probe/settings.mjs
+
+  windows:
+    name: Windows x64 · workers and workspace tests
+    runs-on: windows-2025
+    timeout-minutes: 300
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      LIGHTER_DEPS_CACHE: '${{ github.workspace }}\target\ci-deps'
+      LIGHTER_TOOLS_DIR: '${{ github.workspace }}\target\lighter-tools\x86_64-pc-windows-msvc'
+      LIGHTER_WORKER_DIR: '${{ github.workspace }}\target\test-workers'
+      LIGHTER_REQUIRE_TOOLS: '1'
+    steps:
+      - name: Preserve fixture bytes and support deep native build paths
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            target/ci-deps
+          key: ci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'packaging/deps.lock.toml') }}
+      - name: Prepare and verify the locked Windows tools
+        run: |
+          cargo run --locked -p xtask -- --locked fetch-deps --target "$TARGET"
+          cargo run --locked -p xtask -- --locked fetch-deps --target "$TARGET" --offline
+          nasm="target/lighter-build-tools/$TARGET/nasm"
+          "$nasm/nasm.exe" -v
+          cygpath -aw "$nasm" >> "$GITHUB_PATH"
+          tools="target/lighter-tools/$TARGET"
+          "$tools/ffmpeg/ffmpeg.exe" -version
+          "$tools/ffmpeg/ffprobe.exe" -version
+          "$tools/qpdf/qpdf.exe" --version
+      - name: Lint Windows UI, CLI and Explorer integration
+        run: cargo clippy --locked -p lighter-ui -p lighter-cli -p lighter-shell-win --all-targets -- -D warnings
+      - name: Build each worker with its own engine features
+        run: |
+          # Preserve the independent binaries before workspace tests unify features.
+          mkdir -p target/test-workers
+          for worker in lighter-worker lighter-worker-gpl; do
+            cargo build --locked -p "$worker"
+            cp "target/debug/$worker.exe" "target/test-workers/$worker.exe"
+          done
+      - name: Test the full workspace with real workers, FFmpeg and qpdf
+        run: cargo test --locked --workspace --no-fail-fast
+      - name: Test interactive clipboard and drag on an isolated desktop
+        if: github.event_name == 'workflow_dispatch' && inputs.interactive
+        run: cargo test --locked -p lighter-ui --lib platform::transfer::win::tests -- --ignored --test-threads=1

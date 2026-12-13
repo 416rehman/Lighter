@@ -1,0 +1,16 @@
+# File manager action (the FileManager-Actions "Desktop Entry Specification for Menu Actions"),
+# read by PCManFM-Qt and other libfm-qt file managers from $XDG_DATA_DIRS/file-manager/actions/
+# and ~/.local/share/file-manager/actions/.
+[Desktop Entry]
+Type=Action
+Name=Make Lighter
+Tooltip=Optimize the selected files with your Global Defaults
+Icon=io.github.lighter_app.lighter
+Profiles=make-lighter;
+
+[X-Action-Profile make-lighter]
+Name=Make Lighter
+MimeTypes=all/all;
+Schemes=file;
+SelectionCount=>0
+Exec=lighter --from-shell %F

@@ -1,0 +1,1556 @@
+/* The web interface always uses the dark palette.
+   Text uses rem so it follows the reader's font settings.
+   Spacing, dots, icons and fine lines use pixels. */
+
+@font-face {
+  font-family: Inter;
+  src: url(assets/Inter-Variable.woff2) format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'JetBrains Mono';
+  src: url(assets/JetBrainsMono-Variable.woff2) format('woff2');
+  font-weight: 100 800;
+  font-display: swap;
+}
+
+:root {
+  --canvas: #141415;
+  --compartment: #111112;
+  --hair1: #262628;
+  --hair3: #3e3e42;
+  --ink: #f4f4f5;
+  /* muted_ink as text: #71717A is 3.8:1 on canvas; this step meets WCAG AA (4.6:1). The canvas
+     draws muted_ink itself for non-text marks. */
+  --muted-text: #7e7e87;
+  --save: #6b9b7b;
+  --frontier: #fafafa; /* active_frontier: rims and pips, never text */
+  --matte: #1c1c1e;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --halo: 0 0 10px rgba(0, 0, 0, 0.55);
+  --sans: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  /* Chrome geometry (slab-local): the chrome centre line, the dots' left inset and the gear
+     centre's distance from the right edge. */
+  --line: 26px;
+  --left: 20px;
+  --gear-r: 27px;
+  --status-l: 86px; /* Right edge of the window controls. */
+  --pad-l: 20px;
+  --pad-r: 20px;
+  --pad-b: 21px;
+  color-scheme: dark;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--matte);
+}
+
+body {
+  font: 400 0.9375rem/1.4 var(--sans);
+  color: var(--ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+button,
+input {
+  font: inherit;
+  color: inherit;
+  text-shadow: inherit; /* the UA sheet clears it on buttons; halos must reach text buttons */
+}
+
+button {
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+:focus {
+  outline: none;
+}
+
+:focus-visible {
+  outline: none;
+  box-shadow: 0 1px 0 0 var(--ink);
+}
+
+.mono {
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.sr-only,
+.files [role='option'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Reads env(safe-area-inset-*) for the stage's label insets (app.js). */
+#safe-probe {
+  position: fixed;
+  inset: 0 auto auto 0;
+  width: 0;
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+}
+
+/* Offscreen copy of the compartment's text styles: widths for the rungs. */
+.ruler {
+  position: absolute;
+  left: -10000px;
+  top: 0;
+  visibility: hidden;
+  white-space: pre;
+  pointer-events: none;
+  contain: layout style;
+}
+
+/* ---- slab: Floating ----------------------------------------------------------------- */
+
+.slab {
+  position: absolute;
+  left: 50%;
+  top: var(--top, 20px);
+  width: var(--w, 920px);
+  transform: translateX(-50%) translateY(var(--lift, 0px));
+  border-radius: 10px;
+  background: var(--canvas);
+  overflow: hidden;
+  box-shadow:
+    0 30px 70px rgba(0, 0, 0, 0.42),
+    0 6px 18px rgba(0, 0, 0, 0.28);
+  isolation: isolate;
+}
+
+.slab::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--hair1);
+  border-radius: 10px;
+  pointer-events: none;
+  z-index: 10;
+  transition: border-color 120ms var(--ease);
+}
+
+.slab.drag::after {
+  border-color: var(--ink);
+}
+
+/* The clipboard round trip's one-frame rim pulse; it fades back over the rim's 120 ms. */
+.slab.pulse::after {
+  border-color: var(--frontier);
+  transition: none;
+}
+
+/* ---- slab: Page - the slab is the page ------------------------------------------- */
+
+html[data-mode='page'] {
+  --line: calc(env(safe-area-inset-top, 0px) + 26px);
+  --left: max(20px, env(safe-area-inset-left, 0px) + 9px);
+  --gear-r: calc(max(20px, env(safe-area-inset-right, 0px) + 9px) + 7px);
+  --status-l: calc(var(--left) + 36px); /* the × target's right edge + 8 */
+  --pad-l: max(20px, env(safe-area-inset-left, 0px) + 9px);
+  --pad-r: max(20px, env(safe-area-inset-right, 0px) + 9px);
+  /* Floating's 21 px, grown by however far the safe area reaches past the 20 px margin. */
+  --pad-b: max(21px, env(safe-area-inset-bottom, 0px) + 10px);
+  background: var(--canvas);
+}
+
+html[data-mode='page'] body {
+  background: var(--canvas);
+}
+
+html[data-mode='page'] .slab {
+  position: fixed;
+  inset: 0;
+  width: auto;
+  height: 100vh;
+  height: 100dvh;
+  transform: translateY(var(--lift, 0px));
+  border-radius: 0;
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+}
+
+html[data-mode='page'] .slab::after {
+  border: 0;
+  border-radius: 0;
+}
+
+html[data-mode='page'] .slab.drag::after {
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+
+html[data-mode='page'] .slab.pulse::after {
+  box-shadow: inset 0 0 0 1px var(--frontier);
+}
+
+html[data-mode='page'] .stage {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+
+html[data-mode='page'] .compartment {
+  flex: none;
+}
+
+/* ---- stage ------------------------------------------------------------------------------- */
+
+.stage {
+  position: relative;
+  height: var(--h, 336px);
+  cursor: default;
+  /* One-finger drags are the stage's gestures; page pinch-zoom stays for accessibility. */
+  touch-action: pinch-zoom;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.stage[data-tier='idle'] {
+  cursor: pointer;
+}
+
+.stage canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.files {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+}
+
+.files:focus-visible {
+  box-shadow: inset 0 -1px 0 0 var(--ink);
+}
+
+.labels {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  text-shadow: var(--halo);
+  white-space: nowrap;
+  transition: opacity 180ms var(--ease);
+  --body-fs: 0.9375rem;
+  --meta-fs: 0.875rem;
+}
+
+/* DRAG_OVER over a session: the labels dim with their files. */
+.slab.has-files.drag .labels {
+  opacity: 0.35;
+}
+
+.labels.none {
+  visibility: hidden;
+}
+
+/* ---- IDLE / DRAG_OVER: the title block is placed on its baselines by the stage ---- */
+
+.idle,
+.idle-text {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.idle {
+  transition:
+    opacity 120ms var(--ease),
+    visibility 0s 120ms;
+}
+
+.slab.has-files .idle {
+  opacity: 0;
+  visibility: hidden;
+}
+
+.slab:not(.has-files) .idle {
+  transition: opacity 180ms var(--ease);
+}
+
+/* DRAG_OVER over a session: the title block returns centred over the dimmed files,
+   read through the text halo instead of a dot field. */
+.slab.has-files.drag .idle {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 180ms var(--ease);
+}
+
+.slab.has-files .idle-text {
+  text-shadow: var(--halo);
+}
+
+.idle-text {
+  transition: opacity 180ms var(--ease);
+}
+
+/* With the settings compartment open over an empty stage the title and hint recede to 0.7 and
+   the dot field to 0.9 to focus attention on the controls. */
+.slab.settings .stage[data-tier='idle'] .idle-text {
+  opacity: 0.7;
+}
+
+.idle-text > .title,
+.idle-text > .hint {
+  position: absolute;
+  left: 0;
+  right: 0;
+  margin: 0;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.title {
+  font: 600 2.75rem/1.2 var(--sans);
+  letter-spacing: 0;
+  color: var(--ink);
+  animation: fade-in 180ms var(--ease) 60ms both;
+}
+
+.hint {
+  margin: 0;
+  font: 400 0.875rem/1.25rem var(--mono);
+  color: var(--muted-text);
+}
+
+.hint:empty {
+  visibility: hidden;
+}
+
+.auth {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: auto;
+}
+
+.auth .label {
+  margin-bottom: 9px;
+}
+
+.auth .hint {
+  margin-top: 6px;
+  min-height: 1.25rem;
+}
+
+/* Inputs are ≥ 16 px so iOS never zooms the page. */
+.token {
+  width: 240px;
+  padding: 2px 0 4px;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--hair3);
+  border-radius: 0;
+  text-align: center;
+  font: 400 max(16px, 1rem) / 1.25rem var(--mono);
+  color: var(--ink);
+  caret-color: var(--ink);
+}
+
+.token:focus,
+.token:focus-visible {
+  box-shadow: none;
+  border-bottom-color: var(--ink);
+}
+
+.stage[data-auth] .files {
+  pointer-events: none;
+}
+
+/* ---- window chrome ------------------------------------------------------------- */
+
+.chrome {
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 0;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.chrome > * {
+  pointer-events: auto;
+}
+
+/* Below 160 × 64 the chrome hides; Escape, Ctrl+, and the browser keep its actions. */
+.slab.chromeless .chrome {
+  visibility: hidden;
+}
+
+/* 12 px dots at 20/40/60, centres on the chrome line. Each cell is as wide as the pitch (20),
+   the outer ones 8 px further out, 34 tall around the line. */
+.dots {
+  position: absolute;
+  left: calc(var(--left) - 12px);
+  top: calc(var(--line) - 17px);
+  display: flex;
+}
+
+.dot {
+  width: 20px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+}
+
+.dot:first-child {
+  width: 28px;
+  padding-left: 8px;
+}
+
+.dot:last-child {
+  width: 28px;
+  padding-right: 8px;
+}
+
+.dot svg {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--ink);
+  opacity: 0.3;
+  transition: opacity 120ms var(--ease);
+  stroke: var(--canvas);
+  stroke-width: 1.25;
+  stroke-linecap: round;
+  fill: none;
+}
+
+.dot svg path {
+  vector-effect: non-scaling-stroke;
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+}
+
+.dot:focus-visible svg {
+  opacity: 0.8;
+}
+
+.dot:focus-visible svg path {
+  opacity: 1;
+}
+
+.dot:focus-visible {
+  box-shadow: none;
+}
+
+/* Gear: 14 px glyph centred at (W − 27, 26) in a 40 × 40 target. */
+.gear {
+  position: absolute;
+  right: calc(var(--gear-r) - 20px);
+  top: calc(var(--line) - 20px);
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+}
+
+.gear svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.3;
+  transition:
+    opacity 120ms var(--ease),
+    transform 420ms var(--ease);
+}
+
+.gear[aria-expanded='true'] svg {
+  opacity: 1;
+  transform: rotate(60deg);
+}
+
+.gear.pending::after {
+  content: '';
+  position: absolute;
+  top: calc(50% - 12px);
+  left: calc(50% + 7px);
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--ink);
+}
+
+.status {
+  position: absolute;
+  right: calc(var(--gear-r) + 29px);
+  top: calc(var(--line) - 0.625rem);
+  /* One line between the dots' zone and the gear: a long message is cut with …. */
+  max-width: calc(100% - var(--gear-r) - 29px - var(--status-l));
+  height: 1.25rem;
+  display: flex;
+  align-items: center;
+  font: 400 0.875rem/1.25rem var(--mono);
+  text-shadow: var(--halo);
+  white-space: nowrap;
+}
+
+/* Over imagery the chrome reads through the soft dark halo, tightened under
+   the glyphs so muted text and the gear stay legible on light previews. */
+.slab.has-files .status {
+  text-shadow:
+    0 0 3px rgba(0, 0, 0, 0.75),
+    var(--halo);
+}
+
+.slab.has-files .gear svg,
+.slab.has-files .dot {
+  filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.7));
+}
+
+.slab.has-files .dots:not(:hover) .dot:not(:focus-visible) svg {
+  opacity: 0.6;
+}
+
+.slab.has-files .gear:not([aria-expanded='true']) svg {
+  opacity: 0.78;
+}
+
+.slab.has-files .gear:is(:hover, :focus-visible) svg {
+  opacity: 1;
+}
+
+/* Page mode keeps only × (glyph always shown, while a session exists) and the gear. */
+html[data-mode='page'] .dot:not([data-action='clear']),
+html[data-mode='page'] .slab:not(.has-files) .dots {
+  display: none;
+}
+
+html[data-mode='page'] .dots {
+  left: calc(var(--left) + 6px - 22px);
+  top: calc(var(--line) - 22px);
+}
+
+html[data-mode='page'] .dot {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+}
+
+html[data-mode='page'] .dot svg {
+  opacity: 0.8;
+}
+
+html[data-mode='page'] .dot svg path {
+  opacity: 1;
+}
+
+.text-button {
+  color: var(--muted-text);
+  transition: color 120ms var(--ease);
+}
+
+.text-button:focus-visible {
+  color: var(--ink);
+}
+
+.text-button:disabled,
+.text-button[aria-disabled='true'] {
+  opacity: 0.3;
+  cursor: default;
+}
+
+#download {
+  animation: fade-in 180ms var(--ease) both;
+  padding: 2px 0;
+  margin: -2px 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The 6 px band above the bottom edge opens the filter row; it draws nothing until
+   hovered or focused, then a hairline along the edge says what it is. */
+.f-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 6px;
+  z-index: 4;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.slab:not(.has-files) .f-band,
+.stage.loupe-open .f-band {
+  display: none;
+}
+
+.f-band:focus-visible {
+  box-shadow: inset 0 -1px 0 0 var(--ink);
+}
+
+.upload {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 1px;
+  width: calc(var(--p, 0) * 100%);
+  background: var(--ink);
+  opacity: 0.6;
+  z-index: 4;
+  transition: width 120ms linear;
+}
+
+/* ---- labels over tiles and the mosaic; the stage sets baselines and line boxes ---- */
+
+.tl,
+.ml {
+  position: absolute;
+  --muted-text: #bbbcc0;
+  --save: #94d4ab;
+}
+
+.name,
+.t1 {
+  font: 400 var(--body-fs) / var(--body-lb, 1.1875rem) var(--sans);
+  color: var(--ink);
+}
+
+.sizes,
+.pct,
+.t2 {
+  font: 400 var(--meta-fs) / var(--meta-lb, 1.125rem) var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.sizes {
+  color: var(--muted-text);
+  white-space: pre;
+}
+
+.l2,
+.t2 {
+  margin-top: var(--label-gap, 0px);
+  white-space: pre;
+}
+
+/* Full labels (N ≤ 2): form 0 is one line, 1-3 name over sizes, 4 the percentage alone. */
+.tl.full[data-form='0'] {
+  display: flex;
+  align-items: baseline;
+}
+
+.tl.full[data-form='0'] .l2 {
+  margin: 0 0 0 2ch;
+}
+
+.tl.narrow {
+  transform: translateX(-50%);
+}
+
+.tl.yield,
+.yield-msg {
+  opacity: 0 !important;
+}
+
+/* A transient message in the bottom-left slot: one body line in ink, cut with … at
+   W − 40; the stage places it on the slot's baseline. */
+.msg {
+  position: absolute;
+  z-index: 2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+  color: var(--ink);
+  text-shadow:
+    0 0 3px rgba(0, 0, 0, 0.75),
+    var(--halo);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+}
+
+.msg.on {
+  opacity: 1;
+}
+
+.pct.save {
+  color: var(--save);
+}
+
+.pct.ink {
+  color: var(--ink);
+}
+
+.pct.muted {
+  color: var(--muted-text);
+}
+
+/* The queued ellipsis is set in the sans so its dots sit close, as in the renders. */
+.pct.queued {
+  font-family: var(--sans);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.ch {
+  position: relative;
+  display: inline-block;
+}
+
+.ghost {
+  position: absolute;
+  inset: 0;
+}
+
+.ml .main,
+.ml .alt {
+  isolation: isolate;
+  transition: opacity 120ms var(--ease);
+}
+
+/* Active files can put a white square beneath any label. Feather the canvas behind
+   each line pair to keep its entire width readable during a transition. */
+.ml {
+  text-shadow: none;
+}
+
+.ml .main {
+  position: relative;
+}
+
+.ml .main::before,
+.ml .alt::before {
+  content: '';
+  position: absolute;
+  inset: -11px -15px -15px;
+  z-index: -1;
+  background: rgba(20, 20, 21, 0.84);
+  filter: blur(10px);
+}
+
+.ml .alt {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  opacity: 0;
+}
+
+.ml.hovering .main,
+.ml.alone .main {
+  opacity: 0;
+}
+
+.ml.hovering .alt,
+.ml.alone .alt {
+  opacity: 1;
+}
+
+/* A finger near the label's baseline moves it to the bottom-right. */
+.ml.shift {
+  text-align: right;
+}
+
+.ml.shift .alt {
+  left: auto;
+  right: 0;
+}
+
+/* Line-pair forms, per layer: L1 is one line (title, then the percentage), lifted by the
+   stage to the area's vertical centre; 2 is hidden; `short` drops the `before → after` run. */
+.ml .main[data-form='1'],
+.ml .alt[data-form='1'] {
+  display: flex;
+  align-items: baseline;
+}
+
+.ml [data-form='1'] .t2 {
+  margin: 0 0 0 2ch;
+}
+
+.ml .main[data-form='2'],
+.ml .alt[data-form='2'] {
+  visibility: hidden;
+}
+
+.ml .short .sizes {
+  display: none;
+}
+
+.ml.pickable {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.hover-frame {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  background: rgba(145, 154, 166, 0.12);
+  background-clip: padding-box;
+  border: 1px solid rgba(145, 154, 166, 0.25);
+}
+
+.hover-frame.tiny {
+  background-color: rgba(145, 154, 166, 0.22);
+}
+
+.sel-frame,
+.band-underline {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0;
+}
+
+.sel-frame {
+  border: 1px solid var(--ink);
+  transition: opacity 120ms var(--ease);
+}
+
+.sel-frame.on {
+  opacity: 0.35;
+}
+
+.sel-frame.on.focused {
+  opacity: 1;
+}
+
+.band-underline {
+  background: var(--ink);
+  transform: scaleX(0);
+  transition:
+    transform 180ms var(--ease),
+    opacity 120ms var(--ease);
+}
+
+.band-underline.on {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+/* Outline each band that matches the filter. */
+.hl-frame {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  border: 1px solid var(--frontier);
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+}
+
+.hl-frame.on {
+  opacity: 1;
+}
+
+/* ---- SPLIT_LOUPE: above the labels, under the chrome ------------------------ */
+
+.loupe {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 100ms var(--ease),
+    visibility 0s 100ms;
+}
+
+.loupe.on {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 100ms var(--ease);
+}
+
+.stage.loupe-open {
+  touch-action: none;
+  cursor: ew-resize;
+}
+
+/* Render 13: the loupe keeps only the dots and the gear above the image. */
+.stage.loupe-open .status {
+  visibility: hidden;
+}
+
+.loupe-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.loupe-labels {
+  position: absolute;
+  inset: 0;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  white-space: pre;
+}
+
+.lb {
+  position: absolute;
+}
+
+.lb-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.ll {
+  position: relative;
+  isolation: isolate;
+  width: max-content;
+}
+
+.ll + .ll {
+  margin-top: var(--lb-gap, 0px);
+}
+
+/* Over the image the lines carry the band labels' halo; on contain-fit's bars they sit bare. */
+.ll::before {
+  content: '';
+  position: absolute;
+  inset: -2px -6px -6px;
+  z-index: -1;
+  background: rgba(0, 0, 0, 0.6);
+  filter: blur(10px);
+}
+
+.loupe-labels.bare .ll::before {
+  display: none;
+}
+
+.ll .k {
+  color: var(--ink);
+}
+
+.ll .v {
+  color: var(--muted-text);
+}
+
+.ll .s {
+  color: var(--save);
+}
+
+/* ---- configuration compartment ---------------------------------- */
+
+/* Baselines measured on renders 09, 10 and 12: labels 34 px below the divider, values 58 px
+   (line boxes: label 14, gap 6, value 20); 84 px tall at session and file scope. Rows lay out in
+   the measure Wm (--wm) from the left inset; the surface and divider span the slab. Rungs:
+   `inline` (R0–R2) puts the header and the params on one line, flush right in Wm; otherwise
+   the header has its own line and rows follow, 20 below it and 23 apart (+34 and +63). */
+.compartment {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  row-gap: 20px;
+  column-gap: var(--gap, 45px);
+  height: var(--c, 0);
+  overflow: hidden;
+  padding: 23px calc(100% - var(--pad-l) - var(--wm, calc(100% - var(--pad-l) - var(--pad-r)))) var(--pad-b) var(--pad-l);
+  background: var(--compartment);
+  box-shadow: inset 0 1px 0 0 var(--hair1);
+  touch-action: manipulation;
+}
+
+.compartment:not(.shown) {
+  display: none;
+}
+
+.compartment.inline {
+  flex-direction: row;
+}
+
+.compartment.inline .c-params {
+  margin-left: auto;
+}
+
+.compartment:not(.inline) .c-head,
+.compartment:not(.inline) .c-params {
+  align-self: stretch;
+}
+
+/* The title and Reset sit on the left, the tabs on the right, with a line 61 px down (on the
+   last pixel of the header's padding), then the parameter rows on the session baselines:
+   23 + 14 + 24 + 23 + 40 + 21 = 145. Tabs on their own line add 9 + 20 = 29. */
+.compartment[data-scope='tabs'] {
+  row-gap: 23px;
+}
+
+.compartment[data-scope='tabs'] .c-head {
+  padding-bottom: 24px;
+  box-shadow: inset 0 -1px 0 0 var(--hair1);
+}
+
+/* The filter row is 45 px tall with a line inset 20 px at
+   its foot; under it the session row takes the one-line form (39: 45 + 39 = 84) or, when that
+   does not fit, the session rungs 23 below the rule (45 + the session height). */
+.compartment[data-scope='filter'] {
+  padding-top: 0;
+}
+
+.compartment[data-scope='filter'].inline {
+  flex-wrap: wrap;
+  row-gap: 23px;
+}
+
+.compartment[data-scope='filter']:not(.inline) .c-filter {
+  margin-bottom: 3px;
+}
+
+.compartment[data-scope='filter'].oneline {
+  row-gap: 10px;
+  align-items: baseline;
+  padding-bottom: 9px;
+}
+
+.c-filter {
+  display: flex;
+  align-items: center;
+  column-gap: 45px;
+  width: 100%;
+  height: 45px;
+  flex: none;
+  box-shadow: inset 0 -1px 0 0 var(--hair3);
+}
+
+.f-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  /* 16 px at least, so phones do not zoom the page when it takes focus. */
+  font: 400 max(16px, 1rem) / 1.25rem var(--sans);
+  color: var(--ink);
+  caret-color: var(--ink);
+  text-overflow: ellipsis;
+}
+
+.f-input::placeholder {
+  color: var(--muted-text);
+  opacity: 1;
+}
+
+.f-input:focus-visible {
+  box-shadow: none;
+}
+
+.f-chips {
+  display: flex;
+  flex: none;
+  gap: 20px;
+}
+
+.f-chips:empty {
+  display: none;
+}
+
+/* `LABEL: value` pairs, value 6 after the colon, a 14 px hairline_3 rule centred in each gap. */
+.param.pair {
+  position: relative;
+  flex-direction: row;
+  align-items: baseline;
+}
+
+.param.pair > * {
+  align-self: baseline;
+}
+
+.param.pair .label::after {
+  content: ':';
+}
+
+.param.pair + .param.pair::before {
+  content: '';
+  position: absolute;
+  left: calc(var(--gap, 45px) / -2 - 0.5px);
+  top: 50%;
+  width: 1px;
+  height: 14px;
+  margin-top: -7px;
+  background: var(--hair3);
+}
+
+.c-head {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.c-line {
+  display: flex;
+  align-items: baseline;
+  gap: 20px;
+  min-width: 0;
+}
+
+.c-line .c-tabs,
+.c-line .c-actions {
+  margin-left: auto;
+}
+
+/* A header on its own line that outgrows Wc (large text on a phone) wraps its buttons under the
+   title instead of running into them. */
+.compartment:not(.inline) .c-line {
+  flex-wrap: wrap;
+  row-gap: 9px;
+}
+
+.c-head > .c-tabs {
+  margin-top: 9px;
+}
+
+.c-head > .c-tabs .tab {
+  line-height: 1.25rem;
+}
+
+.label {
+  margin: 0;
+  font: 500 0.6875rem/0.875rem var(--sans);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.c-title {
+  color: var(--ink);
+  min-width: 0;
+}
+
+.c-name {
+  font: 400 0.75rem/0.875rem var(--mono);
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
+/* Header buttons and tabs share the label's baseline (11 px into a 14 px row); the padding gives
+   them a taller hit area without moving it. */
+.c-reset,
+.c-download,
+.c-discard,
+.c-apply {
+  font: 400 0.875rem/0.75rem var(--sans);
+  white-space: nowrap;
+  padding: 6px 0;
+  margin: -6px 0;
+}
+
+.c-actions {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+}
+
+.c-tip {
+  position: fixed;
+  z-index: 10;
+  pointer-events: none;
+  width: max-content;
+  max-width: min(34ch, 100vw - 16px);
+  padding: 7px 10px;
+  border: 1px solid var(--hair3);
+  border-radius: 5px;
+  background: var(--matte);
+  box-shadow: var(--halo);
+  font-size: 0.8125rem;
+}
+
+.c-apply,
+.c-download {
+  color: var(--ink);
+}
+
+.c-prow > .c-actions {
+  align-self: flex-end;
+  margin-bottom: 4px;
+}
+
+.c-tabs {
+  display: flex;
+  gap: 20px;
+}
+
+.c-tabs:empty {
+  display: none;
+}
+
+.tab,
+.opt {
+  position: relative;
+  font: 400 0.9375rem/0.6875rem var(--sans);
+  color: var(--muted-text);
+  white-space: nowrap;
+  transition: color 120ms var(--ease);
+}
+
+.tab {
+  padding: 6px 0;
+  margin: -6px 0;
+}
+
+/* Strip items: the word + 10 each side, so neighbours' targets meet at the midline. */
+.opt {
+  font: 400 1rem/1.25rem var(--sans);
+  padding: 0 10px;
+  margin: 0 -10px;
+}
+
+.tab[aria-selected='true'],
+.tab[aria-pressed='true'],
+.opt[aria-checked='true'] {
+  color: var(--ink);
+}
+
+/* Brackets sit outside the word, pulled 1 px toward it, so selection never shifts the strip. */
+.tab[aria-selected='true']::before,
+.tab[aria-pressed='true']::before,
+.opt[aria-checked='true']::before {
+  content: '[';
+  position: absolute;
+  right: 100%;
+  margin-right: -1px;
+  padding-right: 1px;
+}
+
+.tab[aria-selected='true']::after,
+.tab[aria-pressed='true']::after,
+.opt[aria-checked='true']::after {
+  content: ']';
+  position: absolute;
+  left: 100%;
+  margin-left: -1px;
+  padding-left: 1px;
+}
+
+.opt[aria-checked='true']::before {
+  right: calc(100% - 10px);
+}
+
+.opt[aria-checked='true']::after {
+  left: calc(100% - 10px);
+}
+
+.tab.set::after {
+  content: ' •';
+  position: static;
+}
+
+.tab.set[aria-selected='true']::after {
+  content: '] •';
+  position: absolute;
+}
+
+.c-params {
+  display: flex;
+  flex-direction: column;
+  row-gap: 23px;
+  min-width: 0;
+}
+
+.c-guide {
+  contain: inline-size;
+  max-width: 62ch;
+  font: 400 0.875rem/1.25rem var(--sans);
+  color: var(--muted-text);
+  margin-top: -9px;
+}
+
+.param button.label {
+  align-self: flex-start;
+  cursor: help;
+}
+
+.param button.label:is(:hover, :focus-visible, [aria-expanded='true']) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.c-prow {
+  display: flex;
+  align-items: flex-start;
+  column-gap: var(--gap, 45px);
+  min-width: 0;
+}
+
+.c-actions.reserved[hidden] {
+  display: flex !important;
+  visibility: hidden;
+}
+
+.resize-first {
+  border-top: 1px solid var(--hair3);
+  padding-top: 17px;
+}
+
+.resize-row .inactive .value:disabled {
+  color: var(--muted-text);
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* 6 px between line boxes leaves 9 px from the label's line to the value's cap height. */
+.param {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.param.enter {
+  animation: rise 180ms var(--ease) both;
+}
+
+.strip {
+  display: flex;
+  gap: 20px;
+}
+
+.value {
+  position: relative;
+  align-self: flex-start;
+  font: 400 1rem/1.25rem var(--sans);
+  color: var(--muted-text);
+  white-space: nowrap;
+  text-align: left;
+  transition: color 120ms var(--ease);
+}
+
+.value .text {
+  display: inline-block;
+}
+
+/* About values: read-only values in primary, actions muted text buttons; VERSION's
+   `Copied` crossfades in and out over 120 ms. */
+.param.info .text {
+  transition: opacity 120ms var(--ease);
+}
+
+.param.info .text.swap {
+  opacity: 0;
+}
+
+.value.read {
+  cursor: text;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.value.link {
+  text-decoration: none;
+}
+
+.value .text.cut {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: bottom;
+}
+
+.value.mono,
+.edit {
+  font: 400 1rem/1.25rem var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.value.explicit {
+  color: var(--ink);
+}
+
+.value.more {
+  align-self: flex-end;
+  color: var(--muted-text);
+}
+
+.value[role='spinbutton'] {
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -5px;
+  height: 1px;
+  background: var(--hair3);
+  opacity: 0;
+  transition: opacity 120ms var(--ease);
+}
+
+.value.scrubbing .track {
+  opacity: 1;
+}
+
+.mark {
+  color: var(--ink);
+}
+
+.edit {
+  font-size: max(16px, 1rem);
+  padding: 0;
+  margin: 0;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid var(--ink);
+  border-radius: 0;
+  color: var(--ink);
+  caret-color: var(--ink);
+}
+
+.edit:focus-visible {
+  box-shadow: none;
+}
+
+.edit.invalid {
+  color: var(--muted-text);
+  border-bottom-color: var(--hair3);
+}
+
+/* ---- hover exists only where a pointer hovers ---------------------------------- */
+
+@media (hover: hover) {
+  .dots:hover .dot svg {
+    opacity: 0.8;
+  }
+
+  .dots:hover .dot svg path {
+    opacity: 1;
+  }
+
+  .gear:hover svg {
+    opacity: 0.6;
+  }
+
+  .gear[aria-expanded='true']:hover svg {
+    opacity: 1;
+  }
+
+  .text-button:hover {
+    color: var(--ink);
+  }
+
+  .text-button:disabled:hover,
+  .text-button[aria-disabled='true']:hover {
+    color: var(--muted-text);
+  }
+
+  .tab:hover,
+  .opt:hover,
+  .value:hover {
+    color: var(--ink);
+  }
+}
+
+/* ---- coarse pointers: every target ≥ 44 × 44, visuals unchanged ---------------- */
+
+@media (pointer: coarse) {
+  .gear {
+    right: calc(var(--gear-r) - 22px);
+    top: calc(var(--line) - 22px);
+    width: 44px;
+    height: 44px;
+  }
+
+  #download {
+    padding: 12px 0;
+    margin: -12px 0;
+  }
+
+  .c-reset,
+  .c-download,
+  .c-discard,
+  .c-apply,
+  .tab {
+    padding: 16px 0;
+    margin: -16px 0;
+  }
+
+  .f-band {
+    height: 12px; /* Match the desktop touch area. */
+  }
+
+  .opt,
+  .value {
+    padding-top: 12px;
+    padding-bottom: 12px;
+    margin-top: -12px;
+    margin-bottom: -12px;
+  }
+
+  .value .track {
+    bottom: 7px;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 80ms !important;
+    animation-delay: 0ms !important;
+    /* Leave unspecific transitions at zero. With transition-property: all, assigning 80 ms
+       here would animate the width and height as the panel measures them. */
+    transition-duration: 0ms !important;
+  }
+
+  .param.enter {
+    animation-name: fade-in;
+  }
+
+}

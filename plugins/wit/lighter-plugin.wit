@@ -1,0 +1,138 @@
+/// External codec plugins for Lighter.
+///
+/// A plugin is a WebAssembly component (for Rust: `cargo build --target wasm32-wasip2`) that
+/// exports the `codec` interface below. Lighter runs it in a sandbox with no filesystem,
+/// environment, arguments, network, stdin or wall-clock time; the file to compress arrives as
+/// bytes and the result leaves as bytes. Every `compress` call gets a fresh instance; `sniff`
+/// calls may share one, so a plugin must not rely on state kept between calls.
+package lighter:plugin@1.0.0;
+
+/// Services the host offers while a call runs.
+interface host {
+    /// Report progress of the current `compress` call, 0-100. Values above 100 are clamped.
+    progress: func(percent: u8);
+
+    /// A diagnostic line for the user's log. Lines are truncated to 1 KiB and a call keeps at
+    /// most 64 KiB of log text.
+    log: func(message: string);
+}
+
+interface codec {
+    /// One option strip: `options` are display labels (`"Lossless"`, `"H.265"`), the CLI
+    /// accepts them lowercased without punctuation (`lossless`, `h265`).
+    record enum-param {
+        options: list<string>,
+        default-index: u32,
+    }
+
+    /// A scrubbable number. `step` 0 means continuous; `unit` is a short suffix (`"dpi"`).
+    record number-param {
+        min: f64,
+        max: f64,
+        step: f64,
+        default: f64,
+        unit: string,
+    }
+
+    /// A size in bytes (`MAX SIZE: 1 MB`); `none` means off.
+    record byte-size-param {
+        default: option<u64>,
+    }
+
+    record bool-param {
+        default: bool,
+    }
+
+    variant param-kind {
+        %enum(enum-param),
+        number(number-param),
+        byte-size(byte-size-param),
+        %bool(bool-param),
+    }
+
+    /// A user-facing setting. Lighter generates the desktop control, the CLI flag
+    /// `--{plugin-id}.{key}` (with `_` written as `-`) and the web API schema from it.
+    record param-def {
+        /// Lowercase `[a-z0-9_]`, starting with a letter (`drop_empty_lines`).
+        key: string,
+        /// Short label; shown uppercase (`DROP EMPTY LINES`).
+        label: string,
+        /// One sentence for CLI help, tooltips and accessibility.
+        help: string,
+        kind: param-kind,
+    }
+
+    record plugin-info {
+        /// Stable codec id: lowercase `[a-z0-9-]`, starting with a letter, at most 32 bytes.
+        /// Must not clash with a built-in codec or group id.
+        id: string,
+        /// A built-in group (`images`, `docs`, `video`, `audio`, `misc`) or a new lowercase id,
+        /// which then gets its own band on the canvas.
+        group-id: string,
+        /// Short uppercase name for chips (`JSONL`). Empty means the id in uppercase.
+        display-name: string,
+        /// Lowercase extensions without the dot; the first is the default.
+        extensions: list<string>,
+        params: list<param-def>,
+    }
+
+    variant config-value {
+        /// Index into the enum's `options`.
+        %enum(u16),
+        number(f64),
+        byte-size(option<u64>),
+        %bool(bool),
+    }
+
+    /// One resolved setting. `compress` receives every parameter the plugin declared (with its
+    /// default when the user set nothing) plus the common ones: `intensity` (enum: Lossless,
+    /// Balanced, Aggressive), `max_size` (byte-size), `output` (enum: Beside, Overwrite) and
+    /// `metadata` (enum: Strip, Keep).
+    record config-entry {
+        key: string,
+        value: config-value,
+    }
+
+    record output {
+        /// The compressed file.
+        data: list<u8>,
+        /// Lowercase output extension without the dot (`[a-z0-9]`, at most 16 bytes). Empty
+        /// means the same as the input's. Set it only when the format changed.
+        extension: string,
+        /// Short human notes shown with the result (`"dropped 3 empty lines"`).
+        notes: list<string>,
+    }
+
+    /// Why a file could not be compressed. Lighter reports the message to the user and leaves
+    /// the original untouched.
+    variant codec-error {
+        /// Valid input this plugin cannot process.
+        unsupported(string),
+        /// Malformed or truncated input.
+        corrupt(string),
+        /// A safety limit was hit (decompression ratio, dimensions, memory).
+        limit-exceeded(string),
+        cancelled,
+        engine-unavailable(string),
+        tool(string),
+        io(string),
+        other(string),
+    }
+
+    /// Called once when the plugin loads.
+    info: func() -> plugin-info;
+
+    /// Confidence 0-255 that `header` (the first ≤ 4 KiB of a file) is this plugin's format;
+    /// 0 means no. Binary magic matches should return ≥ 200, text plausibility checks ≤ 120.
+    /// Must be fast and side-effect free: it runs for every file Lighter discovers, possibly on
+    /// an instance that already answered other `sniff` calls.
+    sniff: func(header: list<u8>) -> u8;
+
+    /// Compress one whole file. `file-name` is the base name with extension, never a path.
+    compress: func(input: list<u8>, file-name: string, config: list<config-entry>) -> result<output, codec-error>;
+}
+
+world codec-plugin {
+    import host;
+    export codec;
+}

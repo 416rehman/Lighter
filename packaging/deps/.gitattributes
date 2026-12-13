@@ -1,0 +1,2 @@
+# Recipe scripts run in Linux containers and on macOS: keep LF line ends on every checkout.
+* text=auto eol=lf

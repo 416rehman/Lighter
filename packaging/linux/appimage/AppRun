@@ -1,0 +1,17 @@
+#!/bin/sh
+# The AppImage's entry point (docs/DISTRIBUTION.md §4.3.5).
+#   Lighter-<ver>-<arch>.AppImage [files...]          opens the app with the files
+#   Lighter-<ver>-<arch>.AppImage lighter [args...]   runs the command line tool
+# A link to the AppImage named `lighter` (for example ~/.local/bin/lighter) also runs the
+# command line tool. The type2 runtime sets APPDIR and ARGV0; without it (an extracted AppDir)
+# this script finds its own folder.
+here=${APPDIR:-$(dirname "$(readlink -f "$0")")}
+bin="$here/usr/lib/lighter"
+if [ "$(basename "${ARGV0:-$0}")" = lighter ]; then
+    exec "$bin/lighter" "$@"
+fi
+if [ "${1-}" = lighter ]; then
+    shift
+    exec "$bin/lighter" "$@"
+fi
+exec "$bin/lighter-app" "$@"

@@ -1,0 +1,29 @@
+[package]
+name = "codec-video"
+description = "MP4, MOV, MKV, WebM and AVI (including ProRes) through the bundled, sandboxed FFmpeg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+# Video never links native engines: FFmpeg runs as the bundled executable through
+# host().run_tool (docs/ARCHITECTURE.md §1.1), so these features change nothing here. They exist
+# so the worker executables can enable the same feature set on every codec crate.
+engine-native = []
+engine-gpl = ["engine-native"]
+
+[dependencies]
+lighter-plugin-sdk.workspace = true
+lighter-registry.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

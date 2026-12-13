@@ -1,0 +1,9 @@
+# elementary Files (Pantheon) context menu entry, read from $XDG_DATA_DIRS/contractor/ and
+# ~/.local/share/contractor/. A MimeType list starting with "!" names the types it is NOT
+# offered for: here, devices, pipes and sockets; every file and folder gets it.
+[Contractor Entry]
+Name=Make Lighter
+Icon=io.github.lighter_app.lighter
+Description=Optimize the selected files with your Global Defaults
+MimeType=!inode/blockdevice;inode/chardevice;inode/fifo;inode/socket;
+Exec=lighter --from-shell %F

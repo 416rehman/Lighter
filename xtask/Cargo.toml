@@ -1,0 +1,88 @@
+[package]
+name = "xtask"
+description = "Build, dependency fetch, packaging and benchmark automation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+default-run = "xtask"
+
+[lib]
+name = "xtask"
+path = "src/lib.rs"
+
+[[bin]]
+name = "xtask"
+path = "src/main.rs"
+
+# `cargo xtask bench engine` builds and runs this with `--features engine-bench`, so everyday
+# `cargo xtask` runs never compile the engine and its codecs.
+[[bin]]
+name = "lighter-bench-engine"
+path = "src/bin/lighter-bench-engine.rs"
+required-features = ["engine-bench"]
+
+[features]
+default = []
+engine-bench = [
+    "dep:lighter-core",
+    "dep:lighter-plugin-sdk",
+    "dep:codec-images",
+    "dep:codec-video",
+    "dep:codec-docs",
+    "dep:codec-audio",
+    "dep:codec-misc",
+    "dep:rayon",
+    "dep:png",
+    "dep:jpeg-encoder",
+]
+
+[dependencies]
+anyhow.workspace = true
+clap = { workspace = true, features = ["env"] }
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+toml.workspace = true
+dirs = "6"
+glob = "0.3"
+sha2 = "0.10"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+# ring instead of aws-lc-rs: no CMake or NASM needed to build xtask.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+thiserror.workspace = true
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"] }
+tar = "0.4"
+flate2 = "1"
+# The encoder writes the source tarball (`release --source`) and the packages' .tar.xz files.
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "xz", "encoder"] }
+# Packaging (docs/DISTRIBUTION.md §5.2): ELF, Mach-O and PE parsing for `audit`; Info.plist for the
+# macOS bundle; the `ar` container of a .deb; MSI tables and their cabinets; zstd payloads in
+# .deb and .rpm files.
+object = { version = "0.39", default-features = false, features = ["read", "std"] }
+plist = "1"
+ar = "0.9"
+msi = "0.11"
+cab = "0.6"
+ruzstd = "0.9"
+
+# engine benchmark only
+lighter-core = { workspace = true, optional = true }
+lighter-plugin-sdk = { workspace = true, optional = true }
+codec-images = { workspace = true, optional = true }
+codec-video = { workspace = true, optional = true }
+codec-docs = { workspace = true, optional = true }
+codec-audio = { workspace = true, optional = true }
+codec-misc = { workspace = true, optional = true }
+rayon = { workspace = true, optional = true }
+png = { version = "0.18", optional = true }
+jpeg-encoder = { version = "0.7", optional = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+# Writes the ELF files the audit tests check.
+object = { version = "0.39", default-features = false, features = ["read", "std", "write"] }

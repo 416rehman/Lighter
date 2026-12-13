@@ -1,0 +1,8 @@
+# rpmlint findings that are how Lighter is built, each with the reason. Used as
+#   rpmlint -r packaging/linux/rpm/lighter-app.rpmlintrc lighter-app-<ver>-1.<arch>.rpm
+
+# `lighter --help` and `lighter <command> --help` are the manual; there are no man pages.
+addFilter(r"no-manual-page-for-binary lighter(-app)?$")
+# The bundled tools' and fonts' licence texts are under /usr/share/licenses; there is no other
+# documentation to install.
+addFilter(r"no-documentation")

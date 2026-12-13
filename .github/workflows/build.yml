@@ -1,0 +1,136 @@
+name: Package
+on:
+  workflow_call:
+    inputs:
+      smoke:
+        type: boolean
+        default: false
+      mirror:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: 0
+  LIGHTER_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
+  LIGHTER_DEPS_MIRROR: ${{ inputs.mirror }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  windows-build:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.smoke && '["x86_64"]' || '["x86_64","aarch64"]') }}
+    runs-on: ${{ matrix.arch == 'aarch64' && 'windows-11-arm' || 'windows-2025' }}
+    timeout-minutes: 240
+    env:
+      TARGET: ${{ matrix.arch }}-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          rustup target add "$TARGET"
+          cargo xtask fetch-deps --target "$TARGET"
+          cargo xtask dist --locked --target "$TARGET"
+          cargo xtask audit
+          cargo xtask size-check --target "$TARGET"
+          bash .github/scripts/check-host.sh "$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: dist-${{ matrix.arch }}
+          path: target/dist
+          compression-level: 0
+          if-no-files-found: error
+
+  windows:
+    needs: windows-build
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: dist-*
+          path: target/dist
+          merge-multiple: true
+      - run: |
+          cargo xtask fetch-deps --target x86_64-pc-windows-msvc
+          for dir in target/dist/*-pc-windows-msvc; do
+            target=$(basename "$dir")
+            cargo xtask sign --target "$target"
+            cargo xtask audit --dist "$dir"
+            cargo xtask package-windows --target "$target"
+          done
+          cargo xtask audit
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packages-windows
+          path: target/packages/*/windows/*
+          compression-level: 0
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 300
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          command -v nasm || brew install nasm
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            rustup target add "$target"
+            cargo xtask fetch-deps --target "$target"
+            cargo xtask dist --locked --target "$target"
+            cargo xtask audit --dist "target/dist/$target"
+            cargo xtask size-check --target "$target"
+            cargo xtask sign --target "$target"
+          done
+          cargo xtask package-macos
+          cargo xtask audit
+          bash .github/scripts/check-host.sh aarch64-apple-darwin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packages-macos
+          path: |
+            target/packages/*/macos/*.dmg*
+            target/packages/*/macos/*.tar.xz*
+          compression-level: 0
+          if-no-files-found: error
+
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.smoke && '["ubuntu-24.04"]' || '["ubuntu-24.04","ubuntu-24.04-arm"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools rpm
+          bash .github/scripts/linux-build.sh
+          bash .github/scripts/check-host.sh "$(uname -m)-unknown-linux-gnu"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: packages-linux-${{ runner.arch }}
+          path: |
+            target/packages/*/linux/*
+            target/packages/*/oci/*
+          compression-level: 0
+          if-no-files-found: error

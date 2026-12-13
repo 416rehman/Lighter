@@ -1,0 +1,23 @@
+# The library sources of BtbN's FFmpeg builds (Windows and Linux), collected once by the deps
+# workflow and kept on our own release, because the stages fetch moving git hosts.
+
+name = "ffmpeg-btbn-src"
+inputs = ["FFmpeg-Builds autobuild-2026-12-11-12-45"]
+records = "source"
+# 2026-12-11T00:00:00Z
+source_date_epoch = 1796947200
+
+[[output]]
+runner = "ubuntu-24.04"
+script = "collect.sh"
+image = "docker.io/library/ubuntu@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd"
+platform = "linux/amd64"
+network = true
+file = "ffmpeg-builds-libs-autobuild-2026-12-11-12-45.tar.xz"
+
+[template]
+name = "FFmpeg-Builds library sources"
+version = "autobuild-2026-12-11-12-45"
+license = "GPL-3.0-or-later"
+dir = "ffmpeg-builds"
+covers = ["tool:ffmpeg@*-pc-windows-msvc", "tool:ffmpeg@*-unknown-linux-gnu"]
