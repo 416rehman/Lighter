@@ -76,6 +76,8 @@ jobs:
           package-manager-cache: false
       - run: node --test --test-concurrency=2 crates/lighter-server/web/test/*.test.mjs
       - run: node crates/lighter-server/web/test/probe/settings.mjs
+        env:
+          LIGHTER_PROBE_BROWSER: /usr/bin/google-chrome
 
   windows:
     name: Windows x64 · workers and workspace tests
