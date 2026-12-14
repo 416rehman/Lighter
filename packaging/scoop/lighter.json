@@ -6,11 +6,11 @@
   "architecture": {
     "64bit": {
       "url": "https://github.com/416rehman/Lighter/releases/download/v1.0.0/Lighter-1.0.0-x64-portable.zip",
-      "hash": ""
+      "hash": "9f3d2d4ac2c0be15bd0cf91d07274e7265d28ca1df05be54bf9f3b36ee321616"
     },
     "arm64": {
       "url": "https://github.com/416rehman/Lighter/releases/download/v1.0.0/Lighter-1.0.0-arm64-portable.zip",
-      "hash": ""
+      "hash": "2af83458d0744378a15461cbdc1a9c36d8c9ee8f94523b1243edeebac3c75692"
     }
   },
   "bin": [
