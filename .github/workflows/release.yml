@@ -183,3 +183,15 @@ jobs:
             --notes-file "$RUNNER_TEMP/release-notes.md"
           gh release upload "$TAG" "$ROOT/release/"*
           gh release edit "$TAG" --draft=false "${flags[@]}"
+
+  packages:
+    needs: [prepare, release]
+    if: "!inputs.dry_run"
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/publish-packages.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    secrets: inherit
