@@ -68,6 +68,8 @@ The moving dots indicate activity even when the percentage holds steady. For a s
 - **macOS**: Drop files onto the Dock icon or use **Finder → Services → Make Lighter**.
 - **Linux**: Nautilus, Dolphin, Nemo, Thunar, PCManFM-Qt, and elementary Files expose **Make Lighter**. Run `lighter shell status` or `lighter shell install` in your desktop session if needed.
 
+On any desktop installation (outside the Windows portable ZIP), open **Settings → Shell → Context menu** to turn the right-click entry on or off anytime.
+
 ## Terminal & local web server
 
 ```sh

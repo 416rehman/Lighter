@@ -26,6 +26,10 @@ const VIDEO: ParamDef = ParamDef::new(
 );
 const WORKERS_KEY: &str = "workers";
 const WORKERS_HELP: &str = "Limits simultaneous compression jobs. Zero lets Lighter choose automatically, leaving one CPU core for the interface.";
+/// Live OS context-menu state; managed through `lighter shell`, never persisted in `config.toml`.
+pub(crate) const CONTEXT_MENU: ParamDef =
+    ParamDef::new("context_menu", "CONTEXT MENU", ParamKind::Bool { default: false })
+        .with_help("Adds or removes Make Lighter in your file manager's right-click menu.");
 
 /// A UI scope resolved against the session: where values are read and written.
 #[derive(Clone, Copy, Debug)]
@@ -85,7 +89,9 @@ impl Resolved {
     /// The parameter `key` of this scope.
     pub fn def(self, engine: &Engine, key: &str) -> Option<ParamDef> {
         match self {
-            Resolved::Shell => shell::SHELL.iter().find(|d| d.key == key).copied(),
+            Resolved::Shell => (key == CONTEXT_MENU.key)
+                .then_some(CONTEXT_MENU)
+                .or_else(|| shell::SHELL.iter().find(|d| d.key == key).copied()),
             Resolved::Performance => performance_defs().into_iter().find(|d| d.key == key),
             _ => engine.params().def(self.defs_scope()?, key).copied(),
         }
@@ -100,7 +106,12 @@ impl Resolved {
 }
 
 /// Every row of a scope. Session scopes without a session inherit the Global Defaults.
-pub(crate) fn rows(engine: &Engine, session: Option<&Session>, at: Resolved) -> Vec<Setting> {
+pub(crate) fn rows(
+    engine: &Engine,
+    session: Option<&Session>,
+    at: Resolved,
+    context_menu: Option<bool>,
+) -> Vec<Setting> {
     match at {
         Resolved::Global(s) => engine.global_lookup_all(s).into_iter().map(setting).collect(),
         Resolved::Session(s) => match session {
@@ -111,7 +122,7 @@ pub(crate) fn rows(engine: &Engine, session: Option<&Session>, at: Resolved) -> 
             Some(session) => session.lookup_all(View::File { file, group, codec }).into_iter().map(setting).collect(),
             None => Vec::new(),
         },
-        Resolved::Shell => shell_rows(engine.shell_settings()),
+        Resolved::Shell => shell_rows(engine.shell_settings(), context_menu),
         Resolved::Performance => performance_rows(engine.performance()),
     }
 }
@@ -125,7 +136,7 @@ pub(crate) fn has_overrides(engine: &Engine, session: Option<&Session>, catalog:
             (0..catalog.groups.len()).any(|g| explicit(cascade::Scope::Group(g as u8)))
                 || (0..catalog.codecs.len()).any(|c| explicit(cascade::Scope::Codec(c as u16)))
         }),
-        _ => rows(engine, session, at).iter().any(|r| r.explicit),
+        _ => rows(engine, session, at, None).iter().any(|r| r.explicit),
     }
 }
 
@@ -153,12 +164,23 @@ fn table_row(def: ParamDef, value: ParamValue) -> Setting {
     Setting { def, value, origin: if explicit { Origin::Global } else { Origin::Default }, explicit }
 }
 
-fn shell_rows(s: ShellSettings) -> Vec<Setting> {
+fn shell_rows(s: ShellSettings, context_menu: Option<bool>) -> Vec<Setting> {
     let mode = match s.mode {
         ShellMode::Instant => 0,
         ShellMode::Slab => 1,
     };
-    vec![table_row(shell::MODE, ParamValue::Enum(mode)), table_row(shell::SUBMENU, ParamValue::Bool(s.submenu))]
+    let mut rows = Vec::with_capacity(3);
+    if let Some(installed) = context_menu {
+        rows.push(Setting {
+            def: CONTEXT_MENU,
+            value: ParamValue::Bool(installed),
+            origin: Origin::Default,
+            explicit: false,
+        });
+    }
+    rows.push(table_row(shell::MODE, ParamValue::Enum(mode)));
+    rows.push(table_row(shell::SUBMENU, ParamValue::Bool(s.submenu)));
+    rows
 }
 
 /// `WORKERS` runs from 0 (one per core, minus one) to one per core.
@@ -219,12 +241,19 @@ mod tests {
     #[test]
     fn shell_and_performance_rows_round_trip() {
         let s = ShellSettings { mode: ShellMode::Slab, submenu: true };
-        let rows = shell_rows(s);
+        let rows = shell_rows(s, None);
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|r| r.explicit));
         let back = rows.iter().try_fold(ShellSettings::default(), |acc, r| with_shell(acc, r.def.key, r.value));
         assert_eq!(back, Some(s));
-        assert!(shell_rows(ShellSettings::default()).iter().all(|r| !r.explicit && r.origin == Origin::Default));
+        assert!(shell_rows(ShellSettings::default(), None).iter().all(|r| !r.explicit && r.origin == Origin::Default));
+
+        let with_menu = shell_rows(s, Some(true));
+        assert_eq!(with_menu.len(), 3);
+        assert_eq!(with_menu[0].def.key, CONTEXT_MENU.key);
+        assert_eq!(with_menu[0].value, ParamValue::Bool(true));
+        assert!(!with_menu[0].explicit);
+        assert_eq!(shell_rows(s, Some(false))[0].value, ParamValue::Bool(false));
 
         let p = PerformanceSettings { eco_on_battery: false, hw_video_sessions: 3, workers: Some(1) };
         let rows = performance_rows(p);

@@ -21,6 +21,7 @@ mod host;
 mod pipe;
 mod pump;
 mod settings;
+mod shell_menu;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -39,6 +40,7 @@ pub use self::host::Config;
 use self::host::Host;
 use self::pipe::Pipe;
 use self::settings::Resolved;
+use self::shell_menu::ShellMenu;
 use crate::backend::{
     About, Backend, BackendError, BackendEvent, BackendStatus, CancelTarget, CodecSummary, FileIndex, FileInfo,
     GlobalTab, GroupSummary, Origin, OutputBytes, Preview, RunAction, RunState, Scope, Setting, Submission,
@@ -86,6 +88,7 @@ pub(crate) struct Shared {
     pipe: Mutex<Pipe>,
     waker: OnceLock<Waker>,
     control: Control,
+    shell_menu: ShellMenu,
     /// [`Backend::settings_generation`].
     generation: AtomicU64,
     /// Folder walks still running (`Totals::discovering`).
@@ -135,6 +138,12 @@ impl Shared {
 
     fn catalog(&self) -> Option<&Arc<Catalog>> {
         self.catalog.get()
+    }
+
+    fn ensure_shell_menu_queried(self: &Arc<Self>) {
+        if self.shell_menu.take_query_needed() {
+            self.control.push(self, Command::QueryShellMenu);
+        }
     }
 
     /// The engine if it is ready; otherwise starts creating it.
@@ -246,6 +255,7 @@ impl EngineHandle {
 impl EngineBackend {
     /// An adapter whose engine starts when first needed.
     pub fn new(config: Config) -> EngineBackend {
+        let isolated = config.paths.is_some();
         let shared = Arc::new(Shared {
             settings_file: OnceLock::new(),
             paths: config.paths.clone(),
@@ -255,6 +265,7 @@ impl EngineBackend {
             pipe: Mutex::new(Pipe::default()),
             waker: OnceLock::new(),
             control: Control::default(),
+            shell_menu: ShellMenu::discover(isolated),
             generation: AtomicU64::new(0),
             walks: AtomicUsize::new(0),
             work_area: AtomicU64::new(0),
@@ -314,6 +325,16 @@ impl EngineBackend {
                     draft.refresh_defaults();
                 }
                 self.shared.control.save_soon(&self.shared);
+            }
+            Resolved::Shell if def.key == settings::CONTEXT_MENU.key => {
+                let ParamValue::Bool(enable) = value else {
+                    return Err(BackendError::Rejected(format!("{:?} takes Off or On", def.key)));
+                };
+                if self.shared.shell_menu.begin_change(enable).map_err(|e| BackendError::Rejected(e.into()))? {
+                    self.push(Command::SetShellMenu(enable));
+                    self.shared.bump();
+                }
+                return Ok(());
             }
             Resolved::Shell => {
                 let shell = settings::with_shell(engine.shell_settings(), def.key, value)
@@ -612,6 +633,7 @@ impl Backend for EngineBackend {
         #[cfg(not(windows))]
         let portable = false;
         if !portable {
+            self.shared.ensure_shell_menu_queried();
             tabs.push(GlobalTab { label: "Shell".into(), scope: Some(Scope::Shell) });
         }
         tabs.push(GlobalTab { label: "About".into(), scope: None });
@@ -624,7 +646,10 @@ impl Backend for EngineBackend {
         if let (Some(draft), Some(view)) = (&self.draft, at.session_view()) {
             return draft.settings().lookup_all(view).into_iter().map(settings::setting).collect();
         }
-        settings::rows(&engine, self.shared.session.get().as_ref(), at)
+        if matches!(at, Resolved::Shell) {
+            self.shared.ensure_shell_menu_queried();
+        }
+        settings::rows(&engine, self.shared.session.get().as_ref(), at, self.shared.shell_menu.installed())
     }
 
     fn has_overrides(&self, scope: &Scope) -> bool {

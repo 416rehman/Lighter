@@ -266,6 +266,10 @@ pub fn uninstall(_options: &ShellOptions) -> Result<String, String> {
     Ok("Removed Make Lighter from Finder's Quick Actions\n".to_owned())
 }
 
+pub fn menu_installed() -> Result<bool, String> {
+    Ok(services_dir()?.join(WORKFLOW).join("Contents/document.wflow").is_file())
+}
+
 pub fn status() -> Result<String, String> {
     let exe = exe_path()?;
     let workflow = services_dir()?.join(WORKFLOW);

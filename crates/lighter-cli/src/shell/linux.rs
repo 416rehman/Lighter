@@ -661,12 +661,29 @@ fn status_in(env: &Env) -> String {
     out
 }
 
+fn menu_installed_in(env: &Env) -> bool {
+    let launch = Launch { cli: vec![env.exe.clone()], app: None, shared: false };
+    let desktop_menu = file_parts(env, &launch).iter().any(|part| {
+        part.menu_entry
+            && (env.data_home.join(&part.relative).is_file()
+                || part.system_relative.as_deref().and_then(|r| env.system_copy(r)).is_some())
+    });
+    let nautilus =
+        env.nautilus_extension().is_some() || env.data_home.join(format!("nautilus/scripts/{SCRIPT_NAME}")).is_file();
+    let thunar = fs::read_to_string(env.uca_xml()).is_ok_and(|doc| find_thunar_action(&doc).is_some());
+    desktop_menu || nautilus || thunar
+}
+
 pub fn install(options: &ShellOptions) -> Result<String, String> {
     install_in(&Env::current()?, options)
 }
 
 pub fn uninstall(_options: &ShellOptions) -> Result<String, String> {
     uninstall_in(&Env::current()?)
+}
+
+pub fn menu_installed() -> Result<bool, String> {
+    Ok(menu_installed_in(&Env::current()?))
 }
 
 pub fn status() -> Result<String, String> {
@@ -784,13 +801,22 @@ mod tests {
 
         let status = status_in(&env);
         assert!(!status.contains("not installed"), "{status}");
+        assert!(menu_installed_in(&env));
 
         let text = uninstall_in(&env).unwrap();
         assert!(text.starts_with("Removed"), "{text}");
+        assert!(!menu_installed_in(&env));
         let left: Vec<_> = walk(data);
         assert!(left.is_empty(), "left behind: {left:?}");
         assert!(!read(env.uca_xml()).contains(THUNAR_ID));
         assert!(uninstall_in(&env).unwrap().starts_with("Make Lighter was not installed"));
+    }
+
+    #[test]
+    fn menu_installed_starts_false_for_empty_env() {
+        let root = tempfile::tempdir().unwrap();
+        let env = tarball_env(root.path());
+        assert!(!menu_installed_in(&env));
     }
 
     fn walk(dir: &Path) -> Vec<PathBuf> {

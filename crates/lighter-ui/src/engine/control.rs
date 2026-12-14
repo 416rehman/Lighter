@@ -28,6 +28,8 @@ pub(crate) enum Command {
     Remove(Vec<u32>),
     Save,
     RevealSettings,
+    QueryShellMenu,
+    SetShellMenu(bool),
 }
 
 #[derive(Default)]
@@ -168,6 +170,18 @@ fn execute(shared: &Arc<Shared>, command: Command) {
             }
             Err(e) => shared.notice(format!("Cannot start Lighter: {e}")),
         },
+        Command::QueryShellMenu => {
+            if shared.shell_menu.finish_query(shared.shell_menu.query_os()) {
+                shared.bump();
+            }
+        }
+        Command::SetShellMenu(enable) => {
+            let apply = shared.shell_menu.apply_os(enable);
+            let actual = shared.shell_menu.query_os();
+            let notice = shared.shell_menu.finish_change(enable, apply, actual);
+            shared.notice(notice);
+            shared.bump();
+        }
         Command::Submit(submission) => submit(shared, submission),
         command => {
             // Everything else acts on the session, which exists once something was submitted.
@@ -244,7 +258,11 @@ fn on_session(shared: &Arc<Shared>, session: &Session, command: Command) {
             shared.pipe().renumber();
             shared.bump();
         }
-        Command::Submit(_) | Command::Save | Command::RevealSettings => {}
+        Command::Submit(_)
+        | Command::Save
+        | Command::RevealSettings
+        | Command::QueryShellMenu
+        | Command::SetShellMenu(_) => {}
     }
 }
 

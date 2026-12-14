@@ -76,6 +76,13 @@ pub fn run(matches: &ArgMatches) -> Exit {
     let result = match action {
         "install" => install(&options, &records),
         "uninstall" => uninstall(&options, &records),
+        "status" if flag("check") => {
+            return match platform_installed() {
+                Ok(true) => Exit::Ok,
+                Ok(false) => Exit::Nothing,
+                Err(e) => crate::fail(e),
+            };
+        }
         "status" => platform_status().map(|mut text| {
             if records.opted_out() {
                 text.push_str(
@@ -142,6 +149,10 @@ fn platform_uninstall(options: &ShellOptions) -> Result<String, String> {
 fn platform_status() -> Result<String, String> {
     platform::status()
 }
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn platform_installed() -> Result<bool, String> {
+    platform::menu_installed()
+}
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 const UNSUPPORTED: &str = "Make Lighter is available for Windows Explorer, macOS Finder and Linux file managers only";
@@ -155,6 +166,10 @@ fn platform_uninstall(_: &ShellOptions) -> Result<String, String> {
 }
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn platform_status() -> Result<String, String> {
+    Err(UNSUPPORTED.to_owned())
+}
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn platform_installed() -> Result<bool, String> {
     Err(UNSUPPORTED.to_owned())
 }
 

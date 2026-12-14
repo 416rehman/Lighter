@@ -441,7 +441,14 @@ fn shell_command() -> Command {
         .subcommand(
             Command::new("uninstall").about("Remove everything `shell install` added").arg(quiet()).arg(all_users()),
         )
-        .subcommand(Command::new("status").about("Show what is installed"))
+        .subcommand(
+            Command::new("status").about("Show what is installed").arg(
+                Arg::new("check")
+                    .long("check")
+                    .action(ArgAction::SetTrue)
+                    .help("Exit 0 if installed, 3 if not, without printing"),
+            ),
+        )
 }
 
 fn config_command() -> Command {

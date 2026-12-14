@@ -351,6 +351,12 @@ fn installed() -> bool {
     menu && links_registered()
 }
 
+/// True when any Lighter context menu entry (top-level or classic) is present in Explorer.
+pub fn menu_installed() -> Result<bool, String> {
+    let status = lighter_shell_ext::status().map_err(|e| e.to_string())?;
+    Ok(status.surface != MenuSurface::NotInstalled)
+}
+
 fn install_dir() -> Result<(PathBuf, PathBuf), String> {
     let exe = exe_path()?;
     let dir = exe.parent().ok_or("lighter has no parent folder")?.to_path_buf();
