@@ -17,7 +17,6 @@
 
 <p>
   <a href="#download--install">Install</a> &middot;
-  <a href="#why-it-stays-out-of-your-way">How It Works</a> &middot;
   <a href="#what-you-can-do">What You Can Do</a> &middot;
   <a href="#why-lighter">Why Lighter</a> &middot;
   <a href="#supported-file-types">136 File Types</a>
@@ -30,6 +29,10 @@
 </div>
 
 **Lighter** shrinks photos, videos, PDFs, audio, and documents on your computer. No accounts, no file size caps, no uploads, and no background clutter.
+
+- **Lightweight &amp; quiet:** Opens fast, skips background services, accounts, and popups, and closes cleanly when you finish.
+- **One right-click from anywhere:** Select any file or folder in File Explorer, Finder Services, or your Linux file manager and click **Make Lighter**, or drop and paste files into the window.
+- **Originals stay safe:** Saves a smaller copy right beside your original by default, or moves replaced files to your Trash/Recycle Bin with instant Undo (`Ctrl+Z`).
 
 ---
 
@@ -69,17 +72,19 @@ Need offline bundles or uninstall steps? See the [full installation guide](docs/
 
 ---
 
-## Why It Stays Out of Your Way
-
-- **Lightweight &amp; quiet:** Opens fast, skips background services, accounts, and popups, and closes cleanly when you finish.
-- **One right-click from anywhere:** Select any file or folder in File Explorer, Finder Services, or your Linux file manager and click **Make Lighter**, or drop and paste files into the window.
-- **Originals stay safe:** Saves a smaller copy right beside your original by default, or moves replaced files to your Trash/Recycle Bin with instant Undo (`Ctrl+Z`).
-
----
-
 ## What You Can Do
 
 <table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/optimize.png" alt="Compress and optimize photos, PDFs, videos, and audio locally" />
+      <p align="center"><strong>Compress &amp; optimize size</strong><br />Shrink photos, PDFs, videos, audio, and office files with Lossless, Balanced, or Aggressive presets.</p>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/explorer-menu.png" alt="Right-click Make Lighter in Windows File Explorer context menu" />
+      <p align="center"><strong>One right-click from anywhere</strong><br />Right-click any file or folder in File Explorer, Finder, or Linux and click <strong>Make Lighter</strong>.</p>
+    </td>
+  </tr>
   <tr>
     <td width="50%">
       <img src="docs/screenshots/convert.png" alt="Convert images cleanly between formats" />
