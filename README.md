@@ -10,9 +10,8 @@
 
 <p>
   <a href="https://github.com/416rehman/Lighter/releases/latest"><img src="https://img.shields.io/badge/Download-Latest%20Release-2ea44f" alt="Download Latest Release" /></a>
-  <a href="https://github.com/416rehman/Lighter/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/416rehman/Lighter/ci.yml?label=CI" alt="CI" /></a>
-  <a href="LICENSE-APACHE"><img src="https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-blue" alt="License" /></a>
   <img src="https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Linux-informational" alt="Windows, macOS, Linux" />
+  <img src="https://badges.ws/vibecoded" alt="Vibecoded" />
 </p>
 
 <p>
