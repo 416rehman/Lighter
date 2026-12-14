@@ -138,3 +138,27 @@ pub const INPUT_EXTENSIONS: &[&str] = &[
     "zip",
     "zst",
 ];
+
+/// High-level group used to pick per-type right-click context menu actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SelectionGroup {
+    Video,
+    Image,
+    Doc,
+    Audio,
+}
+
+/// Maps an input extension (case-insensitive, without leading dot) to its media group for per-type shell actions.
+pub fn group_for_extension(ext: &str) -> Option<SelectionGroup> {
+    match ext.to_ascii_lowercase().as_str() {
+        "mp4" | "m4v" | "3gp" | "3g2" | "mov" | "qt" | "mkv" | "mk3d" | "webm" | "avi" => Some(SelectionGroup::Video),
+        "png" | "apng" | "jpg" | "jpeg" | "jpe" | "jfif" | "webp" | "avif" | "jxl" | "gif" | "tif" | "tiff"
+        | "heic" | "heif" | "hif" | "bmp" | "dib" | "svg" | "svgz" => Some(SelectionGroup::Image),
+        "pdf" | "docx" | "dotx" | "docm" | "dotm" | "pptx" | "potx" | "ppsx" | "pptm" | "potm" | "ppsm" | "xlsx"
+        | "xltx" | "xlsm" | "xltm" | "xlsb" | "odt" | "ott" | "ods" | "ots" | "odp" | "otp" | "odg" | "otg"
+        | "epub" => Some(SelectionGroup::Doc),
+        "wav" | "wave" | "bwf" | "rf64" | "aiff" | "aif" | "aifc" | "flac" | "mp3" | "mp2" | "mpa" | "aac" | "adts"
+        | "m4a" | "m4b" | "m4r" | "ogg" | "oga" | "spx" | "opus" => Some(SelectionGroup::Audio),
+        _ => None,
+    }
+}

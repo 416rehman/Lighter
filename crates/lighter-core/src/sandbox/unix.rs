@@ -34,6 +34,16 @@ impl ProcessRef {
         unsafe { libc::kill(self.pid, libc::SIGKILL) };
     }
 
+    pub fn suspend(self) {
+        // SAFETY: the pid belongs to our unreaped child, so it cannot have been reused.
+        unsafe { libc::kill(self.pid, libc::SIGSTOP) };
+    }
+
+    pub fn resume(self) {
+        // SAFETY: the pid belongs to our unreaped child, so it cannot have been reused.
+        unsafe { libc::kill(self.pid, libc::SIGCONT) };
+    }
+
     /// Exit is observed through the pipes on Unix (no other process holds them).
     pub fn has_exited(self) -> bool {
         false

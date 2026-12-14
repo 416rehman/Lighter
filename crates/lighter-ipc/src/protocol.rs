@@ -156,10 +156,10 @@ impl std::error::Error for UnknownValue {}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     /// Process these files and folders. `mode: None` means the instance's configured default.
-    Open { mode: Option<Mode>, source: Source, paths: Vec<PathBuf> },
+    Open { mode: Option<Mode>, source: Source, action: Option<String>, paths: Vec<PathBuf> },
     /// Process the paths in a list file (see [`crate::list_file`]); the instance reads it and
     /// removes it when it is a batch file.
-    OpenList { mode: Option<Mode>, source: Source, list: PathBuf },
+    OpenList { mode: Option<Mode>, source: Source, action: Option<String>, list: PathBuf },
     /// Bring the desktop slab to the front.
     Focus,
     /// Liveness probe; answered by the IPC layer itself with `ack` (accepted 0).
@@ -198,7 +198,7 @@ impl Request {
         out.extend_from_slice(b",\"type\":");
         json::write_str(&mut out, self.type_name());
         match self {
-            Request::Open { mode, source, paths } => {
+            Request::Open { mode, source, action, paths } => {
                 if paths.is_empty() {
                     return Err("an open request needs at least one path".into());
                 }
@@ -208,7 +208,7 @@ impl Request {
                         paths.len()
                     ));
                 }
-                write_mode_source(&mut out, *mode, *source);
+                write_mode_source_action(&mut out, *mode, *source, action.as_deref());
                 out.extend_from_slice(b",\"paths\":[");
                 for (i, path) in paths.iter().enumerate() {
                     if i > 0 {
@@ -218,8 +218,8 @@ impl Request {
                 }
                 out.push(b']');
             }
-            Request::OpenList { mode, source, list } => {
-                write_mode_source(&mut out, *mode, *source);
+            Request::OpenList { mode, source, action, list } => {
+                write_mode_source_action(&mut out, *mode, *source, action.as_deref());
                 out.extend_from_slice(b",\"list\":");
                 write_path(&mut out, list).map_err(|why| format!("list path {why}"))?;
             }
@@ -244,13 +244,17 @@ fn write_path(out: &mut Vec<u8>, path: &Path) -> Result<(), String> {
     wire_path::write_json(out, absolute.as_os_str()).map_err(str::to_owned)
 }
 
-fn write_mode_source(out: &mut Vec<u8>, mode: Option<Mode>, source: Source) {
+fn write_mode_source_action(out: &mut Vec<u8>, mode: Option<Mode>, source: Source, action: Option<&str>) {
     if let Some(mode) = mode {
         out.extend_from_slice(b",\"mode\":");
         json::write_str(out, mode.as_str());
     }
     out.extend_from_slice(b",\"source\":");
     json::write_str(out, source.as_str());
+    if let Some(action) = action.filter(|s| !s.is_empty()) {
+        out.extend_from_slice(b",\"action\":");
+        json::write_str(out, action);
+    }
 }
 
 /// Writes the length prefix into the 4 reserved leading bytes. `Err(body_len)` when too big.
@@ -360,6 +364,7 @@ mod decode {
         kind: Option<String>,
         mode: Option<String>,
         source: Option<String>,
+        action: Option<String>,
         paths: Option<PathList>,
         list: Option<WirePath>,
     }
@@ -479,6 +484,7 @@ mod decode {
                 .map(Option::unwrap_or_default)
                 .map_err(|e| e.to_string())
         };
+        let action = raw.action.filter(|s| !s.is_empty());
         match kind.as_str() {
             "open" => {
                 let mode = mode()?;
@@ -487,13 +493,13 @@ mod decode {
                 if paths.is_empty() {
                     return Err("open message has an empty \"paths\" array".into());
                 }
-                Ok(Request::Open { mode, source, paths })
+                Ok(Request::Open { mode, source, action, paths })
             }
             "open_list" => {
                 let mode = mode()?;
                 let source = source()?;
                 let list = raw.list.ok_or("open_list message has no \"list\" path")?.0;
-                Ok(Request::OpenList { mode, source, list })
+                Ok(Request::OpenList { mode, source, action, list })
             }
             "focus" => Ok(Request::Focus),
             "ping" => Ok(Request::Ping),
@@ -530,13 +536,24 @@ mod tests {
         let open = Request::Open {
             mode: Some(Mode::Instant),
             source: Source::Shell,
+            action: None,
             paths: vec![abs("a.png"), abs("dir/b \"c\"")],
         };
         assert_eq!(
             std::str::from_utf8(body(&open.encode_frame().unwrap())).unwrap(),
             json(r#"{"v":1,"type":"open","mode":"instant","source":"shell","paths":["@/a.png","@/dir/b \"c\""]}"#)
         );
-        let list = Request::OpenList { mode: None, source: Source::Cli, list: abs("x.list") };
+        let with_action = Request::Open {
+            mode: Some(Mode::Instant),
+            source: Source::Shell,
+            action: Some("gif".into()),
+            paths: vec![abs("clip.mp4")],
+        };
+        assert_eq!(
+            std::str::from_utf8(body(&with_action.encode_frame().unwrap())).unwrap(),
+            json(r#"{"v":1,"type":"open","mode":"instant","source":"shell","action":"gif","paths":["@/clip.mp4"]}"#)
+        );
+        let list = Request::OpenList { mode: None, source: Source::Cli, action: None, list: abs("x.list") };
         assert_eq!(
             std::str::from_utf8(body(&list.encode_frame().unwrap())).unwrap(),
             json(r#"{"v":1,"type":"open_list","source":"cli","list":"@/x.list"}"#)
@@ -553,11 +570,12 @@ mod tests {
 
     #[test]
     fn invalid_requests_are_refused_before_sending() {
-        let empty = Request::Open { mode: None, source: Source::Cli, paths: vec![] };
+        let empty = Request::Open { mode: None, source: Source::Cli, action: None, paths: vec![] };
         assert!(empty.encode_frame().unwrap_err().contains("at least one path"));
-        let blank = Request::Open { mode: None, source: Source::Cli, paths: vec![abs("a"), PathBuf::new()] };
+        let blank =
+            Request::Open { mode: None, source: Source::Cli, action: None, paths: vec![abs("a"), PathBuf::new()] };
         assert_eq!(blank.encode_frame().unwrap_err(), "paths[1] is empty");
-        let nul = Request::OpenList { mode: None, source: Source::Cli, list: PathBuf::from("a\0b") };
+        let nul = Request::OpenList { mode: None, source: Source::Cli, action: None, list: PathBuf::from("a\0b") };
         assert_eq!(nul.encode_frame().unwrap_err(), "list path contains a NUL character");
     }
 
@@ -567,11 +585,13 @@ mod tests {
         let open = Request::Open {
             mode: None,
             source: Source::Cli,
+            action: None,
             paths: vec![PathBuf::from("photos/a.png"), abs("already/absolute.png")],
         };
         let expected = Request::Open {
             mode: None,
             source: Source::Cli,
+            action: None,
             paths: vec![cwd.join("photos").join("a.png"), abs("already/absolute.png")],
         };
         let mut want = Vec::new();
@@ -662,10 +682,23 @@ mod tests {
                 Request::Open {
                     mode: Some(Mode::Aggressive),
                     source: Source::Dock,
+                    action: None,
                     paths: vec![abs("Ünïcødé/文件.png"), abs("tab\there"), abs("emoji 😀")],
                 },
-                Request::Open { mode: None, source: Source::Uri, paths: vec![abs("x")] },
-                Request::OpenList { mode: Some(Mode::Slab), source: Source::Shell, list: abs("l.list") },
+                Request::Open {
+                    mode: Some(Mode::Instant),
+                    source: Source::Shell,
+                    action: Some("gif".into()),
+                    paths: vec![abs("clip.mp4")],
+                },
+                Request::Open { mode: None, source: Source::Uri, action: None, paths: vec![abs("x")] },
+                Request::OpenList { mode: Some(Mode::Slab), source: Source::Shell, action: None, list: abs("l.list") },
+                Request::OpenList {
+                    mode: Some(Mode::Instant),
+                    source: Source::Shell,
+                    action: Some("combine_pdf".into()),
+                    list: abs("imgs.list"),
+                },
                 Request::Focus,
                 Request::Ping,
             ];
@@ -682,7 +715,7 @@ mod tests {
             use std::os::windows::ffi::OsStringExt;
             let wide: Vec<u16> = r"C:\".encode_utf16().chain([b'a' as u16, 0xDC00, b'b' as u16, 0xD83D]).collect();
             let path = PathBuf::from(OsString::from_wide(&wide));
-            let request = Request::Open { mode: None, source: Source::Shell, paths: vec![path] };
+            let request = Request::Open { mode: None, source: Source::Shell, action: None, paths: vec![path] };
             let frame = request.encode_frame().unwrap();
             assert_eq!(decode_request(&frame[4..]).unwrap(), request);
         }
@@ -693,7 +726,7 @@ mod tests {
             use std::ffi::OsStr;
             use std::os::unix::ffi::OsStrExt;
             let path = PathBuf::from(OsStr::from_bytes(b"/tmp/\xff\x80\xc3"));
-            let request = Request::Open { mode: None, source: Source::Shell, paths: vec![path] };
+            let request = Request::Open { mode: None, source: Source::Shell, action: None, paths: vec![path] };
             let frame = request.encode_frame().unwrap();
             assert_eq!(decode_request(&frame[4..]).unwrap(), request);
             assert!(decode(r#"{"v":1,"type":"open","paths":["/a\ud800"]}"#).unwrap_err().contains("surrogate"));
@@ -704,7 +737,7 @@ mod tests {
             let r = decode_json(r#"{"v":1,"type":"open","paths":["@/a"],"future":{"deep":[1,2,{"x":null}]},"list":5}"#);
             assert!(r.unwrap_err().contains("invalid type: integer `5`, expected a path string"));
             let r = decode_json(r#"{"v":1,"type":"open","paths":["@/a"],"future":{"deep":[1,2,{"x":null}]}}"#).unwrap();
-            assert_eq!(r, Request::Open { mode: None, source: Source::Cli, paths: vec![abs("a")] });
+            assert_eq!(r, Request::Open { mode: None, source: Source::Cli, action: None, paths: vec![abs("a")] });
             assert_eq!(decode(r#"{"type":"focus","v":1,"mode":"instant","x":true}"#).unwrap(), Request::Focus);
             assert_eq!(decode_json(r#"{"v":1,"type":"open","mode":null,"source":null,"paths":["@/a"]}"#).unwrap(), r);
         }
@@ -737,6 +770,7 @@ mod tests {
                 Request::Open {
                     mode: None,
                     source: Source::Cli,
+                    action: None,
                     paths: vec![PathBuf::from(r"C:\x\y.png"), PathBuf::from(r"\\?\C:\a\..\b")]
                 }
             );

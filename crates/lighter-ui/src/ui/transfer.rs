@@ -80,11 +80,18 @@ impl Ui {
                 .map(|(i, _)| i as u32)
                 .collect(),
             Scope::SessionCodec(id) => self.backend.codec_members(id, 0, self.mirror.len() as u32),
+            Scope::Selection { files, group: None } => files.clone(),
+            Scope::Selection { files, group: Some(g) } => {
+                files.iter().copied().filter(|&i| self.mirror.get(i).is_some_and(|c| c.group() == *g)).collect()
+            }
             _ => Vec::new(),
         }
     }
 
     pub(super) fn selected_files(&self) -> Vec<FileIndex> {
+        if !self.selected.is_empty() {
+            return self.selected.iter().copied().collect();
+        }
         if let Some(scope) = self.panel.scope() {
             return self.members(scope);
         }

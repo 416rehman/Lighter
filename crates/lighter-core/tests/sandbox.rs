@@ -110,14 +110,21 @@ impl CodecPlugin for TestCodec {
             }
             "t-sleep" => {
                 sink.log(&format!("pid={}", std::process::id()));
-                let until = Instant::now() + Duration::from_millis(number(1000));
-                let mut tick = 0u8;
-                while Instant::now() < until {
-                    if text.contains("progress") {
-                        tick = (tick + 1) % 100;
-                        sink.progress(tick);
+                if text.contains("steps") {
+                    for tick in 0..number(20) {
+                        sink.progress((tick % 100) as u8);
+                        thread::sleep(Duration::from_millis(50));
                     }
-                    thread::sleep(Duration::from_millis(50));
+                } else {
+                    let until = Instant::now() + Duration::from_millis(number(1000));
+                    let mut tick = 0u8;
+                    while Instant::now() < until {
+                        if text.contains("progress") {
+                            tick = (tick + 1) % 100;
+                            sink.progress(tick);
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                    }
                 }
                 Ok(OutputMeta::bytes(b"slept".to_vec(), "txt"))
             }
@@ -406,6 +413,8 @@ fn run_tests() -> ExitCode {
         ("pool_recycles_after_max_jobs", pool_recycles_after_max_jobs),
         ("pool_bounds_concurrency", pool_bounds_concurrency),
         ("cancellation_kills_worker", cancellation_kills_worker),
+        ("pause_suspends_worker_in_place_and_resumes", pause_suspends_worker_in_place_and_resumes),
+        ("cancel_while_paused_kills_worker", cancel_while_paused_kills_worker),
         ("memory_cap_is_limit_exceeded", memory_cap_is_limit_exceeded),
         ("input_larger_than_memory_cap", input_larger_than_memory_cap),
         ("lockdown_blocks_escapes", lockdown_blocks_escapes),
@@ -488,6 +497,8 @@ struct Recorder {
     lines: Mutex<Vec<String>>,
     cancel_at: Option<Instant>,
     cancelled: AtomicBool,
+    paused: AtomicBool,
+    pause_epoch: std::sync::atomic::AtomicU64,
     /// Simulates a buggy sink.
     panic_on_progress: bool,
 }
@@ -495,6 +506,16 @@ struct Recorder {
 impl Recorder {
     fn cancelling_after(delay: Duration) -> Self {
         Self { cancel_at: Some(Instant::now() + delay), ..Self::default() }
+    }
+
+    fn pause(&self) {
+        self.paused.store(true, Ordering::Release);
+        self.pause_epoch.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn resume(&self) {
+        self.paused.store(false, Ordering::Release);
+        self.pause_epoch.fetch_add(1, Ordering::AcqRel);
     }
 
     fn logged_pid(&self) -> Option<u32> {
@@ -523,6 +544,20 @@ impl ProgressSink for Recorder {
     }
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed) || self.cancel_at.is_some_and(|at| Instant::now() >= at)
+    }
+    fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::Acquire)
+    }
+    fn pause_epoch(&self) -> u64 {
+        self.pause_epoch.load(Ordering::Acquire)
+    }
+    fn wait_if_paused(&self) {
+        while self.paused.load(Ordering::Acquire) {
+            if self.is_cancelled() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -854,6 +889,73 @@ fn cancellation_kills_worker(f: &Fixture) -> Result<(), String> {
         "pre-cancelled job ran"
     );
     Ok(())
+}
+
+fn pause_suspends_worker_in_place_and_resumes(f: &Fixture) -> Result<(), String> {
+    let pool = f.pool(1);
+    let sink = Recorder::default();
+    let limits = SandboxLimits {
+        wall_timeout: Some(Duration::from_millis(1400)),
+        stall_timeout: Duration::from_millis(600),
+        ..quick()
+    };
+    let inp = input(f, "18 steps");
+    thread::scope(|scope| {
+        let job = scope.spawn(|| run(&pool, "t-sleep", &inp, &sink, limits));
+        let start = Instant::now();
+        while (sink.logged_pid().is_none() || sink.progress.lock().unwrap().len() < 2)
+            && start.elapsed() < Duration::from_secs(5)
+        {
+            thread::sleep(Duration::from_millis(15));
+        }
+        ensure!(sink.logged_pid().is_some(), "worker did not start");
+        sink.pause();
+        thread::sleep(Duration::from_millis(150));
+        let frozen = sink.progress.lock().unwrap().len();
+        thread::sleep(Duration::from_millis(1100));
+        ensure!(!job.is_finished(), "paused worker finished or timed out early");
+        ensure!(
+            sink.progress.lock().unwrap().len() == frozen,
+            "worker kept emitting progress while suspended ({} -> {frozen})",
+            sink.progress.lock().unwrap().len()
+        );
+        sink.resume();
+        let out = job.join().unwrap().map_err(|e| e.to_string())?;
+        ensure!(bytes(&out) == b"slept", "output {:?}", bytes(&out));
+        ensure!(sink.progress.lock().unwrap().len() > frozen, "worker did not resume from paused state");
+        Ok::<(), String>(())
+    })
+}
+
+fn cancel_while_paused_kills_worker(f: &Fixture) -> Result<(), String> {
+    let pool = f.pool(1);
+    let sink = Recorder::default();
+    let inp = input(f, "20000 progress");
+    thread::scope(|scope| {
+        let job = scope.spawn(|| run(&pool, "t-sleep", &inp, &sink, quick()));
+        let start = Instant::now();
+        let pid = loop {
+            if let Some(pid) = sink.logged_pid() {
+                break pid;
+            }
+            ensure!(start.elapsed() < Duration::from_secs(5), "worker did not log its pid");
+            thread::sleep(Duration::from_millis(15));
+        };
+        sink.pause();
+        thread::sleep(Duration::from_millis(150));
+        ensure!(process_alive(pid), "suspended worker {pid} died unexpectedly");
+        sink.cancelled.store(true, Ordering::Release);
+        let cancel_start = Instant::now();
+        let res = job.join().unwrap();
+        ensure!(res == Err(CodecError::Cancelled), "expected Cancelled, got {res:?}");
+        ensure!(
+            cancel_start.elapsed() < Duration::from_secs(5),
+            "cancel while paused took {:?}",
+            cancel_start.elapsed()
+        );
+        ensure!(wait_dead(pid, Duration::from_secs(3)), "worker {pid} survived cancel while paused");
+        Ok(())
+    })
 }
 
 fn memory_cap_is_limit_exceeded(f: &Fixture) -> Result<(), String> {

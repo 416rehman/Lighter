@@ -10,7 +10,7 @@ pub(crate) fn explanation(key: &str) -> Option<&'static str> {
     match key {
         "intensity" => Some("Lossless preserves detail. Balanced favors quality. Aggressive favors smaller files."),
         "max_size" => Some(
-            "Enter 2 MB or 60% of each original file’s size. Results may be larger. A target can reduce quality or dimensions even with Lossless.",
+            "Enter any size (for example 5 MB or 500 KB), any percentage (1% to 100% of each original), or Off. Results may be larger. A target can reduce quality or dimensions even with Lossless.",
         ),
         "resize" => Some(
             "Percent scales both sides. Fit keeps the whole image inside the box. Crop fills the box by trimming the edges around the center.",
@@ -75,7 +75,7 @@ impl Panel {
             Target::PlayTrim => "Play the selected range without sound.",
             Target::FileTab(tab) => tab.help(),
             Target::Tool(tool) => tool.help(),
-            Target::Apply => "Save pending changes and rerun affected files.",
+            Target::Apply => "Apply pending edits or re-run finished, stopped, failed, or ready files.",
             Target::Discard => "Discard pending changes and keep the last applied settings.",
             Target::ResultMore => "More file actions",
             Target::About(super::AboutItem::Formats) => {

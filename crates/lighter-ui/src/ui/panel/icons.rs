@@ -28,6 +28,11 @@ fn strokes(target: Target) -> &'static [Path] {
         Target::Result(CopyPath | CopyOriginalPath) => {
             &[&[(4, 10), (2, 10), (2, 2), (10, 2), (10, 4)], &[(6, 6), (14, 6), (14, 14), (6, 14), (6, 6)]]
         }
+        Target::Result(Rerun) => {
+            &[&[(10, 2), (14, 6), (10, 10)], &[(14, 6), (6, 6), (4, 7), (3, 9), (3, 11), (4, 13), (6, 14), (9, 14)]]
+        }
+        Target::Result(Remove) => &[&[(3, 3), (13, 13)], &[(3, 13), (13, 3)]],
+        Target::CombinePdf => &[&[(3, 1), (10, 1), (14, 5), (14, 15), (3, 15), (3, 1)], &[(10, 1), (10, 5), (14, 5)]],
         Target::Apply => &[&[(2, 8), (6, 12), (14, 4)]],
         Target::Discard => &[&[(3, 3), (13, 13)], &[(3, 13), (13, 3)]],
         Target::Reset => {
@@ -109,9 +114,12 @@ mod tests {
         }
         let mut scene = Scene::new();
         for scale in [1., 1.25, 1.5, 2.] {
-            for target in
-                ResultAction::ALL.into_iter().map(Target::Result).chain([Target::Apply, Target::Discard, Target::Reset])
-            {
+            for target in ResultAction::ALL.into_iter().map(Target::Result).chain([
+                Target::Apply,
+                Target::Discard,
+                Target::Reset,
+                Target::CombinePdf,
+            ]) {
                 scene.begin((400, 240), scale, 0., WindowShape::Os);
                 draw(&mut scene, target, Point::new(32., 48.), 11., color::PRIMARY_INK);
                 let lines = scene.layer(Layer::Compartment);

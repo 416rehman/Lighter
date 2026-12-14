@@ -47,6 +47,7 @@ impl Panel {
             Stop::Reset => Some(Target::Reset),
             Stop::Apply => Some(Target::Apply),
             Stop::Discard => Some(Target::Discard),
+            Stop::CombinePdf => Some(Target::CombinePdf),
             Stop::About(i) => Some(Target::About(i)),
             Stop::Tool(tool) => Some(Target::Tool(tool)),
             Stop::Result(action) => Some(Target::Result(action)),
@@ -115,6 +116,36 @@ impl Panel {
             }
             let style = *faces.style(item.face);
             let ink = self.ink(item, focused).fade(a);
+            if let Some(target) = item.target
+                && matches!(
+                    target,
+                    Target::Tab(_)
+                        | Target::TabMore
+                        | Target::FileTab(_)
+                        | Target::Apply
+                        | Target::Discard
+                        | Target::Reset
+                        | Target::CombinePdf
+                        | Target::Result(_)
+                        | Target::ResultMore
+                        | Target::Tool(_)
+                        | Target::Run(_)
+                        | Target::ResetTrim
+                        | Target::PlayTrim
+                        | Target::More
+                        | Target::About(_)
+                        | Target::Chip(_)
+                        | Target::ChipMore
+                )
+                && (self.hover == Some(target) || focused == Some(target) && f.focus_visible)
+                && !matches!(item.ink, Ink::Button { enabled: false } | Ink::Unavailable)
+                && let Some(mut r) = self.target_rect(target)
+            {
+                r.y += top;
+                let pressed = self.press.is_some_and(|p| !p.scrubbing && p.target == Some(target));
+                let fill = if pressed { color::PRESS_FILL } else { color::HOVER_FILL };
+                scene.rect(Layer::Compartment, r, fill.fade(a), 6.0);
+            }
             let mut o = Point::new(item.x, top + item.baseline + rise);
             if let Role::FileIcon(kind) = item.role {
                 super::icons::draw_file(scene, kind, o, style.size, ink);
@@ -126,7 +157,12 @@ impl Panel {
                 continue;
             }
             if let Some(
-                target @ (Target::Result(_) | Target::ResultMore | Target::Apply | Target::Discard | Target::Reset),
+                target @ (Target::Result(_)
+                | Target::ResultMore
+                | Target::Apply
+                | Target::Discard
+                | Target::Reset
+                | Target::CombinePdf),
             ) = item.target
             {
                 super::icons::draw(scene, target, o, style.size, ink);
@@ -212,17 +248,25 @@ impl Panel {
                     );
                     continue;
                 };
-                if (self.hover == Some(target) || focused == Some(target) && f.focus_visible)
-                    && let Some(mut r) = self.target_rect(target)
-                {
+                let danger = target == Target::Result(crate::ui::ResultAction::Remove);
+                let hot = self.hover == Some(target) || focused == Some(target) && f.focus_visible;
+                let pressed = self.press.is_some_and(|p| !p.scrubbing && p.target == Some(target));
+                if hot && let Some(mut r) = self.target_rect(target) {
                     r.y += top;
-                    scene.rect(Layer::Compartment, r, color::HAIRLINE_2, 4.);
+                    let fill = match (danger, pressed) {
+                        (true, true) => color::DANGER_PRESS_FILL,
+                        (true, false) => color::DANGER_FILL,
+                        (false, true) => color::PRESS_FILL,
+                        (false, false) => color::HOVER_FILL,
+                    };
+                    scene.rect(Layer::Compartment, r, fill, 6.);
                 }
                 let style = faces.style(item.face);
+                let ink = if danger && (hot || pressed) { color::DANGER_INK } else { color::PRIMARY_INK };
                 let mut o = Point::new(item.x, top + item.baseline);
-                super::icons::draw(scene, target, o, style.size, color::PRIMARY_INK);
+                super::icons::draw(scene, target, o, style.size, ink);
                 o.x += super::icons::advance(style.size);
-                text.draw(scene, Layer::Compartment, &item.text, style, color::PRIMARY_INK, o);
+                text.draw(scene, Layer::Compartment, &item.text, style, ink, o);
             }
         }
         self.layout.texts = texts;

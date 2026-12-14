@@ -1,5 +1,5 @@
-//! Non-destructive queue controls. A pause releases the worker and its scratch
-//! output. Resume always starts a fresh encode from the original input.
+//! Non-destructive queue controls. Active jobs suspend in place when paused and
+//! resume from the exact point where they left off.
 
 use super::*;
 
@@ -10,20 +10,29 @@ pub enum RunState {
     Paused,
     Stopped,
     Finished,
+    Ready,
 }
 
 impl Session {
     /// Per-file queries read a single atomic cell. Batch queries use the existing
-    /// bounded group counters and the number of paused jobs, never a file scan.
+    /// bounded group counters and paused counters, never a file scan.
     pub fn run_state(&self, file: Option<FileId>) -> Option<RunState> {
+        let held = self.0.held.load(Ordering::Acquire);
         if let Some(id) = file {
             let cell = self.0.cells.get(id.0)?;
             return match cell.state() {
-                CellState::Queued => Some(match cell.value() {
-                    QUEUED_PAUSED => RunState::Paused,
-                    QUEUED_STOPPED => RunState::Stopped,
-                    _ => RunState::Queued,
-                }),
+                CellState::Queued => {
+                    let v = cell.value();
+                    Some(if is_queued_paused(v) {
+                        RunState::Paused
+                    } else if v == QUEUED_STOPPED {
+                        RunState::Stopped
+                    } else if held {
+                        RunState::Ready
+                    } else {
+                        RunState::Queued
+                    })
+                }
                 CellState::Active => Some(RunState::Running),
                 CellState::Final if cell.is_hidden() => None,
                 _ => Some(RunState::Finished),
@@ -32,10 +41,14 @@ impl Session {
         let walking = !lock(&self.0.discoveries).is_empty();
         let store = read(&self.0.store);
         let t = store.totals();
-        let runnable = t.active + t.queued + t.discovered > store.paused;
-        if runnable && t.active != 0 {
+        let active_running = t.active.saturating_sub(store.paused_active);
+        let paused_queued = store.paused.saturating_sub(store.paused_active);
+        let queued_waiting = (t.queued + t.discovered).saturating_sub(paused_queued);
+        if active_running != 0 {
             Some(RunState::Running)
-        } else if runnable || (walking && !store.pause_new) {
+        } else if held && (queued_waiting != 0 || walking) {
+            Some(RunState::Ready)
+        } else if queued_waiting != 0 || (walking && !store.pause_new) {
             Some(RunState::Queued)
         } else if store.paused != 0 || (walking && store.pause_new) {
             Some(RunState::Paused)
@@ -46,8 +59,8 @@ impl Session {
         }
     }
 
-    /// Hold unfinished work. Identification continues so paused files remain
-    /// selectable and the rest of a folder drop can be shown.
+    /// Hold unfinished work in place. Active sandboxed jobs suspend so resuming continues
+    /// from the same point; identification continues so newly discovered files appear.
     pub fn pause(&self, file: Option<FileId>) {
         let core = &self.0;
         {
@@ -58,6 +71,7 @@ impl Session {
             if let Some(walks) = walks {
                 store.pause_new = !walks.is_empty();
             }
+            let inflight = lock(&core.inflight);
             for i in indices(file, store.table.len()) {
                 let id = FileId(i);
                 if store.table.has_flag(id, flags::REMOVED | flags::PAUSED | flags::STOPPING)
@@ -72,13 +86,15 @@ impl Session {
                     t.set_flag(id, flags::PAUSED, true);
                     t.set_flag(id, flags::RESUMING | flags::REQUEUE, false);
                 });
-                if store.table.status(id) == FileStatus::Active
-                    && let Some(flag) = lock(&core.inflight).get(&i)
+                let cell_value = if store.table.status(id) == FileStatus::Active
+                    && let Some(ctrl) = inflight.get(&i)
                 {
-                    flag.store(true, Ordering::Release);
-                }
-                core.cells
-                    .update(i, |c| if c.is_hidden() { c } else { c.with_state(CellState::Queued, QUEUED_PAUSED) });
+                    ctrl.pause();
+                    paused_cell_value(ctrl.progress.load(Ordering::Relaxed))
+                } else {
+                    QUEUED_PAUSED
+                };
+                core.cells.update(i, |c| if c.is_hidden() { c } else { c.with_state(CellState::Queued, cell_value) });
             }
         }
         if file.is_none() {
@@ -87,36 +103,75 @@ impl Session {
         core.check_idle();
     }
 
-    /// Resume only the selected paused jobs. Jobs still unwinding return their
-    /// slot before the replacement starts, preventing two writers for one file.
+    /// Resume paused jobs (or start ready jobs when Auto Start was turned off).
+    /// Stopped (`Cancelled`) jobs remain stopped unless explicitly rerun.
     pub fn resume(&self, file: Option<FileId>) {
         let core = &self.0;
+        let held = core.held.load(Ordering::Acquire);
         let mut ready = Vec::new();
+        let mut start_ready_all = false;
         {
             let mut store = write(&core.store);
             if file.is_none() {
                 store.pause_new = false;
-            }
-            for i in indices(file, store.table.len()) {
-                let id = FileId(i);
-                if store.table.has_flag(id, flags::REMOVED) || !store.table.has_flag(id, flags::PAUSED) {
-                    continue;
-                }
-                store.mutate(id, |t| {
-                    t.set_flag(id, flags::PAUSED, false);
-                    match t.status(id) {
-                        FileStatus::Active => t.set_flag(id, flags::RESUMING, true),
-                        FileStatus::Queued => ready.push(i),
-                        _ => {}
+                if held && store.paused == 0 {
+                    let t = store.totals();
+                    if t.queued + t.discovered > 0 {
+                        start_ready_all = true;
                     }
-                });
-                core.cells.update(i, |c| if c.is_hidden() { c } else { c.with_state(CellState::Queued, 0) });
+                }
+            }
+            if !start_ready_all {
+                let inflight = lock(&core.inflight);
+                for i in indices(file, store.table.len()) {
+                    let id = FileId(i);
+                    if store.table.has_flag(id, flags::REMOVED) {
+                        continue;
+                    }
+                    if !store.table.has_flag(id, flags::PAUSED) {
+                        if file.is_some() && held && store.table.status(id) == FileStatus::Queued {
+                            ready.push(i);
+                        }
+                        continue;
+                    }
+                    let mut active_progress = None;
+                    store.mutate(id, |t| {
+                        t.set_flag(id, flags::PAUSED, false);
+                        match t.status(id) {
+                            FileStatus::Active => {
+                                if let Some(ctrl) = inflight.get(&i) {
+                                    ctrl.resume();
+                                    active_progress = Some(ctrl.progress.load(Ordering::Relaxed));
+                                } else {
+                                    t.set_flag(id, flags::RESUMING, true);
+                                }
+                            }
+                            FileStatus::Queued => ready.push(i),
+                            _ => {}
+                        }
+                    });
+                    if let Some(p) = active_progress {
+                        core.cells.update(i, |c| if c.is_hidden() { c } else { c.with_state(CellState::Active, p) });
+                    } else {
+                        core.cells.update(i, |c| if c.is_hidden() { c } else { c.with_state(CellState::Queued, 0) });
+                    }
+                }
             }
         }
-        if !core.held.load(Ordering::Acquire) {
+        if start_ready_all {
+            self.start();
+            return;
+        }
+        if file.is_some() || !core.held.load(Ordering::Acquire) {
             core.queue(&ready, file.is_some());
         }
         core.check_idle();
+    }
+
+    /// Re-runs the specified files immediately (used by Recompress, Retry, and re-drops),
+    /// clearing stopped/undone state without touching files still queued or active.
+    pub fn rerun(&self, files: &[FileId]) {
+        self.0.rerun_ids(files, true);
     }
 
     /// Cancel queued, paused or running work without removing files or undoing results.
@@ -172,8 +227,8 @@ impl SessionCore {
             t.set_flag(id, flags::PAUSED | flags::RESUMING | flags::REQUEUE, false);
             if t.status(id) == FileStatus::Active {
                 t.set_flag(id, flags::STOPPING, true);
-                if let Some(flag) = lock(&self.inflight).get(&id.0) {
-                    flag.store(true, Ordering::Release);
+                if let Some(ctrl) = lock(&self.inflight).get(&id.0) {
+                    ctrl.cancel();
                 }
             } else {
                 t.set_status(id, FileStatus::Cancelled);

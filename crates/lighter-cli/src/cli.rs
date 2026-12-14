@@ -306,6 +306,29 @@ pub fn command(schema: &SchemaDoc) -> Command {
                 .help("instant: Global Defaults; aggressive: Aggressive intensity; slab: open in the app [default: the [shell] mode setting]"),
         )
         .arg(
+            Arg::new("shell-action")
+                .long("shell-action")
+                .value_name("ACTION")
+                .value_parser([
+                    "default",
+                    "aggressive",
+                    "open",
+                    "gif",
+                    "mp3",
+                    "opus",
+                    "webp",
+                    "jpeg",
+                    "png",
+                    "pdf",
+                    "combine_pdf",
+                    "pdf_png",
+                    "pdf_jpeg",
+                ])
+                .requires("menu")
+                .help_heading("File manager integration")
+                .help("Per-type context menu action (gif, mp3, opus, webp, jpeg, png, pdf, combine_pdf, pdf_png, pdf_jpeg)"),
+        )
+        .arg(
             Arg::new("toast")
                 .long("toast")
                 .action(ArgAction::SetTrue)

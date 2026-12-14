@@ -229,7 +229,7 @@ fn image_categories_keep_the_resize_mode_stable_and_output_available() {
     settle(&mut h);
     activate(&mut h, Role::RadioButton, "JPEG");
     settle(&mut h);
-    control(&mut h, Role::Button, "Convert");
+    control(&mut h, Role::Button, "Apply");
     h.render().save("image-convert");
     activate(&mut h, Role::Button, "Discard all changes");
     settle(&mut h);
@@ -265,7 +265,7 @@ fn image_categories_keep_the_resize_mode_stable_and_output_available() {
     assert_eq!(output, control(&mut h, Role::SpinButton, "OUTPUT"));
     activate(&mut h, Role::Button, "Discard all changes");
     settle(&mut h);
-    assert!(!h.ui.accessibility_tree().nodes.iter().any(|(_, n)| n.label() == Some("Recompress")));
+    assert!(!h.ui.accessibility_tree().nodes.iter().any(|(_, n)| n.label() == Some("Apply")));
     assert_eq!(std::fs::read(path).unwrap().as_slice(), original);
 }
 
@@ -328,7 +328,7 @@ fn image_conversion_waits_for_apply_and_opens_the_converted_copy() {
     settle(&mut h);
     let output = root.path().join("Portrait.min.jpg");
     assert!(!output.exists());
-    activate(&mut h, Role::Button, "Convert");
+    activate(&mut h, Role::Button, "Apply");
     until(&mut h, "JPEG result", |h| {
         output.exists() && h.ui.cells().get(0).is_some_and(|cell| cell.state() == CellState::Done)
     });
@@ -450,12 +450,12 @@ fn vector_conversion_offers_only_supported_destinations_and_resize() {
     let nodes = h.ui.accessibility_tree().nodes;
     let options =
         nodes.iter().filter(|(_, n)| n.role() == Role::RadioButton).filter_map(|(_, n)| n.label()).collect::<Vec<_>>();
-    assert_eq!(options, ["Auto", "Keep", "PNG", "GIF"]);
+    assert_eq!(options, ["Auto", "Keep", "PNG", "GIF", "PDF"]);
     activate(&mut h, Role::RadioButton, "PNG");
     settle(&mut h);
     activate(&mut h, Role::Tab, "Resize");
     settle(&mut h);
     activate(&mut h, Role::RadioButton, "Crop");
     settle(&mut h);
-    control(&mut h, Role::Button, "Recompress");
+    control(&mut h, Role::Button, "Apply");
 }

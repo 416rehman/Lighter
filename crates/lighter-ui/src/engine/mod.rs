@@ -20,16 +20,17 @@ mod control;
 mod host;
 mod pipe;
 mod pump;
-mod settings;
+pub(crate) mod settings;
 mod shell_menu;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use lighter_core::config::ShellMode;
+use lighter_core::cascade::{Target, View};
+use lighter_core::config::{OutputSettings, ShellMode, normalize_name_pattern};
 use lighter_core::files::{FileId, FileStatus};
 use lighter_core::session::{Engine, PreviewData, Session, SettingsDraft};
 use lighter_plugin_sdk::{ParamDef, ParamValue};
@@ -305,6 +306,47 @@ impl EngineBackend {
         self.shared.resolve(scope).ok_or_else(|| BackendError::Rejected(format!("No settings for {scope:?}")))
     }
 
+    fn selection_targets(&self, files: &[FileIndex], group: Option<u8>) -> Vec<(FileId, u8, Option<u16>)> {
+        files
+            .iter()
+            .filter_map(|&i| match self.shared.resolve(&Scope::File(i))? {
+                Resolved::File { file, group: file_group, codec } if group.is_none_or(|g| g == file_group) => {
+                    Some((file, file_group, codec))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn write_selection(
+        &mut self,
+        files: &[FileIndex],
+        group: Option<u8>,
+        key: &str,
+        value: ParamValue,
+    ) -> Result<(), BackendError> {
+        let engine = self.engine()?;
+        let targets = self.selection_targets(files, group);
+        let Some(first_def) =
+            targets.iter().find_map(|&(file, g, codec)| Resolved::File { file, group: g, codec }.def(&engine, key))
+        else {
+            return Err(BackendError::Rejected(format!("{key:?} is not a setting of this selection")));
+        };
+        let validated = first_def.validate(value).map_err(|e| BackendError::Rejected(e.to_string()))?;
+        let matching: Vec<_> = targets
+            .into_iter()
+            .filter(|&(file, g, codec)| Resolved::File { file, group: g, codec }.def(&engine, key).is_some())
+            .collect();
+        let draft = self.draft()?;
+        for (file, g, codec) in matching {
+            draft
+                .set(Target::File { file, group: g, codec }, key, validated)
+                .map_err(|e| BackendError::Rejected(e.to_string()))?;
+        }
+        self.shared.bump();
+        Ok(())
+    }
+
     fn definition(&self, engine: &Engine, at: Resolved, key: &str) -> Result<ParamDef, BackendError> {
         at.def(engine, key).ok_or_else(|| BackendError::Rejected(format!("{key:?} is not a setting here")))
     }
@@ -324,6 +366,12 @@ impl EngineBackend {
                 if let Some(draft) = &mut self.draft {
                     draft.refresh_defaults();
                 }
+                self.shared.control.save_soon(&self.shared);
+            }
+            Resolved::Output => {
+                let out = settings::with_output(engine.output_settings(), def.key, value)
+                    .ok_or_else(|| BackendError::Rejected(format!("{:?} is not an output setting", def.key)))?;
+                engine.set_output_settings(out).map_err(|e| rejected(&e))?;
                 self.shared.control.save_soon(&self.shared);
             }
             Resolved::Shell if def.key == settings::CONTEXT_MENU.key => {
@@ -470,6 +518,9 @@ impl Backend for EngineBackend {
     }
 
     fn set_override(&mut self, scope: Scope, key: &str, value: ParamValue) -> Result<(), BackendError> {
+        if let Scope::Selection { files, group } = &scope {
+            return self.write_selection(files, *group, key, value);
+        }
         let engine = self.engine()?;
         let at = self.resolve(&scope)?;
         let def = self.definition(&engine, at, key)?;
@@ -478,6 +529,15 @@ impl Backend for EngineBackend {
     }
 
     fn reset(&mut self, scope: Scope) -> Result<(), BackendError> {
+        if let Scope::Selection { files, group } = &scope {
+            let targets = self.selection_targets(files, *group);
+            let draft = self.draft()?;
+            for (file, g, codec) in targets {
+                draft.reset(Target::File { file, group: g, codec });
+            }
+            self.shared.bump();
+            return Ok(());
+        }
         let engine = self.engine()?;
         let at = self.resolve(&scope)?;
         match at {
@@ -488,6 +548,12 @@ impl Backend for EngineBackend {
                     }
                     self.shared.control.save_soon(&self.shared);
                 }
+            }
+            Resolved::Output => {
+                engine
+                    .set_output_settings(OutputSettings::default())
+                    .map_err(|e| BackendError::Rejected(e.to_string()))?;
+                self.shared.control.save_soon(&self.shared);
             }
             Resolved::Shell => {
                 engine.set_shell_settings(Default::default());
@@ -616,11 +682,12 @@ impl Backend for EngineBackend {
             return Vec::new();
         }
         let Some(catalog) = self.shared.catalog() else { return Vec::new() };
-        let mut tabs = vec![GlobalTab { label: "All".into(), scope: Some(Scope::Global { group: None }) }];
+        let mut tabs = Vec::with_capacity(catalog.groups.len() + 3);
         tabs.extend(catalog.groups.iter().enumerate().map(|(g, entry)| GlobalTab {
             label: entry.name.to_owned(),
             scope: Some(Scope::Global { group: Some(g as u8) }),
         }));
+        tabs.push(GlobalTab { label: "Output".into(), scope: Some(Scope::Output) });
         #[cfg(windows)]
         let portable = {
             static PORTABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -641,6 +708,43 @@ impl Backend for EngineBackend {
     }
 
     fn settings(&self, scope: &Scope) -> Vec<Setting> {
+        if let Scope::Selection { files, group } = scope {
+            let targets = self.selection_targets(files, *group);
+            if targets.is_empty() {
+                return Vec::new();
+            }
+            let session = self.shared.session.get();
+            let distinct_groups: HashSet<u8> = targets.iter().map(|t| t.1).collect();
+            let common_only = group.is_none() && distinct_groups.len() > 1;
+            let mut merged: Vec<Setting> = Vec::new();
+            let mut by_key: HashMap<&'static str, usize> = HashMap::new();
+            for &(file, g, codec) in &targets {
+                let view = View::File { file, group: g, codec };
+                let rows: Vec<Setting> = if let Some(draft) = &self.draft {
+                    draft.settings().lookup_all(view).into_iter().map(settings::setting).collect()
+                } else if let Some(s) = &session {
+                    s.lookup_all(view).into_iter().map(settings::setting).collect()
+                } else {
+                    Vec::new()
+                };
+                for row in rows {
+                    if common_only && !lighter_plugin_sdk::common::COMMON.iter().any(|d| d.key == row.def.key) {
+                        continue;
+                    }
+                    if let Some(&idx) = by_key.get(row.def.key) {
+                        let existing = &mut merged[idx];
+                        if existing.value != row.value {
+                            existing.mixed = true;
+                        }
+                        existing.explicit |= row.explicit;
+                    } else {
+                        by_key.insert(row.def.key, merged.len());
+                        merged.push(row);
+                    }
+                }
+            }
+            return merged;
+        }
         let Some(engine) = self.shared.engine() else { return Vec::new() };
         let Some(at) = self.shared.resolve(scope) else { return Vec::new() };
         if let (Some(draft), Some(view)) = (&self.draft, at.session_view()) {
@@ -653,6 +757,9 @@ impl Backend for EngineBackend {
     }
 
     fn has_overrides(&self, scope: &Scope) -> bool {
+        if let Scope::Selection { .. } = scope {
+            return self.settings(scope).iter().any(|r| r.explicit);
+        }
         let generation = self.settings_generation();
         if let Some(&known) = self.overrides.borrow().1.get(scope).filter(|_| self.overrides.borrow().0 == generation) {
             return known;
@@ -673,6 +780,40 @@ impl Backend for EngineBackend {
 
     fn set_text(&mut self, scope: Scope, key: &str, text: &str) -> Result<ParamValue, BackendError> {
         let engine = self.engine()?;
+        if matches!(scope, Scope::Output) {
+            let next = match key {
+                "suffix" => {
+                    let suffix = normalize_name_pattern(text).map_err(BackendError::Rejected)?;
+                    OutputSettings { suffix, ..engine.output_settings() }
+                }
+                "folder" => {
+                    let folder = text.trim().to_owned();
+                    OutputSettings { folder, ..engine.output_settings() }
+                }
+                _ => {
+                    let at = self.resolve(&scope)?;
+                    let def = self.definition(&engine, at, key)?;
+                    let value = def.parse(text).map_err(|e| BackendError::Rejected(e.to_string()))?;
+                    self.write(&engine, at, def, value)?;
+                    return Ok(value);
+                }
+            };
+            engine.set_output_settings(next).map_err(|e| BackendError::Rejected(e.to_string()))?;
+            self.shared.control.save_soon(&self.shared);
+            self.shared.bump();
+            return Ok(ParamValue::ByteSize(None));
+        }
+        if let Scope::Selection { files, group } = &scope {
+            let targets = self.selection_targets(files, *group);
+            let Some(def) =
+                targets.iter().find_map(|&(file, g, codec)| Resolved::File { file, group: g, codec }.def(&engine, key))
+            else {
+                return Err(BackendError::Rejected(format!("{key:?} is not a setting of this selection")));
+            };
+            let value = def.parse(text).map_err(|e| BackendError::Rejected(e.to_string()))?;
+            self.write_selection(files, *group, key, value)?;
+            return Ok(value);
+        }
         let at = self.resolve(&scope)?;
         let def = self.definition(&engine, at, key)?;
         let value = def.parse(text).map_err(|e| BackendError::Rejected(e.to_string()))?;
@@ -689,6 +830,29 @@ impl Backend for EngineBackend {
 
     fn has_pending_changes(&self, scope: &Scope) -> bool {
         !scope.is_global() && self.draft.as_ref().is_some_and(SettingsDraft::has_changes)
+    }
+
+    fn is_key_pending(&self, scope: &Scope, key: &str) -> bool {
+        let Some(draft) = &self.draft else { return false };
+        if let Scope::Selection { files, group } = scope {
+            return self
+                .selection_targets(files, *group)
+                .into_iter()
+                .any(|(file, g, codec)| draft.is_key_changed(View::File { file, group: g, codec }, key));
+        }
+        let Some(view) = self.shared.resolve(scope).and_then(Resolved::session_view) else {
+            return false;
+        };
+        draft.is_key_changed(view, key)
+    }
+
+    fn rerun(&mut self, files: &[FileIndex]) -> Result<(), BackendError> {
+        self.shared.rejected_if_failed()?;
+        let ids: Vec<FileId> = files.iter().filter_map(|&i| self.core(i)).collect();
+        if !ids.is_empty() {
+            self.push(Command::Rerun(ids));
+        }
+        Ok(())
     }
 
     fn codecs(&self) -> Vec<CodecSummary> {

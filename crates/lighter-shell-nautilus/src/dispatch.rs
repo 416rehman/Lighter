@@ -89,17 +89,23 @@ enum Delivery {
 }
 
 /// Hands `paths` (absolute, non-empty) to Lighter in `mode`.
-pub(crate) fn hand_over(mode: Mode, paths: &[PathBuf], route: &Route) -> Result<Outcome, Failure> {
+pub(crate) fn hand_over(
+    mode: Mode,
+    action: Option<&str>,
+    paths: &[PathBuf],
+    route: &Route,
+) -> Result<Outcome, Failure> {
     // A six-figure selection goes as an `open_list` pointing at a list file, which keeps the
     // socket write short; the instance reads the file like a batch process would.
     let inline = paths.len() <= MAX_PATHS_PER_MESSAGE && inline_message_len(paths) <= INLINE_LIMIT_BYTES;
     let mut list = None;
+    let action_owned = action.map(str::to_owned);
     let request = if inline {
-        Request::Open { mode: Some(mode), source: Source::Shell, paths: paths.to_vec() }
+        Request::Open { mode: Some(mode), source: Source::Shell, action: action_owned, paths: paths.to_vec() }
     } else {
         let written = write_list(&route.temp_dir, paths)?;
         list = Some(written.clone());
-        Request::OpenList { mode: Some(mode), source: Source::Shell, list: written }
+        Request::OpenList { mode: Some(mode), source: Source::Shell, action: action_owned, list: written }
     };
     match route.endpoint.as_ref().map_or(Delivery::Unavailable, |endpoint| deliver(endpoint, &request)) {
         Delivery::Accepted => return Ok(Outcome::Instance),
@@ -111,7 +117,7 @@ pub(crate) fn hand_over(mode: Mode, paths: &[PathBuf], route: &Route) -> Result<
         Some(list) => list,
         None => write_list(&route.temp_dir, paths)?,
     };
-    launch_batch(mode, &list, route).inspect_err(|_| {
+    launch_batch(mode, action, &list, route).inspect_err(|_| {
         let _ = list_file::remove_batch_file(&list);
     })?;
     Ok(Outcome::Batch)
@@ -142,9 +148,10 @@ fn write_list(dir: &Path, paths: &[PathBuf]) -> Result<PathBuf, Failure> {
     list_file::write_in(&dir, paths).map_err(Failure::List)
 }
 
-fn launch_batch(mode: Mode, list: &Path, route: &Route) -> Result<(), Failure> {
+fn launch_batch(mode: Mode, action: Option<&str>, list: &Path, route: &Route) -> Result<(), Failure> {
     let program = launch::find_cli(route.module.as_deref(), route.path_var.as_deref()).ok_or(Failure::NoCli)?;
-    launch::spawn_detached(&program, &launch::arguments(list, mode)).map_err(|error| Failure::Spawn { program, error })
+    launch::spawn_detached(&program, &launch::arguments(list, mode, action))
+        .map_err(|error| Failure::Spawn { program, error })
 }
 
 #[cfg(test)]
@@ -230,11 +237,11 @@ mod tests {
         let route = fixture.route(Some(endpoint), None);
         let paths = selection();
         let sent = paths.clone();
-        let client = std::thread::spawn(move || hand_over(Mode::Aggressive, &sent, &route));
+        let client = std::thread::spawn(move || hand_over(Mode::Aggressive, None, &sent, &route));
         let (request, responder) = runtime.block_on(server.recv()).expect("request");
         responder.ack(3);
         assert_eq!(client.join().expect("client thread").expect("hand over"), Outcome::Instance);
-        assert_eq!(request, Request::Open { mode: Some(Mode::Aggressive), source: Source::Shell, paths });
+        assert_eq!(request, Request::Open { mode: Some(Mode::Aggressive), source: Source::Shell, action: None, paths });
         assert!(fixture.list_files().is_empty(), "no list file for an inline request");
     }
 
@@ -244,7 +251,7 @@ mod tests {
         let bin = fixture.cli();
         // The endpoint exists as a path but nothing listens on it.
         let route = fixture.route(Some(fixture.endpoint()), Some(bin));
-        assert_eq!(hand_over(Mode::Slab, &selection(), &route).expect("hand over"), Outcome::Batch);
+        assert_eq!(hand_over(Mode::Slab, None, &selection(), &route).expect("hand over"), Outcome::Batch);
 
         let report = fixture.cli_report();
         let (args, rest) = report.split_once("---\n").expect("separator");
@@ -272,7 +279,7 @@ mod tests {
         let mut route = fixture.route(None, Some(bin));
         route.temp_dir = relative;
 
-        assert_eq!(hand_over(Mode::Instant, &selection(), &route).expect("hand over"), Outcome::Batch);
+        assert_eq!(hand_over(Mode::Instant, None, &selection(), &route).expect("hand over"), Outcome::Batch);
         let report = fixture.cli_report();
         let list = PathBuf::from(report.lines().nth(1).expect("list argument"));
         assert!(list.is_absolute(), "the batch process runs in / and got {}", list.display());
@@ -290,7 +297,7 @@ mod tests {
             .expect("bind")
             .expect("endpoint is free");
         let route = fixture.route(Some(endpoint), Some(fixture.cli()));
-        let client = std::thread::spawn(move || hand_over(Mode::Instant, &selection(), &route));
+        let client = std::thread::spawn(move || hand_over(Mode::Instant, None, &selection(), &route));
         let (_, responder) = runtime.block_on(server.recv()).expect("request");
         responder.error("busy elsewhere");
         assert_eq!(client.join().expect("client thread").expect("hand over"), Outcome::Batch);
@@ -316,7 +323,7 @@ mod tests {
             body
         });
         let route = fixture.route(Some(endpoint), Some(fixture.cli()));
-        assert_eq!(hand_over(Mode::Instant, &selection(), &route).expect("hand over"), Outcome::Unconfirmed);
+        assert_eq!(hand_over(Mode::Instant, None, &selection(), &route).expect("hand over"), Outcome::Unconfirmed);
         assert!(String::from_utf8(peer.join().expect("peer")).expect("json").contains("\"type\":\"open\""));
         assert!(!fixture.dir.path().join("cli-report").exists(), "a batch process was started as well");
         assert!(fixture.list_files().is_empty(), "{:?}", fixture.list_files());
@@ -328,7 +335,7 @@ mod tests {
         let empty = fixture.dir.path().join("empty-bin");
         std::fs::create_dir_all(&empty).expect("mkdir");
         let route = fixture.route(None, Some(empty));
-        let failure = hand_over(Mode::Instant, &selection(), &route).expect_err("no CLI");
+        let failure = hand_over(Mode::Instant, None, &selection(), &route).expect_err("no CLI");
         assert!(matches!(failure, Failure::NoCli), "{failure:?}");
         assert_eq!(failure.to_string(), "The lighter command is missing. Reinstall Lighter, then try again.");
         assert!(fixture.list_files().is_empty(), "list file left behind: {:?}", fixture.list_files());
@@ -339,7 +346,7 @@ mod tests {
         let fixture = Fixture::new();
         let mut route = fixture.route(None, Some(fixture.cli()));
         route.temp_dir = fixture.dir.path().join("does-not-exist");
-        let failure = hand_over(Mode::Instant, &selection(), &route).expect_err("no list dir");
+        let failure = hand_over(Mode::Instant, None, &selection(), &route).expect_err("no list dir");
         assert!(matches!(failure, Failure::List(_)), "{failure:?}");
         assert_eq!(failure.to_string(), "Couldn’t save the selection for Lighter: No such file or directory.");
     }
@@ -366,12 +373,12 @@ mod tests {
         assert!(inline_message_len(&paths) > INLINE_LIMIT_BYTES);
         let route = fixture.route(Some(endpoint), None);
         let sent = paths.clone();
-        let client = std::thread::spawn(move || hand_over(Mode::Instant, &sent, &route));
+        let client = std::thread::spawn(move || hand_over(Mode::Instant, None, &sent, &route));
         let (request, responder) = runtime.block_on(server.recv()).expect("request");
         responder.ack(paths.len() as u64);
         assert_eq!(client.join().expect("client thread").expect("hand over"), Outcome::Instance);
-        let Request::OpenList { mode, source, list } = request else { panic!("expected open_list") };
-        assert_eq!((mode, source), (Some(Mode::Instant), Source::Shell));
+        let Request::OpenList { mode, source, action, list } = request else { panic!("expected open_list") };
+        assert_eq!((mode, source, action), (Some(Mode::Instant), Source::Shell, None));
         assert_eq!(list_file::read(&list).expect("read list").paths, paths);
     }
 }

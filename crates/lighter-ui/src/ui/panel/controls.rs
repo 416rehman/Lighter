@@ -14,7 +14,7 @@ const SCRUB_FALLOFF: f32 = 40.0;
 const LADDER_MAX: u64 = 100_000_000_000;
 /// Smallest byte size on the ladder; one step below it is `Off`.
 const LADDER_MIN: u64 = 10_000;
-pub(super) const SVG_FORMATS: [usize; 4] = [0, 1, 6, 7];
+pub(super) const SVG_FORMATS: [usize; 5] = [0, 1, 6, 7, 8];
 
 /// Keep the geometry controls together regardless of mode.
 pub(super) fn resize_control(key: &str) -> bool {
@@ -23,18 +23,31 @@ pub(super) fn resize_control(key: &str) -> bool {
 
 pub(super) fn available(rows: &[crate::backend::Setting], p: usize) -> bool {
     let Some(row) = rows.get(p) else { return false };
-    if let Some(ParamValue::Enum(format)) = rows.iter().find(|r| r.def.key == "video_format").map(|r| r.value) {
-        if format >= 6 && matches!(row.def.key, "audio" | "codec" | "crf" | "hardware") {
+    if let Some(vf) = rows.iter().find(|r| r.def.key == "video_format") {
+        if vf.mixed && matches!(row.def.key, "audio" | "codec" | "crf" | "hardware") {
             return false;
         }
-        if matches!(format, 4 | 5) && row.def.key == "codec" {
-            return false;
+        if !vf.mixed
+            && let ParamValue::Enum(format) = vf.value
+        {
+            if format >= 6 && matches!(row.def.key, "audio" | "codec" | "crf" | "hardware") {
+                return false;
+            }
+            if matches!(format, 4 | 5) && row.def.key == "codec" {
+                return false;
+            }
         }
     }
     if !resize_control(row.def.key) || row.def.key == "resize" {
         return true;
     }
-    let Some(ParamValue::Enum(mode)) = rows.iter().find(|r| r.def.key == "resize").map(|r| r.value) else {
+    let Some(resize) = rows.iter().find(|r| r.def.key == "resize") else {
+        return true;
+    };
+    if resize.mixed {
+        return false;
+    }
+    let ParamValue::Enum(mode) = resize.value else {
         return true;
     };
     match row.def.key {
@@ -45,6 +58,9 @@ pub(super) fn available(rows: &[crate::backend::Setting], p: usize) -> bool {
 }
 
 pub(in crate::ui) fn destination_selection(row: &crate::backend::Setting, svg: bool) -> Option<usize> {
+    if row.mixed {
+        return None;
+    }
     let current = selected(&row.def, row.value);
     if svg && row.def.key == "format" && !current.is_some_and(|o| SVG_FORMATS.contains(&o)) {
         return Some(0);
@@ -176,6 +192,14 @@ pub fn scrub_steps(dx: f32, d: f32, touch: bool) -> f32 {
 /// widest ladder text and `Off`. `current` is included (typed sizes may be wider).
 pub fn reference_texts(def: &ParamDef, current: ParamValue) -> Vec<String> {
     let mut out = vec![def.display(current)];
+    if def.key == "suffix" {
+        out.push("{name}_compressed".to_owned());
+        return out;
+    }
+    if def.key == "folder" {
+        out.push("Beside original".to_owned());
+        return out;
+    }
     match def.kind {
         ParamKind::Enum { options, .. } => out.extend(options.iter().map(|o| (*o).to_owned())),
         ParamKind::Bool { .. } => out.extend(["On".to_owned(), "Off".to_owned()]),
@@ -202,7 +226,41 @@ pub fn reference_texts(def: &ParamDef, current: ParamValue) -> Vec<String> {
 
 /// Numbers and byte sizes draw in the mono face (tabular figures); words in Inter.
 pub fn is_mono(def: &ParamDef) -> bool {
-    matches!(def.kind, ParamKind::Number { .. } | ParamKind::ByteSize { .. })
+    matches!(def.kind, ParamKind::Number { .. } | ParamKind::ByteSize { .. }) && !matches!(def.key, "suffix" | "folder")
+}
+
+/// Shown value of a row, respecting multi-select mixed values and text overrides.
+pub fn row_display(row: &crate::backend::Setting) -> String {
+    if row.mixed {
+        "Mixed".to_owned()
+    } else if let Some(text) = &row.display_override {
+        text.clone()
+    } else {
+        row.def.display(row.value)
+    }
+}
+
+/// Initial text when starting an inline edit on a row.
+pub fn row_edit_text(row: &crate::backend::Setting) -> String {
+    if row.mixed {
+        String::new()
+    } else if let Some(text) = &row.display_override {
+        text.clone()
+    } else {
+        edit_text(&row.def, row.value)
+    }
+}
+
+/// Candidate strings used to size `row`'s value column without layout jitter.
+pub fn row_reference_texts(row: &crate::backend::Setting) -> Vec<String> {
+    let mut out = reference_texts(&row.def, row.value);
+    if let Some(text) = &row.display_override {
+        out.push(text.clone());
+    }
+    if row.mixed {
+        out.push("Mixed".to_owned());
+    }
+    out
 }
 
 /// The value is "unset": a byte size that is off draws muted even where it is set.

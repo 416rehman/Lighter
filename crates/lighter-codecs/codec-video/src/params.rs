@@ -15,7 +15,7 @@ pub const VIDEO_FORMAT: ParamDef = ParamDef::new(
     },
 )
 .with_help(
-    "Auto keeps a compatible container. WebM uses AV1 and AVI uses H.264. MP3, WAV and FLAC save the first audio track. GIF loops without sound. Trim longer clips to 30 seconds or less. Choose Beside for audio or GIF.",
+    "Auto keeps a compatible container. WebM uses AV1 and AVI uses H.264. MP3, WAV and FLAC save the first audio track. GIF loops without sound. Choose Beside for audio or GIF.",
 );
 
 pub const CODEC: ParamDef =

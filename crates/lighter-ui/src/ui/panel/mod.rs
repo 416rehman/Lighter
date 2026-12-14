@@ -29,8 +29,8 @@ use self::layout::{Header, Input, Layout, What};
 use super::results::FileResult;
 use super::{CursorShape, Key, Modifiers, PointerKind, ResultAction, TextField, UiAction};
 use crate::backend::{
-    About, Backend, BackendError, BackendStatus, CodecSummary, FileIndex, GlobalTab, GroupSummary, RunAction, Scope,
-    Setting,
+    About, Backend, BackendError, BackendStatus, CodecSummary, FileIndex, FileInfo, GlobalTab, GroupSummary, RunAction,
+    RunState, Scope, Setting, SurfaceKind,
 };
 use crate::layout::compartment::{Rung, TabsForm};
 use crate::layout::{Point, Rect};
@@ -66,6 +66,7 @@ pub enum Stop {
     /// The global tabs (←/→, `Ctrl+Tab` anywhere in GLOBAL DEFAULTS).
     Tabs,
     Reset,
+    CombinePdf,
     Apply,
     Discard,
     /// A parameter, by row index.
@@ -92,6 +93,7 @@ pub enum Target {
     Tab(usize),
     TabMore,
     Reset,
+    CombinePdf,
     Apply,
     Discard,
     /// Option `o` of parameter `p`'s strip.
@@ -162,6 +164,8 @@ pub struct Selection {
     pub group: Option<u8>,
     /// FILE · {name}: this file's tile or square stays lit and gets the frame.
     pub file: Option<FileIndex>,
+    /// Multi-selection: these files' tiles or squares stay lit and get frames.
+    pub files: Vec<FileIndex>,
     /// A type chip or a type match: its files are lit.
     pub codec: Option<String>,
     /// The rest of the session dims (a selection, not a mere match).
@@ -319,6 +323,12 @@ impl Panel {
                 let mut s = match &self.scope {
                     Scope::SessionGroup(g) => Selection { group: Some(*g), dims: true, ..Selection::default() },
                     Scope::File(f) => Selection { file: Some(*f), dims: true, ..Selection::default() },
+                    Scope::Selection { files, .. } => Selection {
+                        file: (files.len() == 1).then(|| files[0]),
+                        files: files.clone(),
+                        dims: true,
+                        ..Selection::default()
+                    },
                     Scope::SessionCodec(c) => Selection { codec: Some(c.clone()), dims: true, ..Selection::default() },
                     _ => Selection::default(),
                 };
@@ -444,9 +454,27 @@ impl Panel {
         false
     }
 
+    pub(super) fn rerun_label(&self) -> Option<&'static str> {
+        self.header.rerun_label
+    }
+
+    /// The file of the latest [`Submission::Bytes`] or hovered tile isn't tracked here;
+    /// this checks whether a scope header or multi-file group bar wants updates.
+    fn selection_groups(&self, backend: &dyn Backend, files: &[FileIndex]) -> Vec<u8> {
+        let mut groups: Vec<u8> = files.iter().filter_map(|&i| backend.file(i).map(|f| f.group)).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        groups
+    }
+
     /// A file can finish, fail or be undone while its settings are open.
     pub(super) fn file_updated(&mut self, i: FileIndex) {
-        if self.scope() == Some(&Scope::File(i)) {
+        let relevant = match self.scope() {
+            Some(Scope::File(f)) => *f == i,
+            Some(Scope::Selection { files, .. }) => files.contains(&i),
+            _ => false,
+        };
+        if relevant {
             self.read_for = None;
         }
     }
@@ -577,7 +605,7 @@ impl Panel {
         self.read_for = Some(key);
         self.stale = true;
         self.rows = scope.as_ref().map(|s| backend.settings(s)).unwrap_or_default();
-        self.overrides = scope.as_ref().is_some_and(|s| !s.is_global() && backend.has_overrides(s));
+        self.overrides = scope.as_ref().is_some_and(|s| backend.has_overrides(s));
         self.pending = scope.as_ref().filter(|s| backend.has_pending_changes(s)).map(|s| backend.pending_apply(s));
         let on_about = self.mode == Mode::Global && self.tabs.get(self.tab).is_some_and(|t| t.scope.is_none());
         self.about = on_about.then(|| backend.about());
@@ -613,7 +641,22 @@ impl Panel {
             original: None,
             ..Header::default()
         };
-        match &self.scope {
+        let active_scope = match self.settings_scope() {
+            Some(scope) => scope,
+            None => return Header::default(),
+        };
+        let pending_tabs_for = |scope: &Scope| -> [bool; 6] {
+            let mut flags = [false; 6];
+            for row in &self.rows {
+                if backend.is_key_pending(scope, row.def.key)
+                    && let Some(tab) = FileTab::for_key(row.def.key)
+                {
+                    flags[tab as usize] = true;
+                }
+            }
+            flags
+        };
+        match &active_scope {
             Scope::SessionAll => session("ALL".into(), self.files),
             Scope::SessionGroup(g) => {
                 let summary = self.groups.iter().find(|s| s.group == *g);
@@ -628,6 +671,8 @@ impl Panel {
                 let info = backend.file(*i);
                 let result = info.as_ref().and_then(|f| FileResult::read(backend, *i, f));
                 let original = info.as_ref().and_then(|f| FileResult::source(backend, *i, f, result.as_ref()));
+                let rerun_label = file_rerun_label(backend.run_state(Some(*i)), info.as_ref());
+                let pending_tabs = pending_tabs_for(&active_scope);
                 Header {
                     file: info.as_ref().map(|f| layout::FileSummary {
                         kind: f.kind,
@@ -636,7 +681,7 @@ impl Panel {
                         bytes_out: f.bytes_out,
                     }),
                     more: self.header.more && (result.is_some() || original.is_some()),
-                    tab: self.header.tab.valid(&self.rows, info.as_ref().map(|f| f.name.as_str())),
+                    tab: self.header.tab.valid(&self.rows, info.as_ref().map(|f| f.name.as_str()), true),
                     duration: self.trim.duration(),
                     document_lines: Vec::new(),
                     document_error: None,
@@ -647,9 +692,78 @@ impl Panel {
                     result,
                     original,
                     error: info.and_then(|f| f.error),
+                    categorized: true,
+                    allow_file_tabs: true,
+                    is_global: false,
+                    rerun_label,
+                    can_combine_pdf: false,
+                    pending_tabs,
+                    group_tabs: Vec::new(),
+                    group_tab: 0,
                 }
             }
-            Scope::Global { .. } | Scope::Shell | Scope::Performance => Header::default(),
+            Scope::Selection { files, group } => {
+                let distinct_groups = self.selection_groups(backend, files);
+                let selection_pending = |g: Option<u8>| {
+                    let scope = Scope::Selection { files: files.clone(), group: g };
+                    backend.settings(&scope).iter().any(|r| backend.is_key_pending(&scope, r.def.key))
+                };
+                let (group_tabs, group_tab) = if distinct_groups.len() >= 2 {
+                    let mut tabs = Vec::with_capacity(distinct_groups.len() + 1);
+                    tabs.push(("All".to_owned(), selection_pending(None)));
+                    for &g in &distinct_groups {
+                        tabs.push((group_display_name(g).to_owned(), selection_pending(Some(g))));
+                    }
+                    let selected_tab =
+                        group.and_then(|g| distinct_groups.iter().position(|&dg| dg == g).map(|i| i + 1)).unwrap_or(0);
+                    (tabs, selected_tab)
+                } else {
+                    (Vec::new(), 0)
+                };
+                let image_count =
+                    files.iter().filter(|&&i| backend.file(i).is_some_and(|f| f.kind == SurfaceKind::Image)).count();
+                let can_combine_pdf = image_count >= 2 && (*group == Some(0) || image_count == files.len());
+                let rerun_label = selection_rerun_label(backend, files);
+                let pending_tabs = pending_tabs_for(&active_scope);
+                let title = match (distinct_groups.as_slice(), *group) {
+                    ([g], _) => format!(
+                        "SELECTED \u{b7} {} ({})",
+                        group_display_name(*g),
+                        format_count_grouped(files.len() as u64)
+                    ),
+                    (_, Some(g)) => {
+                        let count =
+                            files.iter().filter(|&&i| backend.file(i).is_some_and(|f| f.group == g)).count() as u64;
+                        format!("SELECTED \u{b7} {} ({})", group_display_name(g), format_count_grouped(count))
+                    }
+                    _ => format!("SELECTED \u{b7} ALL ({})", format_count_grouped(files.len() as u64)),
+                };
+                Header {
+                    tab: self.header.tab.valid(&self.rows, None, false),
+                    title,
+                    button: "Reset",
+                    categorized: true,
+                    allow_file_tabs: false,
+                    is_global: false,
+                    rerun_label,
+                    can_combine_pdf,
+                    pending_tabs,
+                    group_tabs,
+                    group_tab,
+                    ..Header::default()
+                }
+            }
+            Scope::Global { group: Some(_) } => Header {
+                categorized: true,
+                allow_file_tabs: false,
+                is_global: true,
+                tab: self.header.tab.valid(&self.rows, None, false),
+                button: "Reset",
+                ..Header::default()
+            },
+            Scope::Global { group: None } | Scope::Output | Scope::Shell | Scope::Performance => {
+                Header { is_global: true, button: "Reset", ..Header::default() }
+            }
         }
     }
 
@@ -667,7 +781,9 @@ impl Panel {
             Mode::Global => What::Global {
                 tabs: &labels,
                 tab: self.tab,
+                header: &self.header,
                 rows: &self.rows,
+                overrides: self.overrides,
                 about: self.about.as_ref(),
                 formats: &self.formats,
                 status: if self.tabs.is_empty() { status.or(Some("Loading settings\u{2026}")) } else { status },
@@ -743,7 +859,8 @@ impl Panel {
         }
         if let Some(e) = &self.edit {
             let (_, r, _) = self.layout.values.iter().find(|v| v.0 == e.param)?;
-            return Some(TextField { caret: Rect::new(r.x, top + r.y, 1.0, r.h), numeric: true });
+            let numeric = !self.rows.get(e.param).is_some_and(|r| matches!(r.def.key, "suffix" | "folder"));
+            return Some(TextField { caret: Rect::new(r.x, top + r.y, 1.0, r.h), numeric });
         }
         if focus == Some(Stop::Input) && self.mode == Mode::Filter {
             let (r, _) = self.layout.input?;
@@ -791,7 +908,7 @@ impl Panel {
             self.select_tab(next, now);
             return true;
         }
-        if key == Key::Tab && mods.ctrl && matches!(self.scope(), Some(Scope::File(_))) {
+        if key == Key::Tab && mods.ctrl && self.header.categorized && self.mode == Mode::Scope {
             self.cycle_file_tab(if mods.shift { -1 } else { 1 }, now);
             return true;
         }
@@ -833,6 +950,19 @@ impl Panel {
                 _ => false,
             },
             Stop::Param(p) => match key {
+                Key::Backspace | Key::Delete if self.rows.get(p).is_some_and(|r| r.def.key == "folder") => {
+                    if let Some(scope) = self.settings_scope() {
+                        match backend.set_text(scope, "folder", "") {
+                            Ok(_) => {
+                                self.read_for = None;
+                                self.stale = true;
+                                self.redraw = true;
+                            }
+                            Err(err) => self.events.push(PanelEvent::Error(err)),
+                        }
+                    }
+                    true
+                }
                 Key::Left | Key::Right | Key::Up | Key::Down => {
                     let steps = if mods.shift && self.is_scalar(p) { dir * 10 } else { dir };
                     self.step_param(p, steps, backend);
@@ -845,6 +975,7 @@ impl Panel {
                 _ => false,
             },
             Stop::Reset => self.press_key(key, Target::Reset, backend, now),
+            Stop::CombinePdf => self.press_key(key, Target::CombinePdf, backend, now),
             Stop::Apply => self.press_key(key, Target::Apply, backend, now),
             Stop::Discard => self.press_key(key, Target::Discard, backend, now),
             Stop::About(item) => self.press_key(key, Target::About(item), backend, now),
@@ -961,7 +1092,9 @@ impl Panel {
         let Some(scope) = self.settings_scope() else { return };
         let Some(row) = self.rows.get(e.param) else { return };
         let key = row.def.key;
-        let text = if e.text.trim().is_empty() && matches!(row.def.kind, lighter_plugin_sdk::ParamKind::ByteSize { .. })
+        let text = if e.text.trim().is_empty()
+            && matches!(row.def.kind, lighter_plugin_sdk::ParamKind::ByteSize { .. })
+            && !matches!(key, "suffix" | "folder")
         {
             "off".to_owned()
         } else {
@@ -969,7 +1102,12 @@ impl Panel {
         };
         let text = file::parse_time(key, text);
         match backend.set_text(scope.clone(), key, &text) {
-            Ok(v) => self.local_value(e.param, v, &scope),
+            Ok(v) => {
+                self.local_value(e.param, v, &scope);
+                if matches!(key, "suffix" | "folder") {
+                    self.read_for = None;
+                }
+            }
             Err(err) => {
                 // Keep the field open with what was typed, so it can be corrected.
                 self.edit = Some(Edit { param: e.param, caret: text.len(), text });
@@ -980,7 +1118,9 @@ impl Panel {
     }
 
     fn is_scalar(&self, p: usize) -> bool {
-        self.rows.get(p).is_some_and(|r| controls::control_kind(&r.def) == ControlKind::Scalar)
+        self.rows.get(p).is_some_and(|r| {
+            controls::control_kind(&r.def) == ControlKind::Scalar && !matches!(r.def.key, "suffix" | "folder")
+        })
     }
 
     pub(in crate::ui) fn selected_option(&self, p: usize) -> Option<usize> {
@@ -1019,7 +1159,7 @@ impl Panel {
     fn set_value(&mut self, p: usize, value: ParamValue, backend: &mut dyn Backend) {
         let Some(scope) = self.settings_scope() else { return };
         let Some(row) = self.rows.get(p) else { return };
-        if !self.available(p) || (row.value == value && (!scope.is_global() || row.explicit)) {
+        if !self.available(p) || (row.value == value && !row.mixed && (!scope.is_global() || row.explicit)) {
             return;
         }
         match backend.set_override(scope.clone(), row.def.key, value) {
@@ -1033,9 +1173,9 @@ impl Panel {
         if let Some(row) = self.rows.get_mut(p) {
             row.value = value;
             row.explicit = true;
-            if !scope.is_global() {
-                self.overrides = true;
-            }
+            row.mixed = false;
+            let _ = scope;
+            self.overrides = true;
         }
         self.stale = true;
         self.redraw = true;
@@ -1075,14 +1215,25 @@ impl Panel {
                     self.stale = true;
                 }
             }
-            Target::Tab(i) => self.select_tab(i, now),
+            Target::Tab(i) => {
+                if self.mode == Mode::Global {
+                    self.select_tab(i, now);
+                } else if let Scope::Selection { files, .. } = &self.scope {
+                    let distinct_groups = self.selection_groups(backend, files);
+                    if distinct_groups.len() >= 2 && i <= distinct_groups.len() {
+                        let group = if i == 0 { None } else { Some(distinct_groups[i - 1]) };
+                        self.scope = Scope::Selection { files: files.clone(), group };
+                        self.changed(now);
+                    }
+                }
+            }
             Target::TabMore => {
                 if let Some(t) = self.layout.next_hidden_tab {
                     self.select_tab(t, now);
                 }
             }
             Target::Reset => {
-                let Some(scope) = self.settings_scope().filter(|s| !s.is_global()) else { return };
+                let Some(scope) = self.settings_scope() else { return };
                 if !self.overrides {
                     return;
                 }
@@ -1094,8 +1245,37 @@ impl Panel {
                     Err(err) => self.events.push(PanelEvent::Error(err)),
                 }
             }
+            Target::CombinePdf => {
+                if let Scope::Selection { files, .. } = &self.scope {
+                    let paths: Vec<_> = files
+                        .iter()
+                        .filter_map(|&i| {
+                            let info = backend.file(i)?;
+                            (info.kind == SurfaceKind::Image).then_some(info.path).flatten()
+                        })
+                        .collect();
+                    if paths.len() >= 2 {
+                        self.events.push(PanelEvent::Action(UiAction::CombineImagesToPdf(paths)));
+                    }
+                }
+            }
             Target::Apply | Target::Discard => {
                 let Some(scope) = self.settings_scope().filter(|s| !s.is_global()) else { return };
+                if target == Target::Apply && self.pending().is_none() {
+                    let targets = match &scope {
+                        Scope::File(i) => vec![*i],
+                        Scope::Selection { files, .. } => files.clone(),
+                        _ => Vec::new(),
+                    };
+                    if !targets.is_empty() {
+                        match backend.rerun(&targets) {
+                            Ok(()) => self.read_for = None,
+                            Err(err) => self.events.push(PanelEvent::Error(err)),
+                        }
+                    }
+                    self.redraw = true;
+                    return;
+                }
                 let result = if target == Target::Apply {
                     if !self.finish_edit(backend) {
                         return;
@@ -1122,10 +1302,14 @@ impl Panel {
                     return;
                 }
                 let Some(row) = self.rows.get(p) else { return };
+                if row.def.key == "folder" {
+                    self.events.push(PanelEvent::Action(UiAction::PickOutputFolder));
+                    return;
+                }
                 match controls::control_kind(&row.def) {
                     ControlKind::Choice => self.step_param(p, 1, backend),
                     ControlKind::Scalar => {
-                        let text = controls::edit_text(&row.def, row.value);
+                        let text = controls::row_edit_text(row);
                         self.edit = Some(Edit { param: p, caret: text.len(), text });
                     }
                 }
@@ -1138,7 +1322,9 @@ impl Panel {
             }
             Target::Result(action) => {
                 if let Some(&Scope::File(i)) = self.scope()
-                    && [self.original(), self.result()].into_iter().flatten().any(|r| r.actions().contains(&action))
+                    && ([self.original(), self.result()].into_iter().flatten().any(|r| r.actions().contains(&action))
+                        || (action == ResultAction::Rerun && self.header.rerun_label.is_some())
+                        || action == ResultAction::Remove)
                 {
                     self.events.push(PanelEvent::Result(i, action));
                 }
@@ -1295,6 +1481,7 @@ impl Panel {
             Some(Target::Result(action)) => Some(Stop::Result(action)),
             Some(Target::Run(action)) => Some(Stop::Run(action)),
             Some(Target::Reset) => Some(Stop::Reset),
+            Some(Target::CombinePdf) => Some(Stop::CombinePdf),
             Some(Target::CopyError) => Some(Stop::CopyError),
             Some(Target::Value(v) | Target::Option(v, _)) => Some(Stop::Param(v)),
             Some(Target::Tab(_)) => Some(Stop::Tabs),
@@ -1410,7 +1597,7 @@ impl Panel {
         }
         if let Some(edit) = &self.edit
             && let Some(row) = self.rows.get(edit.param)
-            && edit.text != controls::edit_text(&row.def, row.value)
+            && edit.text != controls::row_edit_text(row)
         {
             return Some(0);
         }
@@ -1467,6 +1654,50 @@ impl Panel {
             self.stale = true;
             self.redraw = true;
         }
+    }
+}
+
+fn file_rerun_label(run: Option<RunState>, info: Option<&FileInfo>) -> Option<&'static str> {
+    if info.is_some_and(|f| f.error.is_some()) {
+        return Some("Retry");
+    }
+    match run {
+        Some(RunState::Ready | RunState::Stopped) => Some("Start"),
+        Some(RunState::Finished) => Some("Run again"),
+        Some(RunState::Running | RunState::Queued | RunState::Paused) => None,
+        None => info.and_then(|f| f.bytes_out.map(|_| "Run again")),
+    }
+}
+
+fn selection_rerun_label(backend: &dyn Backend, files: &[FileIndex]) -> Option<&'static str> {
+    let mut any_error = false;
+    let mut any_active = false;
+    let mut any_start = false;
+    let mut any_finished = false;
+    for &i in files {
+        let info = backend.file(i);
+        if info.as_ref().is_some_and(|f| f.error.is_some()) {
+            any_error = true;
+        }
+        match backend.run_state(Some(i)) {
+            Some(RunState::Running | RunState::Queued | RunState::Paused) => any_active = true,
+            Some(RunState::Ready | RunState::Stopped) => any_start = true,
+            Some(RunState::Finished) => any_finished = true,
+            None => {
+                if info.is_some_and(|f| f.bytes_out.is_some()) {
+                    any_finished = true;
+                }
+            }
+        }
+    }
+    if any_error && !any_active {
+        Some("Retry")
+    } else if any_start {
+        Some("Start")
+    } else if any_finished {
+        Some("Run again")
+    } else {
+        None
     }
 }
 

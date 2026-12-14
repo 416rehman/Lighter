@@ -43,13 +43,19 @@ enum Delivery {
     Unavailable,
 }
 
-pub(crate) fn send(profile: Profile, mode: ShellMode, paths: Vec<PathBuf>) -> windows_core::Result<()> {
+pub(crate) fn send(
+    profile: Profile,
+    mode: ShellMode,
+    action: Option<&str>,
+    paths: Vec<PathBuf>,
+) -> windows_core::Result<()> {
     let mode = ipc_mode(mode);
     let inline = paths.len() <= MAX_PATHS_PER_MESSAGE && protocol::inline_message_len(&paths) <= INLINE_LIMIT_BYTES;
+    let action_owned = action.map(str::to_owned);
     let request = if inline {
-        Request::Open { mode: Some(mode), source: Source::Shell, paths }
+        Request::Open { mode: Some(mode), source: Source::Shell, action: action_owned, paths }
     } else {
-        Request::OpenList { mode: Some(mode), source: Source::Shell, list: write_list(&paths)? }
+        Request::OpenList { mode: Some(mode), source: Source::Shell, action: action_owned, list: write_list(&paths)? }
     };
     match deliver(profile.endpoint().as_ref(), &request) {
         Delivery::Accepted | Delivery::Unconfirmed => return Ok(()),
@@ -61,7 +67,7 @@ pub(crate) fn send(profile: Profile, mode: ShellMode, paths: Vec<PathBuf>) -> wi
         Request::OpenList { list, .. } => list,
         Request::Focus | Request::Ping => return Err(E_UNEXPECTED.into()),
     };
-    launch_batch(mode, list)
+    launch_batch(mode, action, list)
 }
 
 fn ipc_mode(mode: ShellMode) -> Mode {
@@ -98,22 +104,27 @@ fn write_list(paths: &[PathBuf]) -> windows_core::Result<PathBuf> {
     })
 }
 
-fn launch_batch(mode: Mode, list: PathBuf) -> windows_core::Result<()> {
+fn launch_batch(mode: Mode, action: Option<&str>, list: PathBuf) -> windows_core::Result<()> {
     let result = module::directory()
         .ok_or_else(|| windows_core::Error::from(E_FAIL))
-        .and_then(|dir| spawn(&dir.join(crate::manifest::CLI_EXECUTABLE), &dir, &list, mode));
+        .and_then(|dir| spawn(&dir.join(crate::manifest::CLI_EXECUTABLE), &dir, &list, mode, action));
     if result.is_err() {
         let _ = list_file::remove_batch_file(&list);
     }
     result
 }
 
-fn spawn(exe: &Path, dir: &Path, list: &Path, mode: Mode) -> windows_core::Result<()> {
+fn spawn(exe: &Path, dir: &Path, list: &Path, mode: Mode, action: Option<&str>) -> windows_core::Result<()> {
     let mut command_line = Vec::new();
     for arg in
         [exe.as_os_str(), OsStr::new("--from-list"), list.as_os_str(), OsStr::new("--mode"), OsStr::new(mode.as_str())]
     {
         protocol::push_arg(&mut command_line, &arg.encode_wide().collect::<Vec<u16>>());
+    }
+    if let Some(slug) = action {
+        for arg in [OsStr::new("--shell-action"), OsStr::new(slug)] {
+            protocol::push_arg(&mut command_line, &arg.encode_wide().collect::<Vec<u16>>());
+        }
     }
     command_line.push(0);
     let application = wide_os(exe.as_os_str());

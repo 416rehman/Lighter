@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use lighter_ipc::{Endpoint, Mode};
+use lighter_shell_ext::{SelectionGroup, group_for_extension};
 
 use crate::dispatch::{self, Failure, Outcome, Route};
 use crate::ffi::{
@@ -206,7 +207,30 @@ impl Drop for Selection {
 /// item, which Nautilus does release, owns it.
 struct Activation {
     mode: Mode,
+    action: Option<&'static str>,
     selection: Weak<Selection>,
+}
+
+fn selection_group(host: &Host, files: *mut GList) -> Option<SelectionGroup> {
+    let mut count = 0usize;
+    let mut group: Option<SelectionGroup> = None;
+    for info in list_items(files) {
+        count += 1;
+        if count > 32 {
+            return None;
+        }
+        let path = item_path(host, info)?;
+        let g = path.extension().and_then(|e| e.to_str()).and_then(group_for_extension)?;
+        if path.is_dir() {
+            return None;
+        }
+        match group {
+            None => group = Some(g),
+            Some(prev) if prev != g => return None,
+            Some(_) => {}
+        }
+    }
+    group
 }
 
 fn file_items(files: *mut GList) -> *mut GList {
@@ -218,7 +242,8 @@ fn file_items(files: *mut GList) -> *mut GList {
     }
     // SAFETY: `files` is the valid list Nautilus passed; the copy holds a reference per file.
     let selection = Rc::new(Selection { host, files: unsafe { (host.nautilus_file_info_list_copy)(files) } });
-    let top = match menu::layout(config::shell_settings()) {
+    let group = selection_group(host, files);
+    let top = match menu::layout(config::shell_settings(), group) {
         Layout::Single(entry) => entry_item(host, &entry, &selection),
         Layout::Submenu { name, label, tip, entries } => {
             // SAFETY: libnautilus-extension calls with the prototypes from ffi.rs. Appending and
@@ -260,7 +285,11 @@ unsafe fn new_item(host: &Host, name: &str, label: &str, tip: &str) -> Gpointer 
 fn entry_item(host: &Host, entry: &Entry, selection: &Rc<Selection>) -> Gpointer {
     // SAFETY: see new_item.
     let item = unsafe { new_item(host, entry.name, entry.label, entry.tip) };
-    let activation = Box::into_raw(Box::new(Activation { mode: entry.mode, selection: Rc::downgrade(selection) }));
+    let activation = Box::into_raw(Box::new(Activation {
+        mode: entry.mode,
+        action: entry.action,
+        selection: Rc::downgrade(selection),
+    }));
     // SAFETY: GCallback is the erased handler type; GObject calls `activate` with the
     // `activate` signal's (item, user_data) signature, and calls drop_activation once when the
     // handler goes away, which reclaims the Box.
@@ -300,17 +329,23 @@ unsafe extern "C" fn activate(_item: Gpointer, data: Gpointer) {
             module: MODULE_PATH.get().cloned().flatten(),
             path_var: std::env::var_os("PATH"),
         };
-        hand_over_in_background(host, activation.mode, paths, route);
+        hand_over_in_background(host, activation.mode, activation.action, paths, route);
     });
 }
 
-fn hand_over_in_background(host: &'static Host, mode: Mode, paths: Vec<PathBuf>, route: Route) {
+fn hand_over_in_background(
+    host: &'static Host,
+    mode: Mode,
+    action: Option<&'static str>,
+    paths: Vec<PathBuf>,
+    route: Route,
+) {
     // Shared so the job can run here if no thread can be started.
     let job = std::sync::Arc::new(Mutex::new(Some((paths, route))));
     let run = move |job: &Mutex<Option<(Vec<PathBuf>, Route)>>| {
         let taken = job.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take();
         if let Some((paths, route)) = taken {
-            guard((), || report(host, mode, paths.len(), dispatch::hand_over(mode, &paths, &route)));
+            guard((), || report(host, mode, paths.len(), dispatch::hand_over(mode, action, &paths, &route)));
         }
     };
     let worker_job = job.clone();

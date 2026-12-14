@@ -730,8 +730,22 @@ mod imp {
             }
 
             // Turning the setting off again is picked up without reloading the DLL.
-            env.config(Some("[shell]\nsubmenu = false\n"))?;
+            env.config(Some("[shell]\nsubmenu = false\nvideo_action = \"gif\"\n"))?;
             ensure!(title(&command)? == "Make Lighter", "setting change seen live");
+
+            // Per-type action changes the menu title for matching single-group selections.
+            let mp4 = env.work.join("sample.mp4");
+            let png = env.work.join("sample.png");
+            fs::write(&mp4, b"x").map_err(|e| e.to_string())?;
+            fs::write(&png, b"x").map_err(|e| e.to_string())?;
+            let mp4_array = Pidls::parse(std::slice::from_ref(&mp4))?.array()?;
+            let mixed_array = Pidls::parse(&[mp4, png])?.array()?;
+            // SAFETY: plain COM call on a live array.
+            let video_title = unsafe { command.GetTitle(&mp4_array) }.map(take).map_err(os("GetTitle"))?;
+            ensure!(video_title == "Compress to GIF", "video action title: {video_title}");
+            // SAFETY: plain COM call on a live array.
+            let mixed_title = unsafe { command.GetTitle(&mixed_array) }.map(take).map_err(os("GetTitle"))?;
+            ensure!(mixed_title == "Make Lighter", "mixed fallback title: {mixed_title}");
             Ok(())
         })();
         env.config(None)?;
@@ -1099,7 +1113,8 @@ mod imp {
         let _ = server.join();
         let elapsed = elapsed?;
         match request {
-            Some(Request::Open { mode: Some(Mode::Instant), source: Source::Shell, paths }) if paths == files => {}
+            Some(Request::Open { mode: Some(Mode::Instant), source: Source::Shell, action: None, paths })
+                if paths == files => {}
             other => return Err(format!("lighter-ipc decoded {other:?}")),
         }
         ensure!(elapsed < Duration::from_millis(900), "the ack was not understood: Invoke took {elapsed:?}");

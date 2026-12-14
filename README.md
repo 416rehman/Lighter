@@ -24,15 +24,15 @@
 
 <br />
 
-<img src="docs/screenshots/compress.png" alt="Lighter shrinking files cleanly with one-click Open result and folder reveal" width="900" />
+<img src="docs/screenshots/hero.gif" alt="Right-clicking a video in Windows File Explorer to compress it locally in Lighter" width="900" />
 
 </div>
 
 **Lighter** shrinks photos, videos, PDFs, audio, and documents on your computer. No accounts, no file size caps, no uploads, and no background clutter.
 
 - **Lightweight &amp; quiet:** Opens fast, skips background services, accounts, and popups, and closes cleanly when you finish.
-- **One right-click from anywhere:** Select any file or folder in File Explorer, Finder Services, or your Linux file manager and click **Make Lighter**, or drop and paste files into the window.
-- **Originals stay safe:** Saves a smaller copy right beside your original by default, or moves replaced files to your Trash/Recycle Bin with instant Undo (`Ctrl+Z`).
+- **One right-click from anywhere:** Select any file or folder in File Explorer, Finder Services, or your Linux file manager and click **Make Lighter** (or assign your own favorite per-type actions, like turning videos into GIFs), or drop and paste files into the window.
+- **Originals stay safe &amp; flexible:** Saves smaller copies beside your originals or in your chosen folder and filename template, keeps file dates customizable, supports pausing and re-running anytime, and moves replaced files to your Trash/Recycle Bin with instant Undo (`Ctrl+Z`).
 
 ---
 
@@ -78,21 +78,21 @@ Need offline bundles or uninstall steps? See the [full installation guide](docs/
   <tr>
     <td width="50%">
       <img src="docs/screenshots/optimize.png" alt="Compress and optimize photos, PDFs, videos, and audio locally" />
-      <p align="center"><strong>Compress &amp; optimize size</strong><br />Shrink photos, PDFs, videos, audio, and office files with Lossless, Balanced, or Aggressive presets.</p>
+      <p align="center"><strong>Compress &amp; optimize size</strong><br />Shrink photos, PDFs, videos, audio, and office files with Lossless, Balanced, or Aggressive presets, or target a specific size or percentage without ever bloating originals.</p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/explorer-menu.png" alt="Right-click Make Lighter in Windows File Explorer context menu" />
-      <p align="center"><strong>One right-click from anywhere</strong><br />Right-click any file or folder in File Explorer, Finder, or Linux and click <strong>Make Lighter</strong>.</p>
+      <p align="center"><strong>One right-click from anywhere</strong><br />Right-click files or folders in File Explorer, Finder, or Linux, and pick custom per-type quick actions in Settings.</p>
     </td>
   </tr>
   <tr>
     <td width="50%">
       <img src="docs/screenshots/convert.png" alt="Convert images cleanly between formats" />
-      <p align="center"><strong>Convert formats</strong><br />Save photos, videos, audio, and documents in the format you need.</p>
+      <p align="center"><strong>Convert formats</strong><br />Turn videos into animated GIFs, convert images to and from PDF (combining images or exporting PNG/JPEG pages), and convert photos, audio, and fonts.</p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/resize.png" alt="Resize and crop images cleanly" />
-      <p align="center"><strong>Resize &amp; crop</strong><br />Scale down oversized photos cleanly by percent or pixel dimensions.</p>
+      <p align="center"><strong>Resize &amp; batch control</strong><br />Scale photos cleanly by percent or pixels, multi-select files (<code>Shift+Click</code>) to edit together, pause or re-run jobs, and customize output folders and naming.</p>
     </td>
   </tr>
   <tr>
@@ -102,7 +102,7 @@ Need offline bundles or uninstall steps? See the [full installation guide](docs/
     </td>
     <td width="50%">
       <img src="docs/screenshots/pdf-pages.png" alt="Extract, split, and combine PDF pages locally" />
-      <p align="center"><strong>PDF pages</strong><br />Extract, split, or combine PDF pages right on your own device.</p>
+      <p align="center"><strong>PDF pages &amp; documents</strong><br />Extract, split, or combine any PDF right on your device, or extract images and compress Office files without arbitrary limits.</p>
     </td>
   </tr>
 </table>

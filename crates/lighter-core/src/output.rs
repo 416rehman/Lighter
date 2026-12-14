@@ -10,10 +10,12 @@
 //! a short inner extension is one extension, as in browsers' download naming: `logs.tar.gz` →
 //! `logs.min.tar.gz`, converted to Zstandard `logs.min.tar.zst`; see [`split_name`].
 
+use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use lighter_plugin_sdk::common::OutputMode;
 
@@ -153,12 +155,170 @@ pub fn is_output_name(name: &[u8]) -> bool {
     [last, extension_dot(name)].into_iter().flatten().any(|i| is_min_stem(&name[..i]))
 }
 
+/// `is_output_name` expanded for custom [`OutputSettings::suffix`] templates (e.g. `small_{name}`, `{name}_opt`, `{name}-{date}`).
+pub fn is_output_name_with_pattern(name: &[u8], pattern: &str) -> bool {
+    if is_output_name(name) {
+        return true;
+    }
+    let last = name.iter().rposition(|&b| b == b'.').filter(|&i| i > 0);
+    if last.is_none() {
+        return matches_pattern_stem(name, pattern);
+    }
+    [last, extension_dot(name)].into_iter().flatten().any(|i| matches_pattern_stem(&name[..i], pattern))
+}
+
+fn strip_collision_suffix(stem: &[u8]) -> &[u8] {
+    if let Some(open) = stem.iter().rposition(|&b| b == b'(')
+        && stem.last() == Some(&b')')
+        && open >= 2
+        && stem[open - 1] == b' '
+    {
+        let digits = &stem[open + 1..stem.len() - 1];
+        if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit) {
+            return &stem[..open - 1];
+        }
+    }
+    stem
+}
+
+fn is_ymd_date(b: &[u8]) -> bool {
+    b.len() == 10
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[..4].iter().all(u8::is_ascii_digit)
+        && b[5..7].iter().all(u8::is_ascii_digit)
+        && b[8..10].iter().all(u8::is_ascii_digit)
+}
+
+fn match_prefix_with_date(mut bytes: &[u8], pat: &str) -> Option<usize> {
+    let mut matched = 0usize;
+    let mut parts = pat.split("{date}").peekable();
+    while let Some(lit) = parts.next() {
+        let lit_b = lit.as_bytes();
+        if !bytes.starts_with(lit_b) {
+            return None;
+        }
+        bytes = &bytes[lit_b.len()..];
+        matched += lit_b.len();
+        if parts.peek().is_some() {
+            if bytes.len() < 10 || !is_ymd_date(&bytes[..10]) {
+                return None;
+            }
+            bytes = &bytes[10..];
+            matched += 10;
+        }
+    }
+    Some(matched)
+}
+
+fn match_suffix_with_date(mut bytes: &[u8], pat: &str) -> Option<usize> {
+    let mut matched = 0usize;
+    let mut parts = pat.rsplit("{date}").peekable();
+    while let Some(lit) = parts.next() {
+        let lit_b = lit.as_bytes();
+        if !bytes.ends_with(lit_b) {
+            return None;
+        }
+        bytes = &bytes[..bytes.len() - lit_b.len()];
+        matched += lit_b.len();
+        if parts.peek().is_some() {
+            if bytes.len() < 10 || !is_ymd_date(&bytes[bytes.len() - 10..]) {
+                return None;
+            }
+            bytes = &bytes[..bytes.len() - 10];
+            matched += 10;
+        }
+    }
+    Some(matched)
+}
+
+fn matches_pattern_stem(stem: &[u8], pattern: &str) -> bool {
+    let display: Cow<'_, str> =
+        if pattern.contains("{name}") { Cow::Borrowed(pattern) } else { Cow::Owned(format!("{{name}}{pattern}")) };
+    if display.is_empty() || display.as_ref() == "{name}" {
+        return false;
+    }
+    let base = strip_collision_suffix(stem);
+    let Some((prefix, suffix)) = display.split_once("{name}") else {
+        return false;
+    };
+    if prefix.is_empty() && suffix.is_empty() || suffix.contains("{name}") {
+        return false;
+    }
+    let Some(pre_len) = match_prefix_with_date(base, prefix) else {
+        return false;
+    };
+    let rest = &base[pre_len..];
+    let Some(suf_len) = match_suffix_with_date(rest, suffix) else {
+        return false;
+    };
+    rest.len() > suf_len
+}
+
+fn utc_ymd_now() -> String {
+    let secs = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let z = secs.div_euclid(86_400) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    format!("{year:04}-{m:02}-{d:02}")
+}
+
 /// The `n`-th candidate file name (1-based) for an output.
 pub fn candidate_name(stem: &OsStr, ext: Option<&OsStr>, mode: OutputMode, n: u32) -> OsString {
-    let mut out = OsString::from(stem);
-    if mode == OutputMode::Beside {
-        out.push(".min");
-    }
+    candidate_name_with_suffix(stem, ext, mode, ".min", n)
+}
+
+/// The `n`-th candidate file name (1-based) for an output using a custom `suffix`/template in Beside mode.
+pub fn candidate_name_with_suffix(
+    stem: &OsStr,
+    ext: Option<&OsStr>,
+    mode: OutputMode,
+    suffix: &str,
+    n: u32,
+) -> OsString {
+    let date = if mode == OutputMode::Beside && suffix.contains("{date}") { utc_ymd_now() } else { String::new() };
+    candidate_name_with_date(stem, ext, mode, suffix, n, &date)
+}
+
+fn candidate_name_with_date(
+    stem: &OsStr,
+    ext: Option<&OsStr>,
+    mode: OutputMode,
+    pattern: &str,
+    n: u32,
+    date: &str,
+) -> OsString {
+    let mut out = if mode == OutputMode::Beside {
+        let expanded: Cow<'_, str> = if pattern.contains("{date}") {
+            Cow::Owned(pattern.replace("{date}", date))
+        } else {
+            Cow::Borrowed(pattern)
+        };
+        if expanded.contains("{name}") {
+            let mut built = OsString::new();
+            let mut parts = expanded.split("{name}").peekable();
+            while let Some(part) = parts.next() {
+                built.push(part);
+                if parts.peek().is_some() {
+                    built.push(stem);
+                }
+            }
+            built
+        } else {
+            let mut built = OsString::from(stem);
+            built.push(expanded.as_ref());
+            built
+        }
+    } else {
+        OsString::from(stem)
+    };
     if n >= 2 {
         out.push(format!(" ({n})"));
     }
@@ -252,10 +412,22 @@ impl TempFile {
         file.set_times(times)?;
         #[cfg(unix)]
         {
+            self.copy_permissions_from(original)?;
+        }
+        Ok(())
+    }
+
+    /// Copies only permission bits on Unix without overriding the output file's timestamps.
+    pub fn copy_permissions_from(&mut self, original: &fs::Metadata) -> io::Result<()> {
+        #[cfg(unix)]
+        {
             use std::os::unix::fs::PermissionsExt;
+            let file = self.file.as_ref().ok_or_else(closed)?;
             let mode = original.permissions().mode() & 0o7777;
             file.set_permissions(fs::Permissions::from_mode(mode | 0o200))?;
         }
+        #[cfg(not(unix))]
+        let _ = original;
         Ok(())
     }
 
@@ -464,15 +636,28 @@ pub fn make_writable(path: &Path) -> io::Result<()> {
 /// file. Returns the final path. `taken` names paths that are free on disk only for a moment (an
 /// original between its move to the trash and its replacement) and must not be used either.
 pub fn publish_noclobber(
-    mut temp: TempFile,
+    temp: TempFile,
     dir: &Path,
     stem: &OsStr,
     ext: Option<&OsStr>,
     mode: OutputMode,
     taken: &dyn Fn(&Path) -> bool,
 ) -> io::Result<PathBuf> {
+    publish_noclobber_with_suffix(temp, dir, stem, ext, mode, ".min", taken)
+}
+
+/// Like [`publish_noclobber`], but uses a custom filename `suffix` in Beside mode.
+pub fn publish_noclobber_with_suffix(
+    mut temp: TempFile,
+    dir: &Path,
+    stem: &OsStr,
+    ext: Option<&OsStr>,
+    mode: OutputMode,
+    suffix: &str,
+    taken: &dyn Fn(&Path) -> bool,
+) -> io::Result<PathBuf> {
     for n in 1..=MAX_COLLISION_INDEX {
-        let target = dir.join(candidate_name(stem, ext, mode, n));
+        let target = dir.join(candidate_name_with_suffix(stem, ext, mode, suffix, n));
         // On disk first: a name is reserved before its file goes, and released after it is back.
         if fs::symlink_metadata(&target).is_ok() || taken(&target) {
             continue;
@@ -500,6 +685,18 @@ mod tests {
         let png = Some(OsStr::new("png"));
         assert_eq!(candidate_name(s, png, OutputMode::Beside, 1), "photo.min.png");
         assert_eq!(candidate_name(s, png, OutputMode::Beside, 2), "photo.min (2).png");
+        assert_eq!(candidate_name_with_suffix(s, png, OutputMode::Beside, "_small", 1), "photo_small.png");
+        assert_eq!(candidate_name_with_suffix(s, png, OutputMode::Beside, "", 1), "photo.png");
+        assert_eq!(candidate_name_with_suffix(s, png, OutputMode::Beside, "", 2), "photo (2).png");
+        assert_eq!(
+            candidate_name_with_date(s, png, OutputMode::Beside, "small_{name}", 1, "2026-12-13"),
+            "small_photo.png"
+        );
+        assert_eq!(
+            candidate_name_with_date(s, png, OutputMode::Beside, "{name}-{date}", 2, "2026-12-13"),
+            "photo-2026-12-13 (2).png"
+        );
+        assert_eq!(candidate_name_with_date(s, png, OutputMode::Beside, "{name}", 2, "2026-12-13"), "photo (2).png");
         assert_eq!(candidate_name(s, png, OutputMode::Overwrite, 1), "photo.png");
         assert_eq!(candidate_name(s, png, OutputMode::Overwrite, 3), "photo (3).png");
         assert_eq!(candidate_name(s, None, OutputMode::Beside, 1), "photo.min");
@@ -582,6 +779,13 @@ mod tests {
         assert!(is_output_name(b"x.min.gz"));
         assert!(!is_output_name(b"logs.tar.gz"));
         assert!(!is_output_name(b"min.tar.gz"));
+        assert!(is_output_name_with_pattern(b"photo_tiny.png", "_tiny"));
+        assert!(is_output_name_with_pattern(b"photo_tiny (2).png", "_tiny"));
+        assert!(is_output_name_with_pattern(b"small_photo.png", "small_{name}"));
+        assert!(is_output_name_with_pattern(b"photo-2026-12-13.png", "{name}-{date}"));
+        assert!(!is_output_name_with_pattern(b"photo.png", ""));
+        assert!(!is_output_name_with_pattern(b"photo.png", "{name}"));
+        assert!(!is_output_name_with_pattern(b"small_.png", "small_{name}"));
     }
 
     #[test]

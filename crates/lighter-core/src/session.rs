@@ -26,10 +26,12 @@ use tokio::sync::broadcast;
 
 use crate::cascade::{Cascade, CascadeError, Lookup, ParamIndex, Scope, Target, View};
 use crate::cells::{
-    Cell, CellBoard, CellState, FINAL_ERROR, FINAL_HIDDEN, FINAL_OPTIMAL, QUEUED_PAUSED, QUEUED_STOPPED, luma_hash,
-    mean_luma,
+    Cell, CellBoard, CellState, FINAL_ERROR, FINAL_HIDDEN, FINAL_OPTIMAL, QUEUED_PAUSED, QUEUED_STOPPED,
+    is_queued_paused, luma_hash, mean_luma, paused_cell_value,
 };
-use crate::config::{ConfigError, ConfigIssue, GlobalDefaults, PerformanceSettings, ShellSettings};
+use crate::config::{
+    ConfigError, ConfigIssue, GlobalDefaults, OutputSettings, PerformanceSettings, ShellSettings, validate_suffix,
+};
 use crate::discovery::{self, DirName, DiscoveryOptions, DiscoveryReport, WalkFile, WalkSink};
 use crate::files::{FileId, FileStatus, FileTable, NO_DIR, NewFile, TableFull, flags};
 use crate::host::{CoreHost, ScratchRoot};
@@ -170,6 +172,16 @@ impl EngineCore {
     fn shutdown(&self) {
         if self.shutting_down.swap(true, Ordering::AcqRel) {
             return;
+        }
+        let sessions: Vec<Arc<SessionCore>> = {
+            let mut map = lock(&self.sessions);
+            map.retain(|_, w| w.strong_count() > 0);
+            map.values().filter_map(Weak::upgrade).collect()
+        };
+        for session in sessions {
+            for ctrl in lock(&session.inflight).values() {
+                ctrl.cancel();
+            }
         }
         self.scheduler.shutdown();
         self.services.workers.shutdown();
@@ -382,6 +394,21 @@ impl Engine {
         write(&self.0.global).set_shell(shell);
     }
 
+    pub fn output_settings(&self) -> OutputSettings {
+        read(&self.0.global).output()
+    }
+
+    /// Validates and updates `[output]` settings globally and pushes `auto_start` to live sessions.
+    pub fn set_output_settings(&self, mut out: OutputSettings) -> Result<(), ConfigError> {
+        out.suffix = validate_suffix(&out.suffix).map_err(ConfigError::InvalidValue)?;
+        let auto_start = out.auto_start;
+        write(&self.0.global).set_output(out);
+        for core in self.live_sessions() {
+            Session(core).set_auto_start(auto_start);
+        }
+        Ok(())
+    }
+
     pub fn performance(&self) -> PerformanceSettings {
         read(&self.0.global).performance()
     }
@@ -428,14 +455,16 @@ impl Engine {
                 groups: vec![Totals::default(); groups + 1],
                 codecs: vec![Count::default(); codecs],
                 paused: 0,
+                paused_active: 0,
                 pause_new: false,
             }),
             cells: CellBoard::new(),
             cascade: RwLock::new(Cascade::new(Arc::clone(&self.0.index), &global)),
             events,
             run_queue: Mutex::new(VecDeque::new()),
+            interactive_pending: AtomicUsize::new(0),
             registered: AtomicBool::new(false),
-            held: AtomicBool::new(!options.auto_start),
+            held: AtomicBool::new(!(options.auto_start && global.output().auto_start)),
             inflight: Mutex::new(HashMap::new()),
             cancel_gen: AtomicU64::new(0),
             sniff_queue: Mutex::new(VecDeque::new()),
@@ -687,6 +716,8 @@ struct Store {
     table: FileTable,
     /// Held jobs, including those still being identified or cancelled.
     paused: u64,
+    /// Active jobs currently suspended in place via pause.
+    paused_active: u64,
     /// Apply Pause all to subsequent files of the walk already in progress.
     pause_new: bool,
     /// Per group, plus one bucket for files without a group.
@@ -706,7 +737,7 @@ impl Store {
     /// Adds or removes a file's contribution to the tallies.
     fn account(&mut self, id: FileId, add: bool) {
         let b = self.bucket(self.table.group(id));
-        let Store { table, groups, codecs, paused, .. } = self;
+        let Store { table, groups, codecs, paused, paused_active, .. } = self;
         if table.has_flag(id, flags::REMOVED) {
             return;
         }
@@ -714,6 +745,9 @@ impl Store {
         let status = table.status(id);
         if table.has_flag(id, flags::PAUSED) {
             adj(paused, 1, add);
+            if status == FileStatus::Active {
+                adj(paused_active, 1, add);
+            }
         }
         if status == FileStatus::Unsupported {
             adj(&mut t.unsupported, 1, add);
@@ -851,9 +885,10 @@ struct SessionCore {
     cascade: RwLock<Cascade>,
     events: broadcast::Sender<SessionEvent>,
     run_queue: Mutex<VecDeque<u32>>,
+    interactive_pending: AtomicUsize,
     registered: AtomicBool,
     held: AtomicBool,
-    inflight: Mutex<HashMap<u32, Arc<AtomicBool>>>,
+    inflight: Mutex<HashMap<u32, Arc<InflightControl>>>,
     cancel_gen: AtomicU64,
     sniff_queue: Mutex<VecDeque<Range<u32>>>,
     sniffers: AtomicUsize,
@@ -974,10 +1009,61 @@ enum Finish {
     Optimal,
 }
 
+struct InflightControl {
+    cancel: AtomicBool,
+    paused: AtomicBool,
+    pause_epoch: AtomicU64,
+    progress: AtomicU8,
+    wait_lock: Mutex<()>,
+    wait_cv: Condvar,
+}
+
+impl InflightControl {
+    fn new() -> Self {
+        Self {
+            cancel: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            pause_epoch: AtomicU64::new(0),
+            progress: AtomicU8::new(0),
+            wait_lock: Mutex::new(()),
+            wait_cv: Condvar::new(),
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancel.store(true, Ordering::Release);
+        self.paused.store(false, Ordering::Release);
+        let _g = lock(&self.wait_lock);
+        self.wait_cv.notify_all();
+    }
+
+    fn pause(&self) {
+        self.paused.store(true, Ordering::Release);
+    }
+
+    fn resume(&self) {
+        self.pause_epoch.fetch_add(1, Ordering::AcqRel);
+        self.paused.store(false, Ordering::Release);
+        let _g = lock(&self.wait_lock);
+        self.wait_cv.notify_all();
+    }
+
+    fn wait_if_paused(&self, is_cancelled: impl Fn() -> bool) {
+        if !self.paused.load(Ordering::Acquire) || is_cancelled() {
+            return;
+        }
+        let mut guard = lock(&self.wait_lock);
+        while self.paused.load(Ordering::Acquire) && !is_cancelled() {
+            let (g, _) = self.wait_cv.wait_timeout(guard, Duration::from_millis(25)).unwrap_or_else(|e| e.into_inner());
+            guard = g;
+        }
+    }
+}
+
 struct JobSink<'a> {
     core: &'a SessionCore,
     id: u32,
-    flag: &'a AtomicBool,
+    ctrl: &'a InflightControl,
     generation: u64,
     last: AtomicU8,
     /// Long edge this job's previews are stored at; `None` when nobody looks.
@@ -988,6 +1074,7 @@ impl ProgressSink for JobSink<'_> {
     fn progress(&self, percent: u8) {
         // The codec can finish before the output has been verified and committed.
         let p = percent.min(99);
+        self.ctrl.progress.store(p, Ordering::Relaxed);
         if self.last.swap(p, Ordering::Relaxed) != p {
             self.core.cells.update(self.id, |c| if c.state() == CellState::Active { c.with_value(p) } else { c });
         }
@@ -1004,9 +1091,21 @@ impl ProgressSink for JobSink<'_> {
     }
 
     fn is_cancelled(&self) -> bool {
-        self.flag.load(Ordering::Relaxed)
+        self.ctrl.cancel.load(Ordering::Relaxed)
             || self.core.cancel_gen.load(Ordering::Relaxed) != self.generation
             || self.core.engine.shutting_down.load(Ordering::Relaxed)
+    }
+
+    fn is_paused(&self) -> bool {
+        self.ctrl.paused.load(Ordering::Acquire)
+    }
+
+    fn pause_epoch(&self) -> u64 {
+        self.ctrl.pause_epoch.load(Ordering::Acquire)
+    }
+
+    fn wait_if_paused(&self) {
+        self.ctrl.wait_if_paused(|| self.is_cancelled());
     }
 }
 
@@ -1027,6 +1126,8 @@ impl SessionCore {
         if !lock(&self.discoveries).is_empty()
             || self.sniffers.load(Ordering::Acquire) > 0
             || !lock(&self.sniff_queue).is_empty()
+            || !lock(&self.run_queue).is_empty()
+            || self.interactive_pending.load(Ordering::Acquire) > 0
             || !lock(&self.inflight).is_empty()
         {
             return false;
@@ -1064,11 +1165,11 @@ impl SessionCore {
                 let s = read(&self.store);
                 ids.iter().map(|&i| s.table.group(FileId(i))).collect()
             };
-            let runner: Arc<dyn Runner> = me;
-            self.engine.scheduler.push_interactive(ids.iter().zip(groups).map(|(&id, g)| Job {
-                runner: Arc::clone(&runner),
-                file: FileId(id),
-                video: self.is_video(g),
+            self.interactive_pending.fetch_add(ids.len(), Ordering::AcqRel);
+            self.engine.scheduler.push_interactive(ids.iter().zip(groups).map(|(&id, g)| {
+                let runner: Arc<dyn Runner> =
+                    Arc::new(InteractiveRunner(InteractiveJobGuard { core: Arc::clone(&me) }));
+                Job { runner, file: FileId(id), video: self.is_video(g) }
             }));
         } else {
             lock(&self.run_queue).extend(ids.iter().copied());
@@ -1085,15 +1186,18 @@ impl SessionCore {
             cancel: &cancel,
             known: None,
             dir_files: HashMap::new(),
+            rerun: Vec::new(),
             files: 0,
             bytes: 0,
             pending: None,
             last_event: Instant::now(),
         };
-        let report = discovery::walk(
+        let output_pattern = read(&self.engine.global).output().suffix.clone();
+        let report = discovery::walk_with_pattern(
             self.engine.scheduler.io_pool(),
             &roots,
             self.options.discovery,
+            &output_pattern,
             Arc::clone(&cancel),
             &mut sink,
         );
@@ -1130,19 +1234,19 @@ impl SessionCore {
         known
     }
 
-    /// Path keys of the session's files directly in `parent` (path key `parent_key`).
-    fn files_in_dir(&self, parent: &Path, parent_key: &[u8]) -> HashSet<Vec<u8>> {
+    /// Files already in the session directly under `parent` (`path_key` -> `FileId`).
+    fn files_in_dir(&self, parent: &Path, parent_key: &[u8]) -> HashMap<Vec<u8>, FileId> {
         let store = read(&self.store);
         let t = &store.table;
         let dirs: HashSet<u32> =
             (0..t.dir_count()).filter(|&d| t.dir_path(d).is_some_and(|p| paths::path_key(&p) == parent_key)).collect();
         if dirs.is_empty() {
-            return HashSet::new();
+            return HashMap::new();
         }
         (0..t.len())
             .map(FileId)
             .filter(|&id| dirs.contains(&t.dir_of(id)) && !t.has_flag(id, flags::REMOVED))
-            .map(|id| paths::path_key(&parent.join(t.name(id))))
+            .map(|id| (paths::path_key(&parent.join(t.name(id))), id))
             .collect()
     }
 
@@ -1311,7 +1415,7 @@ impl SessionCore {
 
     fn run_job(self: &Arc<Self>, id: FileId, threads: usize) {
         let generation = self.cancel_gen.load(Ordering::Acquire);
-        let flag = Arc::new(AtomicBool::new(false));
+        let ctrl = Arc::new(InflightControl::new());
         let info = {
             let mut store = write(&self.store);
             let t = &store.table;
@@ -1320,8 +1424,8 @@ impl SessionCore {
             } else {
                 let info = JobInfo { path: t.path(id), name: t.name(id), group: t.group(id), codec: t.codec(id) };
                 store.mutate(id, |t| t.set_status(id, FileStatus::Active));
-                // A controller observing Active must already be able to cancel this job.
-                lock(&self.inflight).insert(id.0, Arc::clone(&flag));
+                // A controller observing Active must already be able to pause or cancel this job.
+                lock(&self.inflight).insert(id.0, Arc::clone(&ctrl));
                 self.cells.update(id.0, |c| c.with_state(CellState::Active, 0));
                 Some(info)
             }
@@ -1330,7 +1434,7 @@ impl SessionCore {
             self.check_idle();
             return;
         };
-        let result = self.execute(id, &info, &flag, generation, threads);
+        let result = self.execute(id, &info, &ctrl, generation, threads);
         self.finish(id, result);
     }
 
@@ -1338,7 +1442,7 @@ impl SessionCore {
         &self,
         id: FileId,
         info: &JobInfo,
-        flag: &AtomicBool,
+        ctrl: &InflightControl,
         generation: u64,
         threads: usize,
     ) -> Result<Finish, CodecError> {
@@ -1379,7 +1483,7 @@ impl SessionCore {
             }
             (None, None) => return Err(CodecError::Other("the file's location is unknown".into())),
         };
-        let sink = JobSink { core: self, id: id.0, flag, generation, last: AtomicU8::new(0), preview_edge };
+        let sink = JobSink { core: self, id: id.0, ctrl, generation, last: AtomicU8::new(0), preview_edge };
         let outcome =
             with_host(Arc::clone(&self.engine.host), || pipeline::compress(services, codec, &input, &config, &sink))?;
         if sink.is_cancelled() || read(&self.store).table.has_flag(id, flags::REMOVED) {
@@ -1487,20 +1591,33 @@ impl SessionCore {
         let in_len = read(&self.store).table.in_size(id);
         let out_len = out.len;
 
+        let out_cfg = read(&self.engine.global).output();
+        let target_dir = if mode == OutputMode::Beside && !out_cfg.folder.trim().is_empty() {
+            let custom = Path::new(out_cfg.folder.trim());
+            let resolved = if custom.is_relative() { dir.join(custom) } else { custom.to_path_buf() };
+            fs::create_dir_all(&resolved).map_err(|e| write_error(&resolved, &e))?;
+            resolved
+        } else {
+            dir.clone()
+        };
+        let suffix = if mode == OutputMode::Beside { out_cfg.suffix.as_str() } else { ".min" };
+
         let mut temp = match out.output.data {
             OutputData::Bytes(b) => {
-                let mut t = TempFile::create_in(&dir).map_err(|e| write_error(&dir, &e))?;
-                t.write_all(&b).map_err(|e| write_error(&dir, &e))?;
+                let mut t = TempFile::create_in(&target_dir).map_err(|e| write_error(&target_dir, &e))?;
+                t.write_all(&b).map_err(|e| write_error(&target_dir, &e))?;
                 t
             }
-            OutputData::File(p) => TempFile::adopt(&p, &dir).map_err(|e| write_error(&dir, &e))?,
+            OutputData::File(p) => TempFile::adopt(&p, &target_dir).map_err(|e| write_error(&target_dir, &e))?,
         };
-        if let Some(m) = source_meta
-            && let Err(e) = temp.copy_metadata_from(m)
-        {
-            tracing::debug!(error = %e, "could not copy timestamps");
+        if let Some(m) = source_meta {
+            let meta_res =
+                if out_cfg.preserve_timestamps { temp.copy_metadata_from(m) } else { temp.copy_permissions_from(m) };
+            if let Err(e) = meta_res {
+                tracing::debug!(error = %e, "could not apply output metadata");
+            }
         }
-        temp.finish().map_err(|e| write_error(&dir, &e))?;
+        temp.finish().map_err(|e| write_error(&target_dir, &e))?;
         let commit_mode = match mode {
             OutputMode::Beside => CommitMode::Beside,
             OutputMode::Overwrite => CommitMode::Overwrite,
@@ -1516,18 +1633,28 @@ impl SessionCore {
         let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
         let taken = |p: &Path| lock(&self.engine.replacing).contains(&paths::path_key(p));
 
-        // Re-run with the same mode: replace our previous output.
+        // Re-run with the same mode: replace our previous output if target directory and suffix match.
         if let Some(prev) = prev.as_ref().filter(|p| p.mode == commit_mode) {
             let ours = prev.output_unchanged();
             let prev_name = prev.output.file_name().unwrap_or_default();
             let same_ext = output::written_extension(prev_name)
                 == ext.as_ref().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-            let output = if ours && same_ext {
-                temp.persist(&prev.output, true).map_err(|e| write_error(&dir, &e.error))?;
+            let same_target =
+                prev_matches_target(&prev.output, &target_dir, &stem, ext.as_deref(), commit_mode, suffix);
+            let output = if ours && same_ext && same_target {
+                temp.persist(&prev.output, true).map_err(|e| write_error(&target_dir, &e.error))?;
                 prev.output.clone()
             } else {
-                let p = output::publish_noclobber(temp, &dir, &stem, ext.as_deref(), mode, &taken)
-                    .map_err(|e| write_error(&dir, &e))?;
+                let p = output::publish_noclobber_with_suffix(
+                    temp,
+                    &target_dir,
+                    &stem,
+                    ext.as_deref(),
+                    mode,
+                    suffix,
+                    &taken,
+                )
+                .map_err(|e| write_error(&target_dir, &e))?;
                 if ours {
                     let _ = fs::remove_file(&prev.output);
                 }
@@ -1548,8 +1675,16 @@ impl SessionCore {
         }
         match commit_mode {
             CommitMode::Beside => {
-                let output = output::publish_noclobber(temp, &dir, &stem, ext.as_deref(), mode, &taken)
-                    .map_err(|e| write_error(&dir, &e))?;
+                let output = output::publish_noclobber_with_suffix(
+                    temp,
+                    &target_dir,
+                    &stem,
+                    ext.as_deref(),
+                    mode,
+                    suffix,
+                    &taken,
+                )
+                .map_err(|e| write_error(&target_dir, &e))?;
                 let rec = CommitRecord {
                     mode: commit_mode,
                     out_mtime: mtime(&output),
@@ -1584,8 +1719,16 @@ impl SessionCore {
                     let output = match temp.persist(&original, false) {
                         Ok(()) => original.clone(),
                         Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => {
-                            output::publish_noclobber(e.temp, &dir, &stem, ext.as_deref(), mode, &taken)
-                                .map_err(|e| write_error(&dir, &e))?
+                            output::publish_noclobber_with_suffix(
+                                e.temp,
+                                &dir,
+                                &stem,
+                                ext.as_deref(),
+                                mode,
+                                suffix,
+                                &taken,
+                            )
+                            .map_err(|e| write_error(&dir, &e))?
                         }
                         Err(e) => {
                             drop(e.temp);
@@ -1603,8 +1746,9 @@ impl SessionCore {
                     rec.output = output;
                     self.record(id, &original, in_len, rec, journal);
                 } else {
-                    let output = output::publish_noclobber(temp, &dir, &stem, ext.as_deref(), mode, &taken)
-                        .map_err(|e| write_error(&dir, &e))?;
+                    let output =
+                        output::publish_noclobber_with_suffix(temp, &dir, &stem, ext.as_deref(), mode, suffix, &taken)
+                            .map_err(|e| write_error(&dir, &e))?;
                     match self.engine.trash.delete(&original) {
                         Ok(record) => {
                             let rec = CommitRecord {
@@ -1678,7 +1822,7 @@ impl SessionCore {
         };
         let (requeue, final_status) = {
             let mut store = write(&self.store);
-            lock(&self.inflight).remove(&id.0);
+            let ctrl_progress = lock(&self.inflight).remove(&id.0).map_or(0, |c| c.progress.load(Ordering::Relaxed));
             let removed = store.table.has_flag(id, flags::REMOVED);
             // A commit that already succeeded wins a race with the user command.
             let paused = result.is_err() && store.table.has_flag(id, flags::PAUSED);
@@ -1714,7 +1858,7 @@ impl SessionCore {
                 FileStatus::Optimal => (CellState::Final, FINAL_OPTIMAL),
                 FileStatus::Failed => (CellState::Final, FINAL_ERROR),
                 FileStatus::Cancelled => (CellState::Queued, QUEUED_STOPPED),
-                _ if paused => (CellState::Queued, QUEUED_PAUSED),
+                _ if paused => (CellState::Queued, paused_cell_value(ctrl_progress)),
                 _ => (CellState::Queued, 0),
             };
             if !removed {
@@ -1822,7 +1966,11 @@ impl SessionCore {
                 }
                 if matches!(
                     t.status(id),
-                    FileStatus::Active | FileStatus::Done | FileStatus::Optimal | FileStatus::Failed
+                    FileStatus::Active
+                        | FileStatus::Done
+                        | FileStatus::Optimal
+                        | FileStatus::Failed
+                        | FileStatus::Cancelled
                 ) {
                     self.set_dirty(&mut store.table, id, true);
                 }
@@ -1864,11 +2012,20 @@ impl SessionCore {
                 }
                 match store.table.status(id) {
                     FileStatus::Active => {
-                        store.table.set_flag(id, flags::REQUEUE, true);
+                        store.mutate(id, |t| {
+                            t.set_flag(id, flags::PAUSED | flags::STOPPING | flags::RESUMING, false);
+                            t.set_flag(id, flags::REQUEUE, true);
+                        });
                         running.push(i);
                     }
-                    FileStatus::Done | FileStatus::Optimal | FileStatus::Failed => {
-                        store.mutate(id, |t| t.set_status(id, FileStatus::Queued));
+                    FileStatus::Done | FileStatus::Optimal | FileStatus::Failed | FileStatus::Cancelled => {
+                        if store.table.has_flag(id, flags::UNDONE) {
+                            self.undone.fetch_sub(1, Ordering::AcqRel);
+                        }
+                        store.mutate(id, |t| {
+                            t.set_flag(id, flags::UNDONE | flags::PAUSED | flags::STOPPING | flags::RESUMING, false);
+                            t.set_status(id, FileStatus::Queued);
+                        });
                         ready.push(i);
                     }
                     _ => {}
@@ -1878,8 +2035,8 @@ impl SessionCore {
         {
             let inflight = lock(&self.inflight);
             for i in &running {
-                if let Some(f) = inflight.get(i) {
-                    f.store(true, Ordering::Release);
+                if let Some(ctrl) = inflight.get(i) {
+                    ctrl.cancel();
                 }
             }
         }
@@ -1896,6 +2053,89 @@ impl SessionCore {
             self.emit(SessionEvent::Applied { files: n, live });
         }
         n
+    }
+
+    pub(super) fn rerun_ids(&self, ids: &[FileId], interactive: bool) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut ready = Vec::new();
+        let mut unsniffed = Vec::new();
+        let mut resumed = Vec::new();
+        {
+            let mut store = write(&self.store);
+            let inflight = lock(&self.inflight);
+            let mut seen = HashSet::with_capacity(ids.len());
+            for &id in ids {
+                if !seen.insert(id.0) || id.0 >= store.table.len() || store.table.has_flag(id, flags::REMOVED) {
+                    continue;
+                }
+                if store.table.codec(id).is_none() {
+                    if store.table.status(id) == FileStatus::Cancelled {
+                        store.mutate(id, |t| t.set_status(id, FileStatus::Discovered));
+                        unsniffed.push(id.0);
+                    }
+                    continue;
+                }
+                match store.table.status(id) {
+                    FileStatus::Active => {
+                        if store.table.has_flag(id, flags::PAUSED) {
+                            store.mutate(id, |t| t.set_flag(id, flags::PAUSED, false));
+                            if let Some(ctrl) = inflight.get(&id.0) {
+                                ctrl.resume();
+                                resumed.push((id.0, ctrl.progress.load(Ordering::Relaxed)));
+                            }
+                        }
+                    }
+                    FileStatus::Done
+                    | FileStatus::Optimal
+                    | FileStatus::Failed
+                    | FileStatus::Cancelled
+                    | FileStatus::Queued => {
+                        if store.table.has_flag(id, flags::UNDONE) {
+                            self.undone.fetch_sub(1, Ordering::AcqRel);
+                        }
+                        self.set_dirty(&mut store.table, id, false);
+                        store.mutate(id, |t| {
+                            t.set_flag(
+                                id,
+                                flags::PAUSED | flags::STOPPING | flags::RESUMING | flags::REQUEUE | flags::UNDONE,
+                                false,
+                            );
+                            t.set_status(id, FileStatus::Queued);
+                        });
+                        ready.push(id.0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (i, progress) in resumed {
+            self.cells.update(i, |c| if c.is_hidden() { c } else { c.with_state(CellState::Active, progress) });
+        }
+        for &i in &ready {
+            self.cells.update(i, |c| if c.is_hidden() { c } else { c.with_state(CellState::Queued, 0) });
+        }
+        if !ready.is_empty() {
+            let ready_set: HashSet<u32> = ready.iter().copied().collect();
+            lock(&self.extras).errors.retain(|k, _| !ready_set.contains(k));
+            self.queue(&ready, interactive);
+        }
+        let mut run: Option<Range<u32>> = None;
+        for i in unsniffed {
+            run = match run {
+                Some(r) if r.end == i => Some(r.start..i + 1),
+                Some(r) => {
+                    self.enqueue_sniff(r);
+                    Some(i..i + 1)
+                }
+                None => Some(i..i + 1),
+            };
+        }
+        if let Some(r) = run {
+            self.enqueue_sniff(r);
+        }
+        self.check_idle();
     }
 
     fn set_pip(&self, target: Target) {
@@ -1916,6 +2156,25 @@ impl SessionCore {
             let _ = self.idle_cv.wait_timeout(g, Duration::from_millis(20));
         }
         true
+    }
+}
+
+struct InteractiveJobGuard {
+    core: Arc<SessionCore>,
+}
+
+impl Drop for InteractiveJobGuard {
+    fn drop(&mut self) {
+        self.core.interactive_pending.fetch_sub(1, Ordering::AcqRel);
+        self.core.check_idle();
+    }
+}
+
+struct InteractiveRunner(InteractiveJobGuard);
+
+impl Runner for InteractiveRunner {
+    fn run(&self, file: FileId, threads: usize) {
+        self.0.core.run_job(file, threads);
     }
 }
 
@@ -1962,9 +2221,11 @@ struct SessionSink<'a> {
     /// Path keys of files already in the session under the current root, when it overlaps
     /// something added before (dropping the same folder again adds only new files).
     known: Option<HashSet<Vec<u8>>>,
-    /// Path keys of the session's files per folder (by folder path key), built on the first
-    /// explicitly named file of that folder that may already be in the session.
-    dir_files: HashMap<Vec<u8>, HashSet<Vec<u8>>>,
+    /// Existing session files per folder (by folder path key), built on the first explicitly named
+    /// file of that folder that may already be in the session.
+    dir_files: HashMap<Vec<u8>, HashMap<Vec<u8>, FileId>>,
+    /// Existing files re-dropped explicitly after settling/stopping/pausing; rerun in place on flush.
+    rerun: Vec<FileId>,
     files: u64,
     bytes: u64,
     pending: Option<Range<u32>>,
@@ -1990,6 +2251,10 @@ impl SessionSink<'_> {
     fn flush(&mut self) {
         if let Some(p) = self.pending.take() {
             self.core.emit(SessionEvent::FilesAdded { first: FileId(p.start), count: p.end - p.start });
+        }
+        if !self.rerun.is_empty() {
+            let rerun = std::mem::take(&mut self.rerun);
+            self.core.rerun_ids(&rerun, true);
         }
         self.core.emit(SessionEvent::Discovery { files: self.files, bytes: self.bytes });
         self.last_event = Instant::now();
@@ -2051,7 +2316,19 @@ impl WalkSink for SessionSink<'_> {
             let core = self.core;
             let known =
                 self.dir_files.entry(parent_key.clone()).or_insert_with(|| core.files_in_dir(parent, &parent_key));
-            if known.contains(&key) {
+            if let Some(&existing_id) = known.get(&key) {
+                let should_rerun = {
+                    let store = read(&core.store);
+                    !store.table.has_flag(existing_id, flags::REMOVED)
+                        && (store.table.has_flag(existing_id, flags::PAUSED)
+                            || matches!(
+                                store.table.status(existing_id),
+                                FileStatus::Done | FileStatus::Optimal | FileStatus::Failed | FileStatus::Cancelled
+                            ))
+                };
+                if should_rerun {
+                    self.rerun.push(existing_id);
+                }
                 return;
             }
         }
@@ -2063,7 +2340,7 @@ impl WalkSink for SessionSink<'_> {
             let first = FileId(range.start);
             write(&self.core.store).table.set_flag(first, flags::EXPLICIT, true);
             if let Some(known) = self.dir_files.get_mut(&parent_key) {
-                known.insert(key);
+                known.insert(key, first);
             }
             self.added(range);
         }
@@ -2159,6 +2436,16 @@ impl Session {
             self.0.check_idle();
         }
         Ok(id)
+    }
+
+    /// Changes whether newly added or held files start compressing automatically.
+    pub fn set_auto_start(&self, auto_start: bool) {
+        let was_held = self.0.held.swap(!auto_start, Ordering::AcqRel);
+        if auto_start && was_held {
+            self.start();
+        } else {
+            self.0.check_idle();
+        }
     }
 
     /// Starts (or resumes after [`Session::cancel`]) a session created with `auto_start: false`.
@@ -2479,6 +2766,9 @@ impl Session {
                     continue;
                 }
                 self.0.set_dirty(&mut store.table, id, false);
+                if store.table.has_flag(id, flags::UNDONE) {
+                    self.0.undone.fetch_sub(1, Ordering::AcqRel);
+                }
                 store.mutate(id, |t| t.set_flag(id, flags::REMOVED, true));
                 removed += 1;
             }
@@ -2490,8 +2780,8 @@ impl Session {
             for &id in ids {
                 cascade.forget_file(id);
                 previews.remove(id.0);
-                if let Some(f) = inflight.get(&id.0) {
-                    f.store(true, Ordering::Release);
+                if let Some(ctrl) = inflight.get(&id.0) {
+                    ctrl.cancel();
                 }
                 self.0.cells.update(id.0, |c| c.with_state(CellState::Final, FINAL_HIDDEN));
             }
@@ -2633,6 +2923,33 @@ impl Session {
         core.emit(SessionEvent::Redone(report.clone()));
         Ok(report)
     }
+}
+
+fn prev_matches_target(
+    prev: &Path,
+    target_dir: &Path,
+    stem: &OsStr,
+    ext: Option<&OsStr>,
+    mode: CommitMode,
+    suffix: &str,
+) -> bool {
+    let Some(parent) = prev.parent() else { return false };
+    if paths::path_key(parent) != paths::path_key(target_dir) {
+        return false;
+    }
+    if mode != CommitMode::Beside {
+        return true;
+    }
+    let Some(prev_name) = prev.file_name() else { return false };
+    let expected1 = output::candidate_name_with_suffix(stem, ext, OutputMode::Beside, suffix, 1);
+    let expected_stem = output::split_name(&expected1).0.as_encoded_bytes();
+    let prev_stem = output::split_name(prev_name).0.as_encoded_bytes();
+    prev_stem == expected_stem
+        || prev_stem
+            .strip_prefix(expected_stem)
+            .and_then(|rest| rest.strip_prefix(b" ("))
+            .and_then(|rest| rest.strip_suffix(b")"))
+            .is_some_and(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit))
 }
 
 #[cfg(test)]

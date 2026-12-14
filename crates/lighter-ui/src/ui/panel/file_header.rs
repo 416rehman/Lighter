@@ -198,6 +198,10 @@ impl Builder {
         if h.result.is_some() && h.original.is_some() {
             actions.extend(ResultAction::ORIGINAL);
         }
+        if h.rerun_label.is_some() {
+            actions.push(ResultAction::Rerun);
+        }
+        actions.push(ResultAction::Remove);
         let available = visible_h.unwrap_or(self.out.height);
         let face = if self.size(Face::FileDetail) * 14. + 34. <= self.wc { Face::FileDetail } else { Face::LabelCase };
         let size = self.size(face);

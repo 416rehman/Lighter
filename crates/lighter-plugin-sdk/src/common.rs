@@ -13,7 +13,7 @@ pub const INTENSITY: ParamDef = ParamDef::new(
 );
 
 pub const MAX_SIZE: ParamDef = ParamDef::new("max_size", "MAX SIZE", ParamKind::ByteSize { default: None }).with_help(
-    "Enter 2 MB or 60% of each original file’s size. Results can exceed the target. This can reduce quality or dimensions even with Lossless.",
+    "Target file size (e.g. 5 MB, 500 KB) or percentage of original (e.g. 50%). Leave Off for automatic compression. Results may exceed the target and can lower quality or dimensions.",
 );
 
 pub const OUTPUT: ParamDef =
@@ -105,8 +105,167 @@ pub mod shell {
     pub const SUBMENU: ParamDef = ParamDef::new("submenu", "SUBMENU", ParamKind::Bool { default: false })
         .with_help("Group Make Lighter, Make Lighter (Aggressive) and Open in Lighter… under one Lighter entry");
 
+    pub const VIDEO_ACTION: ParamDef = ParamDef::new(
+        "video_action",
+        "VIDEO ACTION",
+        ParamKind::Enum {
+            options: &["Default", "Compress to GIF", "Aggressive", "Extract MP3", "Open in Lighter"],
+            default_idx: 0,
+        },
+    )
+    .with_help("Right-click action when only video files are selected");
+
+    pub const IMAGE_ACTION: ParamDef = ParamDef::new(
+        "image_action",
+        "IMAGE ACTION",
+        ParamKind::Enum {
+            options: &[
+                "Default",
+                "Convert to WebP",
+                "Convert to JPEG",
+                "Convert to PNG",
+                "Convert to PDF",
+                "Combine to PDF",
+                "Aggressive",
+                "Open in Lighter",
+            ],
+            default_idx: 0,
+        },
+    )
+    .with_help("Right-click action when only image files are selected");
+
+    pub const DOC_ACTION: ParamDef = ParamDef::new(
+        "doc_action",
+        "DOC ACTION",
+        ParamKind::Enum {
+            options: &["Default", "PDF to PNG", "PDF to JPEG", "Aggressive", "Open in Lighter"],
+            default_idx: 0,
+        },
+    )
+    .with_help("Right-click action when only document files are selected");
+
+    pub const AUDIO_ACTION: ParamDef = ParamDef::new(
+        "audio_action",
+        "AUDIO ACTION",
+        ParamKind::Enum {
+            options: &["Default", "Convert to MP3", "Convert to Opus", "Aggressive", "Open in Lighter"],
+            default_idx: 0,
+        },
+    )
+    .with_help("Right-click action when only audio files are selected");
+
+    /// Per-type shell action chosen in Global Defaults -> Shell and dispatched from context menus.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+    pub enum ShellAction {
+        #[default]
+        Default,
+        Aggressive,
+        Open,
+        Gif,
+        Mp3,
+        Opus,
+        Webp,
+        Jpeg,
+        Png,
+        Pdf,
+        CombinePdf,
+        PdfPng,
+        PdfJpeg,
+    }
+
+    pub const VIDEO_ACTIONS: [ShellAction; 5] =
+        [ShellAction::Default, ShellAction::Gif, ShellAction::Aggressive, ShellAction::Mp3, ShellAction::Open];
+
+    pub const IMAGE_ACTIONS: [ShellAction; 8] = [
+        ShellAction::Default,
+        ShellAction::Webp,
+        ShellAction::Jpeg,
+        ShellAction::Png,
+        ShellAction::Pdf,
+        ShellAction::CombinePdf,
+        ShellAction::Aggressive,
+        ShellAction::Open,
+    ];
+
+    pub const DOC_ACTIONS: [ShellAction; 5] =
+        [ShellAction::Default, ShellAction::PdfPng, ShellAction::PdfJpeg, ShellAction::Aggressive, ShellAction::Open];
+
+    pub const AUDIO_ACTIONS: [ShellAction; 5] =
+        [ShellAction::Default, ShellAction::Mp3, ShellAction::Opus, ShellAction::Aggressive, ShellAction::Open];
+
+    impl ShellAction {
+        pub fn as_str(self) -> &'static str {
+            match self {
+                Self::Default => "default",
+                Self::Aggressive => "aggressive",
+                Self::Open => "open",
+                Self::Gif => "gif",
+                Self::Mp3 => "mp3",
+                Self::Opus => "opus",
+                Self::Webp => "webp",
+                Self::Jpeg => "jpeg",
+                Self::Png => "png",
+                Self::Pdf => "pdf",
+                Self::CombinePdf => "combine_pdf",
+                Self::PdfPng => "pdf_png",
+                Self::PdfJpeg => "pdf_jpeg",
+            }
+        }
+
+        pub fn parse(raw: &str) -> Option<Self> {
+            match raw.trim().to_ascii_lowercase().replace(['-', ' '], "_").as_str() {
+                "default" => Some(Self::Default),
+                "aggressive" | "make_lighter_(aggressive)" => Some(Self::Aggressive),
+                "open" | "open_in_lighter" | "openinlighter" => Some(Self::Open),
+                "gif" | "compress_to_gif" | "compresstogif" => Some(Self::Gif),
+                "mp3" | "extract_mp3" | "extractmp3" | "convert_to_mp3" | "converttomp3" => Some(Self::Mp3),
+                "opus" | "convert_to_opus" | "converttoopus" => Some(Self::Opus),
+                "webp" | "convert_to_webp" | "converttowebp" => Some(Self::Webp),
+                "jpeg" | "jpg" | "convert_to_jpeg" | "converttojpeg" => Some(Self::Jpeg),
+                "png" | "convert_to_png" | "converttopng" => Some(Self::Png),
+                "pdf" | "convert_to_pdf" | "converttopdf" => Some(Self::Pdf),
+                "combine_pdf" | "combinetopdf" | "combine_to_pdf" => Some(Self::CombinePdf),
+                "pdf_png" | "pdftopng" | "pdf_to_png" => Some(Self::PdfPng),
+                "pdf_jpeg" | "pdf_jpg" | "pdftojpeg" | "pdf_to_jpeg" => Some(Self::PdfJpeg),
+                _ => None,
+            }
+        }
+
+        pub fn parse_for(options: &[Self], raw: &str) -> Option<Self> {
+            let parsed = Self::parse(raw)?;
+            options.contains(&parsed).then_some(parsed)
+        }
+
+        pub fn from_enum_index(options: &[Self], idx: u16) -> Self {
+            options.get(idx as usize).copied().unwrap_or(Self::Default)
+        }
+
+        pub fn enum_index_for(self, options: &[Self]) -> u16 {
+            options.iter().position(|&a| a == self).unwrap_or(0) as u16
+        }
+
+        pub fn menu_title(self, audio_group: bool) -> &'static str {
+            match self {
+                Self::Default => "Make Lighter",
+                Self::Aggressive => "Make Lighter (Aggressive)",
+                Self::Open => "Open in Lighter\u{2026}",
+                Self::Gif => "Compress to GIF",
+                Self::Mp3 if audio_group => "Convert to MP3",
+                Self::Mp3 => "Extract MP3",
+                Self::Opus => "Convert to Opus",
+                Self::Webp => "Convert to WebP",
+                Self::Jpeg => "Convert to JPEG",
+                Self::Png => "Convert to PNG",
+                Self::Pdf => "Convert to PDF",
+                Self::CombinePdf => "Combine to PDF",
+                Self::PdfPng => "PDF to PNG",
+                Self::PdfJpeg => "PDF to JPEG",
+            }
+        }
+    }
+
     /// Shell parameters in compartment order.
-    pub const SHELL: &[ParamDef] = &[MODE, SUBMENU];
+    pub const SHELL: &[ParamDef] = &[MODE, SUBMENU, VIDEO_ACTION, IMAGE_ACTION, DOC_ACTION, AUDIO_ACTION];
 }
 
 /// Perceptual floors from default output must score ≥ 82 (perceptually lossless),

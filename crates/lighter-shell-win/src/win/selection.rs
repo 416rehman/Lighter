@@ -7,7 +7,7 @@ use windows::Win32::UI::Shell::{IShellItem, IShellItemArray, SIGDN_FILESYSPATH};
 use windows_core::HRESULT;
 
 use super::wide::CoTaskString;
-use crate::INPUT_EXTENSIONS;
+use crate::{INPUT_EXTENSIONS, SelectionGroup, group_for_extension};
 
 // IExplorerCommand::GetState uses E_PENDING to request a retry off the menu thread.
 const E_PENDING: HRESULT = HRESULT(0x8000_000A_u32 as i32);
@@ -38,6 +38,41 @@ fn text_item(item: &IShellItem, path: &Path) -> bool {
     })
 }
 
+fn path_group(path: &Path) -> Option<SelectionGroup> {
+    path.extension().and_then(|ext| ext.to_str()).and_then(group_for_extension)
+}
+
+fn is_folder(item: &IShellItem) -> bool {
+    // SAFETY: plain COM call on a live shell item.
+    unsafe { item.GetAttributes(SFGAO_FOLDER | SFGAO_STREAM) }
+        .map_or(true, |flags| flags.contains(SFGAO_FOLDER) && !flags.contains(SFGAO_STREAM))
+}
+
+/// Returns `Some(group)` only when a small selection contains files all belonging to one group.
+pub(crate) fn selection_group(items: Option<&IShellItemArray>) -> Option<SelectionGroup> {
+    let items = items?;
+    // SAFETY: plain COM call on a live array.
+    let count = unsafe { items.GetCount() }.unwrap_or(0);
+    if !(1..=QUICK_ITEMS).contains(&count) {
+        return None;
+    }
+    let mut group: Option<SelectionGroup> = None;
+    for i in 0..count {
+        // SAFETY: `i` < count.
+        let Ok(item) = (unsafe { items.GetItemAt(i) }) else { return None };
+        let path = filesystem_path(&item)?;
+        let g = path_group(&path)?;
+        if is_folder(&item) {
+            return None;
+        }
+        match group {
+            None => group = Some(g),
+            Some(prev) if prev != g => return None,
+            Some(_) => {}
+        }
+    }
+    group
+}
 /// Only specialize the menu title for a bounded selection. Invoke checks the complete list.
 pub(crate) fn text_menu(items: Option<&IShellItemArray>) -> bool {
     let Some(items) = items else { return false };
@@ -89,21 +124,34 @@ pub(crate) fn applies_to(items: Option<&IShellItemArray>, slow: bool) -> windows
 /// Every item's filesystem path, enumerated once, in Explorer's order. Items without one (zip
 /// folder contents, Control Panel, other virtual folders) are left out. Paths stay UTF-16 exact:
 /// NTFS names may hold unpaired surrogates, and `lighter-ipc` carries them losslessly.
-pub(crate) fn collect(items: &IShellItemArray) -> windows_core::Result<(Vec<PathBuf>, bool)> {
+pub(crate) fn collect(items: &IShellItemArray) -> windows_core::Result<(Vec<PathBuf>, bool, Option<SelectionGroup>)> {
     // SAFETY: plain COM call on a live array.
     let count = unsafe { items.GetCount()? };
     // The count comes from another component; reserve for typical selections and let larger ones grow.
     let mut paths = Vec::with_capacity((count as usize).min(1 << 16));
     let mut text_only = true;
+    let mut group: Option<SelectionGroup> = None;
+    let mut mixed_or_unknown = false;
     for index in 0..count {
         // SAFETY: `index` < count.
         let Ok(item) = (unsafe { items.GetItemAt(index) }) else { continue };
         if let Some(path) = filesystem_path(&item) {
             text_only = text_only && text_item(&item, &path);
+            if !mixed_or_unknown {
+                match path_group(&path) {
+                    Some(g) if !is_folder(&item) => match group {
+                        None => group = Some(g),
+                        Some(prev) if prev != g => mixed_or_unknown = true,
+                        Some(_) => {}
+                    },
+                    _ => mixed_or_unknown = true,
+                }
+            }
             paths.push(path);
         }
     }
-    Ok((paths, text_only))
+    let final_group = if mixed_or_unknown { None } else { group };
+    Ok((paths, text_only, final_group))
 }
 
 #[cfg(test)]

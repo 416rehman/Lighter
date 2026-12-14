@@ -88,7 +88,7 @@ async fn the_schema_lists_every_scope_with_effective_defaults() {
     assert_eq!(max_size["x-lighter-kind"], "byte_size");
     assert_eq!(max_size["default"], Value::Null);
     assert!(max_size["type"].as_array().unwrap().contains(&json!("string")));
-    assert!(max_size["description"].as_str().unwrap().contains("60%"));
+    assert!(max_size["description"].as_str().unwrap().contains("50%"));
     for (scope, group) in p.as_object().unwrap() {
         for (key, def) in group["properties"].as_object().unwrap() {
             assert!(def["description"].as_str().is_some_and(|s| !s.is_empty()), "{scope}.{key}");

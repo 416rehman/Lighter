@@ -178,13 +178,19 @@ mod tests {
         assert_eq!(cache.load(None), ShellSettings::default(), "no location");
 
         std::fs::write(&path, "[shell]\nmode = \"slab\"\nsubmenu = true\n").expect("write config");
-        assert_eq!(cache.load(Some(&path)), ShellSettings { mode: ShellMode::Slab, submenu: true });
+        assert_eq!(
+            cache.load(Some(&path)),
+            ShellSettings { mode: ShellMode::Slab, submenu: true, ..ShellSettings::default() }
+        );
 
         // Saved the way lighter-core saves: a new file renamed over the old one.
         let next = dir.path().join("config.toml.new");
         std::fs::write(&next, "[shell]\nsubmenu = true\n").expect("write config");
         std::fs::rename(&next, &path).expect("replace config");
-        assert_eq!(cache.load(Some(&path)), ShellSettings { mode: ShellMode::Instant, submenu: true });
+        assert_eq!(
+            cache.load(Some(&path)),
+            ShellSettings { mode: ShellMode::Instant, submenu: true, ..ShellSettings::default() }
+        );
 
         std::fs::write(&path, "[shell\nthis is not toml").expect("write config");
         assert_eq!(cache.load(Some(&path)), ShellSettings::default(), "malformed file");

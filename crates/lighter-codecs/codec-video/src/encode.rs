@@ -158,9 +158,7 @@ pub(crate) fn compress(
         meta = meta.with_dimensions(w, h);
     }
     meta.duration_ms = info.duration_us.map(|us| us / 1000);
-    meta.transformed = trim.is_some()
-        || settings.format != Output::Auto
-        || (settings.audio == AudioChoice::Mute && info.streams.iter().any(|s| s.kind == probe::StreamKind::Audio));
+    meta.transformed = ctx.is_transformed(&meta.extension);
     meta.notes = produced.notes;
     job.report(100.0);
     Ok(meta)
@@ -239,6 +237,17 @@ impl Ctx<'_> {
 
     fn rest(&self) -> Span {
         remaining(self.job)
+    }
+
+    fn format_changed(&self, extension: &str) -> bool {
+        !extension.is_empty() && !extension.eq_ignore_ascii_case(&self.extension)
+    }
+
+    fn is_transformed(&self, extension: &str) -> bool {
+        self.trim.is_some()
+            || (self.settings.format != Output::Auto && self.format_changed(extension))
+            || (self.settings.audio == AudioChoice::Mute
+                && self.info.streams.iter().any(|s| s.kind == probe::StreamKind::Audio))
     }
 
     fn container(&self) -> Container {
@@ -320,6 +329,10 @@ impl Ctx<'_> {
         let decisions = plan::decide(self.info, c.muxer, VideoMode::Copy, policy).map_err(CodecError::Unsupported)?;
         let out = self.output_path(&c.extension);
         self.produce(&decisions, c.muxer, None, &out, self.rest(), None)?;
+        if !self.is_transformed(&c.extension) && file_len(&out)? >= self.input_len {
+            let _ = fs::remove_file(&out);
+            return Err(CodecError::AlreadyOptimal("remuxing did not reduce the file size".into()));
+        }
         let mut notes = vec!["remuxed without re-encoding".to_owned()];
         notes.extend(decisions.notes);
         self.note_target(&out, &mut notes, "Lossless never re-encodes")?;
@@ -425,6 +438,10 @@ impl Ctx<'_> {
         let decisions = plan::decide(self.info, c.muxer, VideoMode::Copy, policy).map_err(CodecError::Unsupported)?;
         let out = self.output_path(&c.extension);
         self.produce(&decisions, c.muxer, None, &out, self.rest(), None)?;
+        if !self.is_transformed(&c.extension) && file_len(&out)? >= self.input_len {
+            let _ = fs::remove_file(&out);
+            return Err(CodecError::AlreadyOptimal("re-encoding did not reduce the file size".into()));
+        }
         let mut notes = c.notes;
         notes.push("no video stream; audio only".to_owned());
         notes.extend(decisions.notes);
@@ -444,7 +461,7 @@ impl Ctx<'_> {
 
     fn can_remux(&self, c: &Container) -> bool {
         // A requested conversion is still meaningful if the new encoding is larger.
-        self.settings.format == Output::Auto
+        !self.format_changed(&c.extension)
             && self.trim.is_none()
             && plan::decide(self.info, c.muxer, VideoMode::Copy, self.audio_policy(None)).is_ok()
     }
@@ -470,6 +487,7 @@ impl Ctx<'_> {
         notes: &mut Vec<String>,
     ) -> Result<Produced, CodecError> {
         let remuxable = self.can_remux(c);
+        let transformed = self.is_transformed(&c.extension);
         let watch =
             (remuxable && self.info.duration_us.is_some_and(|d| d >= SHRINK_WATCH_MIN_MEDIA_US)).then_some(SizeWatch {
                 limit_bytes: self.input_len,
@@ -486,6 +504,10 @@ impl Ctx<'_> {
                     format_si(self.input_len)
                 );
                 let mut produced = self.remux(c, &why)?;
+                if !self.is_transformed(&produced.extension) && file_len(&produced.path)? >= self.input_len {
+                    let _ = fs::remove_file(&produced.path);
+                    return Err(CodecError::AlreadyOptimal("already compact".into()));
+                }
                 produced.notes.splice(0..0, notes.drain(..));
                 Ok(produced)
             }
@@ -495,8 +517,16 @@ impl Ctx<'_> {
                     let _ = fs::remove_file(&out);
                     let mut produced =
                         self.remux(c, "re-encoding did not reduce the size, so it was remuxed without re-encoding")?;
+                    if !self.is_transformed(&produced.extension) && file_len(&produced.path)? >= self.input_len {
+                        let _ = fs::remove_file(&produced.path);
+                        return Err(CodecError::AlreadyOptimal("re-encoding did not reduce the file size".into()));
+                    }
                     produced.notes.splice(0..0, notes.drain(..));
                     return Ok(produced);
+                }
+                if size >= self.input_len && !transformed {
+                    let _ = fs::remove_file(&out);
+                    return Err(CodecError::AlreadyOptimal("re-encoding did not reduce the file size".into()));
                 }
                 notes.insert(0, encoder_note(encoder, ten_bit, Rate::Quality(self.settings.crf)));
                 notes.extend(decisions.notes);
@@ -653,6 +683,10 @@ impl Ctx<'_> {
             corrected = true;
         };
         self.remove_stats();
+        if !self.is_transformed(&c.extension) && written >= self.input_len {
+            let _ = fs::remove_file(&out);
+            return Err(CodecError::AlreadyOptimal("target size encode was not smaller than the input".into()));
+        }
         if written > target {
             notes.push(over_target(written, target));
         }

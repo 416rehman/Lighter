@@ -237,6 +237,7 @@ impl CodecPlugin for Slow {
         SLOW_STARTED.fetch_add(1, Ordering::SeqCst);
         sink.preview(Preview::Waveform { peaks: &[1, 2, 3] });
         for step in 0..100u8 {
+            sink.wait_if_paused();
             if sink.is_cancelled() {
                 return Err(match input.header().get(4) {
                     Some(b'T') => CodecError::Tool("the encoder exited with code 255".into()),

@@ -16,7 +16,7 @@ use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::path::Path;
 use std::ptr::{null, null_mut};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, Once, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
@@ -48,6 +48,7 @@ use windows_sys::Win32::System::JobObjects::{
     JobObjectAssociateCompletionPortInformation, JobObjectBasicUIRestrictions, JobObjectExtendedLimitInformation,
     SetInformationJobObject, TerminateJobObject,
 };
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Pipes::CreatePipe;
 use windows_sys::Win32::System::SystemServices::{
     JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS, JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO, JOB_OBJECT_MSG_EXIT_PROCESS,
@@ -132,6 +133,20 @@ impl ProcessRef {
     pub fn kill(self) {
         // SAFETY: the job handle is owned by a live `Process` (see the type's contract).
         unsafe { TerminateJobObject(self.job as HANDLE, KILLED_EXIT_CODE) };
+    }
+
+    pub fn suspend(self) {
+        if let Some(f) = nt_suspend_process() {
+            // SAFETY: the process handle is owned by a live `Process` for the lifetime of `ProcessRef`.
+            unsafe { f(self.process as HANDLE) };
+        }
+    }
+
+    pub fn resume(self) {
+        if let Some(f) = nt_resume_process() {
+            // SAFETY: the process handle is owned by a live `Process` for the lifetime of `ProcessRef`.
+            unsafe { f(self.process as HANDLE) };
+        }
     }
 
     pub fn has_exited(self) -> bool {
@@ -878,6 +893,42 @@ pub(crate) fn take_protocol_pipes() -> io::Result<(File, File)> {
 
 fn cvt(result: i32) -> io::Result<()> {
     if result == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+type NtProcessFn = unsafe extern "system" fn(HANDLE) -> i32;
+
+fn ntdll_proc(name: &[u8]) -> Option<NtProcessFn> {
+    const NTDLL: [u16; 10] = [
+        b'n' as u16,
+        b't' as u16,
+        b'd' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        b'.' as u16,
+        b'd' as u16,
+        b'l' as u16,
+        b'l' as u16,
+        0,
+    ];
+    // SAFETY: NTDLL is a valid NUL-terminated UTF-16 string and `name` ends with NUL.
+    let module = unsafe { GetModuleHandleW(NTDLL.as_ptr()) };
+    if module.is_null() {
+        return None;
+    }
+    // SAFETY: `module` is valid in this process and `name` is NUL-terminated ASCII.
+    let proc = unsafe { GetProcAddress(module, name.as_ptr()) }?;
+    // SAFETY: callers supply exact `NtSuspendProcess` / `NtResumeProcess` signature.
+    Some(unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, NtProcessFn>(proc) })
+}
+
+fn nt_suspend_process() -> Option<NtProcessFn> {
+    static FN: OnceLock<Option<NtProcessFn>> = OnceLock::new();
+    *FN.get_or_init(|| ntdll_proc(b"NtSuspendProcess\0"))
+}
+
+fn nt_resume_process() -> Option<NtProcessFn> {
+    static FN: OnceLock<Option<NtProcessFn>> = OnceLock::new();
+    *FN.get_or_init(|| ntdll_proc(b"NtResumeProcess\0"))
 }
 
 #[cfg(test)]

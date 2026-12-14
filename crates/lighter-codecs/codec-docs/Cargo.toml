@@ -18,6 +18,7 @@ engine-gpl = ["engine-native"]
 [dependencies]
 lighter-plugin-sdk.workspace = true
 lighter-registry.workspace = true
+codec-images.workspace = true
 tracing.workspace = true
 lopdf = { version = "0.48", default-features = false }
 zopfli = { version = "0.8", default-features = false, features = ["std", "zlib"] }
@@ -33,6 +34,15 @@ quick-xml = "0.38"
 memchr = "2.7"
 
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Data_Pdf",
+    "Foundation",
+    "Graphics_Imaging",
+    "Storage_Streams",
+    "Win32_System_WinRT",
+] }
 
 [dev-dependencies]
 # An independent ZIP reader to check the packages this crate writes.

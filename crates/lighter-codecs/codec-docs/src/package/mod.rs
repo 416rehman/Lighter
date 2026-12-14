@@ -144,23 +144,17 @@ fn detect(parts: &Parts<'_>) -> Result<Family, CodecError> {
     Err(CodecError::Unsupported("this ZIP archive is not an Office, OpenDocument or EPUB document".into()))
 }
 
-/// Signed or encrypted packages may only be repacked losslessly: any change to a part's bytes
-/// would invalidate the signature, and encrypted parts cannot be edited.
+/// Encrypted packages whose streams/parts are ciphertext cannot be edited directly.
 fn protection(family: Family, parts: &Parts<'_>) -> Option<&'static str> {
     let any = |prefixes: &[&str]| {
         parts.names.iter().any(|n| prefixes.iter().any(|p| n.len() >= p.len() && n[..p.len()].eq_ignore_ascii_case(p)))
     };
     match family {
-        Family::Ooxml if any(&["_xmlsignatures/"]) => Some("digitally signed"),
-        Family::Odf if any(&["META-INF/documentsignatures.xml", "META-INF/macrosignatures.xml"]) => {
-            Some("digitally signed")
-        }
         Family::Odf
             if parts.read(odf::MANIFEST).is_some_and(|m| crate::sniff::memfind(&m, b"encryption-data").is_some()) =>
         {
             Some("password-protected")
         }
-        Family::Epub if any(&["META-INF/signatures.xml"]) => Some("digitally signed"),
         Family::Epub if any(&["META-INF/encryption.xml", "META-INF/rights.xml"]) => Some("encrypted"),
         _ => None,
     }
@@ -598,7 +592,7 @@ mod tests {
     }
 
     #[test]
-    fn signed_package_is_only_repacked() {
+    fn signed_package_is_optimized() {
         let mut entries: Vec<(&str, Vec<u8>, bool)> = Vec::new();
         let base = docx();
         let a = Archive::parse(&base).unwrap();
@@ -608,14 +602,12 @@ mod tests {
         entries.push(("_xmlsignatures/sig1.xml", b"<Signature/>".to_vec(), true));
         let refs: Vec<(&str, &[u8], bool)> = entries.iter().map(|(n, d, c)| (*n, d.as_slice(), *c)).collect();
         let out = run(zipio::tests::build(&refs), &ResolvedConfig::new()).unwrap();
-        assert!(out.notes.iter().any(|n| n.contains("signed")));
+        assert!(!out.notes.iter().any(|n| n.contains("signed")));
+        let n = names(bytes(&out));
+        assert!(!n.contains("docprops/thumbnail.jpeg"));
         let o = Archive::parse(bytes(&out)).unwrap();
-        for (i, e) in o.entries.iter().enumerate() {
-            let src = a.index_of(&e.name).map(|j| a.read(j).unwrap());
-            if let Some(src) = src {
-                assert_eq!(o.read(i).unwrap(), src, "{} changed", e.name);
-            }
-        }
+        let core = String::from_utf8(o.read(o.index_of("docProps/core.xml").unwrap()).unwrap()).unwrap();
+        assert!(!core.contains("Ann"));
     }
 
     #[test]

@@ -112,9 +112,11 @@ impl Launch {
     fn request(&self) -> Request {
         match self {
             Launch::Open(paths) if paths.is_empty() => Request::Focus,
-            Launch::Open(paths) => Request::Open { mode: Some(Mode::Slab), source: Source::Dock, paths: paths.clone() },
+            Launch::Open(paths) => {
+                Request::Open { mode: Some(Mode::Slab), source: Source::Dock, action: None, paths: paths.clone() }
+            }
             Launch::List(list) => {
-                Request::OpenList { mode: Some(Mode::Slab), source: Source::Dock, list: list.clone() }
+                Request::OpenList { mode: Some(Mode::Slab), source: Source::Dock, action: None, list: list.clone() }
             }
             Launch::Focus => Request::Focus,
         }

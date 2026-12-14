@@ -17,9 +17,9 @@ impl Builder {
         top: f32,
     ) {
         let rows = match input.what {
-            What::Scope { rows, .. } | What::Filter { rows, .. } => rows,
-            _ => return,
+            What::Scope { rows, .. } | What::Filter { rows, .. } | What::Global { rows, .. } => rows,
         };
+        let top = self.selection_tabs(m, h, top);
         let y = self.file_tabs(m, h, &cols, top);
         if h.document_tab() {
             self.document_controls(m, h, y);
@@ -29,6 +29,9 @@ impl Builder {
             return;
         }
         let output = cols.iter().position(|c| c.key == "output").map(|i| cols.remove(i));
+        if !h.allow_file_tabs {
+            cols.retain(|c| !matches!(c.key, "trim_start" | "trim_end"));
+        }
         cols.retain(|c| FileTab::for_key(c.key) == Some(h.tab));
         let (dl, dv) = self.growth;
         let row = ROW + dl + dv;
@@ -55,7 +58,7 @@ impl Builder {
             self.rows(m, input, &cols, &lay, y, PAD + self.wc, false);
             (lay.rows.len().max(1) as f32 * row + 19., row + 19.)
         };
-        let footer = self.file_footer(m, output, overrides, pending, y + height, h.tab == FileTab::Convert);
+        let footer = self.file_footer(m, h, output, overrides, pending, y + height);
         self.out.height = y + height + footer;
         self.out.h_min = y + min + footer;
         if let Some(visible) = input.visible_h.filter(|&v| v < self.out.height && v > 70.) {
@@ -110,10 +113,44 @@ impl Builder {
         self.button(label, Face::LabelCase, x, w, y, true, Target::More, Stop::More, 0);
     }
 
+    fn selection_tabs(&mut self, m: &mut Measure<'_>, h: &Header, top: f32) -> f32 {
+        if h.group_tabs.is_empty() {
+            return top;
+        }
+        let mut x = PAD;
+        let face = Face::FileDetail;
+        let size = self.size(face);
+        let line = self.min.max((size * 1.4 + 12.).round());
+        let right = PAD + self.wc;
+        let mut y = top;
+        for (i, (label, has_pending)) in h.group_tabs.iter().enumerate() {
+            let text = if *has_pending { format!("{label} \u{2022}") } else { label.clone() };
+            let active = i == h.group_tab;
+            let raw_w = m.w(&text, face);
+            let w = if active { m.bracketed(raw_w, face) } else { raw_w } + 16.;
+            if x > PAD && x + w > right {
+                x = PAD;
+                y += line;
+            }
+            let target = Target::Tab(i);
+            let ink = if active { Ink::Primary } else { Ink::Button { enabled: true } };
+            let r = Rect::new(x, y, w, line);
+            self.push(text, face, x + 8., r.center().y + size * 0.36, ink, Role::Plain, Some(target), active, 0);
+            self.out.hits.push((target, r));
+            if active {
+                self.out.stops.push((Stop::Tabs, r));
+            }
+            x += w + 4.;
+        }
+        let end = y + line + 4.;
+        self.out.rules.push(([PAD, right, end], false));
+        end
+    }
+
     fn file_tabs(&mut self, m: &mut Measure<'_>, h: &Header, cols: &[Column], top: f32) -> f32 {
         let tabs: Vec<_> = FileTab::ALL
             .into_iter()
-            .filter(|&tab| tab.offered(h.name.as_deref(), cols.iter().map(|c| c.key)))
+            .filter(|&tab| tab.offered(h.name.as_deref(), h.allow_file_tabs, cols.iter().map(|c| c.key)))
             .collect();
         let right = PAD + self.wc;
         let actions = run::actions(h.run);
@@ -126,7 +163,11 @@ impl Builder {
         }
         let mut face = Face::Value;
         let mut gap = 28.;
-        let measure = |m: &mut Measure<'_>, face, gap| tabs.iter().map(|tab| m.w(tab.label(), face) + gap).sum::<f32>();
+        let tab_label = |tab: FileTab| -> String {
+            if h.pending_tabs[tab as usize] { format!("{} \u{2022}", tab.label()) } else { tab.label().to_owned() }
+        };
+        let measure =
+            |m: &mut Measure<'_>, face, gap| tabs.iter().map(|&tab| m.w(&tab_label(tab), face) + gap).sum::<f32>();
         if measure(m, face, gap) > self.wc {
             gap = 14.;
             face = Face::FileDetail;
@@ -139,7 +180,8 @@ impl Builder {
         let mut x = PAD;
         let mut y = top;
         for &tab in &tabs {
-            let w = m.w(tab.label(), face) + gap;
+            let label = tab_label(tab);
+            let w = m.w(&label, face) + gap;
             if x > PAD && x + w > right {
                 x = PAD;
                 y += line;
@@ -148,17 +190,7 @@ impl Builder {
             let target = Target::FileTab(tab);
             let selected = tab == h.tab;
             let ink = if selected { Ink::Primary } else { Ink::Button { enabled: true } };
-            self.push(
-                tab.label().into(),
-                face,
-                x + gap * 0.5,
-                r.center().y + size * 0.36,
-                ink,
-                Role::Plain,
-                Some(target),
-                false,
-                0,
-            );
+            self.push(label, face, x + gap * 0.5, r.center().y + size * 0.36, ink, Role::Plain, Some(target), false, 0);
             self.out.hits.push((target, r));
             self.out.stops.push((Stop::FileTab(tab), r));
             if selected {
@@ -355,14 +387,18 @@ impl Builder {
             self.out.labels.push((p, text_box(PAD, c.label_w, base, self.size(Face::Label), self.min)));
             let left = PAD + (84. * self.t).max(c.label_w + 12.);
             if !c.enabled && matches!(def.key, "audio" | "codec") {
-                let format = rows.iter().find(|row| row.def.key == "video_format").map(|row| row.value);
-                let hint = match (def.key, format) {
-                    ("codec", Some(ParamValue::Enum(9))) => "Looping GIF · Trim to 30 s or less",
-                    ("audio", Some(ParamValue::Enum(9))) => "Silent",
-                    ("codec", Some(ParamValue::Enum(4))) => "AV1 for WebM",
-                    ("codec", Some(ParamValue::Enum(5))) => "H.264 for AVI",
-                    ("codec", _) => "No video",
-                    _ => "First audio track only",
+                let vf = rows.iter().find(|row| row.def.key == "video_format");
+                let hint = if vf.is_some_and(|row| row.mixed) {
+                    "Mixed"
+                } else {
+                    match (def.key, vf.map(|row| row.value)) {
+                        ("codec", Some(ParamValue::Enum(9))) => "Looping GIF",
+                        ("audio", Some(ParamValue::Enum(9))) => "Silent",
+                        ("codec", Some(ParamValue::Enum(4))) => "AV1 for WebM",
+                        ("codec", Some(ParamValue::Enum(5))) => "H.264 for AVI",
+                        ("codec", _) => "No video",
+                        _ => "First audio track only",
+                    }
                 };
                 let hint = m.end(hint, face, (right - left - 10.).max(1.));
                 self.push(
@@ -427,11 +463,11 @@ impl Builder {
     fn file_footer(
         &mut self,
         m: &mut Measure<'_>,
+        h: &Header,
         output: Option<Column>,
         overrides: bool,
         pending: Option<u64>,
         top: f32,
-        convert: bool,
     ) -> f32 {
         let right = PAD + self.wc;
         self.out.rules.push(([PAD, right, top], true));
@@ -441,7 +477,13 @@ impl Builder {
         let value_base = base + 6. + self.size(value_face);
         if let Some(mut c) = output {
             c.face = value_face;
-            c.ink = if c.value == "Overwrite" { Ink::Warning } else { Ink::Primary };
+            c.ink = if c.value == "Mixed" {
+                Ink::Muted
+            } else if c.value == "Overwrite" {
+                Ink::Warning
+            } else {
+                Ink::Primary
+            };
             c.marker = false;
             c.value = match c.value.as_str() {
                 "Beside" => "Beside original".to_owned(),
@@ -461,28 +503,39 @@ impl Builder {
         let face = Face::FileDetail;
         let size = self.size(face);
         let icon = icons::advance(size);
-        let enabled = pending.is_some();
-        let apply = match pending {
-            Some(n) if n > 1 => format!("Recompress · {}", format_count_grouped(n)),
-            _ if convert => "Convert".to_owned(),
-            _ => "Recompress".to_owned(),
+        let dirty = pending.is_some();
+        let primary_label = if dirty {
+            match pending {
+                Some(n) if n > 1 => format!("Apply \u{b7} {}", format_count_grouped(n)),
+                _ => "Apply".to_owned(),
+            }
+        } else {
+            h.rerun_label.unwrap_or("Run again").to_owned()
         };
-        let mut buttons = [
-            ("Inherit", Target::Reset, Stop::Reset, overrides),
-            ("Discard", Target::Discard, Stop::Discard, enabled),
-            (apply.as_str(), Target::Apply, Stop::Apply, enabled),
-        ];
+        let primary_enabled = dirty || h.rerun_label.is_some();
+        let mut buttons: Vec<(&str, Target, Stop, bool)> = Vec::with_capacity(4);
+        if h.is_global {
+            buttons.push(("Reset", Target::Reset, Stop::Reset, overrides));
+        } else {
+            if h.can_combine_pdf {
+                buttons.push(("Combine to PDF", Target::CombinePdf, Stop::CombinePdf, true));
+            }
+            buttons.push((h.button, Target::Reset, Stop::Reset, overrides));
+            buttons.push(("Discard", Target::Discard, Stop::Discard, dirty));
+            buttons.push((primary_label.as_str(), Target::Apply, Stop::Apply, primary_enabled));
+        }
         let gap = 14.;
         let total = |buttons: &[(&str, Target, Stop, bool)], m: &mut Measure<'_>| {
+            let n = buttons.len().saturating_sub(1) as f32;
             buttons
                 .iter()
                 .map(|(s, _, _, _)| if s.is_empty() { self.min.max(32.) } else { icon + m.w(s, face) })
                 .sum::<f32>()
-                + gap * 2.
+                + gap * n
         };
         let mut width = total(&buttons, m);
         let wrap = width > right - left;
-        for i in 0..3 {
+        for i in 0..buttons.len() {
             if width <= self.wc {
                 break;
             }

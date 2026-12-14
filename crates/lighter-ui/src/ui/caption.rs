@@ -51,6 +51,7 @@ impl Caption {
         } else if done < t.files {
             let phase = match state {
                 Some(RunState::Queued) => "Queued",
+                Some(RunState::Ready) => "Ready",
                 Some(_) => "Optimizing",
                 None => "Stopped",
             };

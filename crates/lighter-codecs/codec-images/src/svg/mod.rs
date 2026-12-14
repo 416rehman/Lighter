@@ -371,7 +371,8 @@ fn rasterize(text: &str, config: &ResolvedConfig, sink: &dyn ProgressSink) -> Re
     let image = render::into_rgba(raster);
     preview::emit(sink, &image, 1, config.preview_long_edge());
     sink.progress(75);
-    let mut out = if gif {
+    let choice = FormatChoice::from_config(config);
+    let mut out = if choice == FormatChoice::Gif {
         let pic = crate::raster::Picture::still(image, crate::meta::Metadata::new());
         let result = crate::gif_export::encode(&pic, config, |_| check_cancel(sink))?;
         let mut out = OutputMeta::bytes(result.data, "gif").with_ssimulacra2(result.score);
@@ -379,6 +380,8 @@ fn rasterize(text: &str, config: &ResolvedConfig, sink: &dyn ProgressSink) -> Re
             out = out.with_note(note);
         }
         out
+    } else if choice == FormatChoice::Pdf {
+        OutputMeta::bytes(crate::pdf_export::encode_rgba(&image)?, "pdf")
     } else {
         OutputMeta::bytes(png_bytes(&image)?, "png")
     }
@@ -414,7 +417,7 @@ fn compress(input: &InputSource, config: &ResolvedConfig, sink: &dyn ProgressSin
     sink.progress(10);
 
     let choice = FormatChoice::from_config(config);
-    let raster = matches!(choice, FormatChoice::Png | FormatChoice::Gif);
+    let raster = matches!(choice, FormatChoice::Png | FormatChoice::Gif | FormatChoice::Pdf);
     let plan = Plan::from_config(config);
     let ext = match input.extension().to_ascii_lowercase().as_str() {
         e @ ("svg" | "svgz") => e.to_owned(),

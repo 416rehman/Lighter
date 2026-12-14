@@ -26,7 +26,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use clap::ArgMatches;
 use lighter_core::files::FileId;
-use lighter_core::output::{is_output_name, is_temp_name};
+use lighter_core::output::{is_output_name_with_pattern, is_temp_name};
 use lighter_core::session::{Session, SessionEvent, SessionOptions};
 use notify::event::{ModifyKind, RenameMode};
 use notify::{Event, EventKind, RecursiveMode, Watcher};
@@ -92,7 +92,7 @@ fn identity(path: &Path) -> Option<Identity> {
 
 /// Fingerprints of the files in `root`. A file that arrives while this walk runs may be in it;
 /// its create or move event says it is new.
-fn baseline(root: &Path) -> HashSet<u64> {
+fn baseline(root: &Path, output_pattern: &str) -> HashSet<u64> {
     let mut known = HashSet::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -104,7 +104,7 @@ fn baseline(root: &Path) -> HashSet<u64> {
             }
             match entry.file_type() {
                 Ok(t) if t.is_dir() => stack.push(entry.path()),
-                Ok(t) if t.is_file() && !ignored_name(&name) => {
+                Ok(t) if t.is_file() && !ignored_name_with_pattern(&name, output_pattern) => {
                     if let Ok(meta) = std::fs::metadata(entry.path()) {
                         known.insert(Identity::of(&meta).fingerprint());
                     }
@@ -117,9 +117,16 @@ fn baseline(root: &Path) -> HashSet<u64> {
 }
 
 /// Lighter never takes a file with this name.
+#[cfg(test)]
 pub fn ignored_name(name: &OsStr) -> bool {
+    ignored_name_with_pattern(name, ".min")
+}
+
+/// Like [`ignored_name`], using the active output naming pattern.
+pub fn ignored_name_with_pattern(name: &OsStr, output_pattern: &str) -> bool {
     let bytes = name.as_encoded_bytes();
-    if bytes.is_empty() || bytes[0] == b'.' || is_output_name(bytes) || is_temp_name(bytes) {
+    if bytes.is_empty() || bytes[0] == b'.' || is_output_name_with_pattern(bytes, output_pattern) || is_temp_name(bytes)
+    {
         return true;
     }
     if bytes.starts_with(b"~$") || bytes.starts_with(b".#") || bytes.ends_with(b"~") {
@@ -159,6 +166,7 @@ struct InFlight {
 
 struct WatchState {
     root: PathBuf,
+    output_pattern: String,
     session: Session,
     events: tokio::sync::broadcast::Receiver<SessionEvent>,
     reporter: Reporter,
@@ -225,7 +233,10 @@ impl WatchState {
 
     fn consider(&mut self, path: PathBuf, now: Instant, arrived: bool) {
         let Some(name) = path.file_name() else { return };
-        if ignored_name(name) || in_hidden_folder(&self.root, &path) || !path.starts_with(&self.root) {
+        if ignored_name_with_pattern(name, &self.output_pattern)
+            || in_hidden_folder(&self.root, &path)
+            || !path.starts_with(&self.root)
+        {
             return;
         }
         let entry = self.pending.entry(path).or_insert(Candidate { last_event: now, seen: None, arrived });
@@ -430,7 +441,9 @@ pub async fn run(loaded: Loaded, matches: &ArgMatches) -> Exit {
     };
     started.warn(report.silent || report.json);
     let engine = started.engine.clone();
+    let output_pattern = engine.output_settings().suffix;
     let session = engine.create_session(SessionOptions::default());
+    session.set_auto_start(true);
     if let Err(e) = settings::apply(&session, &overrides) {
         return crate::fail(e);
     }
@@ -453,8 +466,9 @@ pub async fn run(loaded: Loaded, matches: &ArgMatches) -> Exit {
     }
     let mut ctrl_c = std::pin::pin!(tokio::signal::ctrl_c());
     let walk_root = root.clone();
+    let walk_pattern = output_pattern.clone();
     let baseline = tokio::select! {
-        walked = tokio::task::spawn_blocking(move || baseline(&walk_root)) => walked.unwrap_or_default(),
+        walked = tokio::task::spawn_blocking(move || baseline(&walk_root, &walk_pattern)) => walked.unwrap_or_default(),
         _ = &mut ctrl_c => {
             engine.shutdown();
             return Exit::Ok;
@@ -464,6 +478,7 @@ pub async fn run(loaded: Loaded, matches: &ArgMatches) -> Exit {
     let events = session.subscribe();
     let mut state = WatchState {
         root: root.clone(),
+        output_pattern,
         session,
         events,
         reporter: Reporter::new(Arc::clone(engine.registry()), report),
@@ -563,7 +578,7 @@ mod tests {
             std::fs::write(root.join(rel), body).unwrap();
         }
 
-        let known = baseline(root);
+        let known = baseline(root, ".min");
         let print = |rel: &str| identity(&root.join(rel)).unwrap().fingerprint();
         assert!(known.contains(&print("a.json")));
         assert!(known.contains(&print("sub/deeper/b.png")));

@@ -43,6 +43,7 @@ pub async fn run(loaded: Loaded, overrides: Vec<Override>, report: ReportOptions
 
     let session =
         engine.create_session(SessionOptions { priority: Priority::Interactive, ..SessionOptions::default() });
+    session.set_auto_start(true);
     if let Err(e) = settings::apply(&session, &overrides) {
         return crate::fail(e);
     }

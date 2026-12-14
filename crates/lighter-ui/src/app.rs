@@ -53,6 +53,9 @@ pub enum AppEvent {
     /// The GPU device and pipelines finished initialising on their thread.
     GpuReady,
     Picked(Vec<PathBuf>, bool),
+    OutputFolderPicked(Option<PathBuf>),
+    ClearBatchConfirmed,
+    CombinePdfDone(Option<Result<PathBuf, String>>),
     /// OS settings, read off the UI thread (start, focus, change notifications).
     Settings(Settings),
     /// The OS says a setting changed: re-read them all off the UI thread.
@@ -1279,6 +1282,9 @@ impl App {
                 UiAction::ShowWindowMenu(p) => window.show_window_menu(LogicalPosition::new(p.x, p.y)),
                 UiAction::OpenPicker => self.open_picker(window.clone(), false),
                 UiAction::AddPdfs => self.open_picker(window.clone(), true),
+                UiAction::PickOutputFolder => self.pick_output_folder(window.clone()),
+                UiAction::ConfirmClearBatch { remaining } => self.confirm_clear_batch(window.clone(), remaining),
+                UiAction::CombineImagesToPdf(paths) => self.combine_images_to_pdf(window.clone(), paths),
                 UiAction::Paste => {
                     let proxy = self.proxy.clone();
                     if let Some(t) = self.transfer.as_mut() {
@@ -1424,6 +1430,97 @@ impl App {
             tracing::warn!(%err, "cannot start file picker");
             if let Some(ui) = self.ui.as_mut() {
                 ui.notify("Could not open file picker".into());
+            }
+        }
+    }
+
+    fn pick_output_folder(&mut self, window: Arc<Window>) {
+        if self.picker_open {
+            return;
+        }
+        self.picker_open = true;
+        let proxy = Mutex::new(self.proxy.clone());
+        let dialog = rfd::AsyncFileDialog::new().set_parent(window.as_ref()).set_title("Choose output folder");
+        let started = std::thread::Builder::new().name("lighter-folder".into()).spawn(move || {
+            let _parent = window;
+            let picked = pollster::block_on(dialog.pick_folder());
+            if let Ok(p) = proxy.lock() {
+                let _ = p.send_event(AppEvent::OutputFolderPicked(picked.map(|h| h.path().to_path_buf())));
+            }
+        });
+        if let Err(err) = started {
+            self.picker_open = false;
+            tracing::warn!(%err, "cannot start folder picker");
+            if let Some(ui) = self.ui.as_mut() {
+                ui.notify("Could not open folder picker".into());
+            }
+        }
+    }
+
+    fn confirm_clear_batch(&self, window: Arc<Window>, remaining: u64) {
+        let proxy = Mutex::new(self.proxy.clone());
+        let desc = if remaining == 1 {
+            "1 file is not finished yet. Stop and clear the batch? Files on disk stay unchanged.".to_owned()
+        } else {
+            format!("{remaining} files are not finished yet. Stop and clear the batch? Files on disk stay unchanged.")
+        };
+        let dialog = rfd::AsyncMessageDialog::new()
+            .set_parent(window.as_ref())
+            .set_title("Clear batch?")
+            .set_description(desc)
+            .set_buttons(rfd::MessageButtons::YesNo);
+        if std::thread::Builder::new()
+            .name("lighter-confirm".into())
+            .spawn(move || {
+                let _parent = window;
+                if pollster::block_on(dialog.show()) == rfd::MessageDialogResult::Yes
+                    && let Ok(p) = proxy.lock()
+                {
+                    let _ = p.send_event(AppEvent::ClearBatchConfirmed);
+                }
+            })
+            .is_err()
+        {
+            let _ = self.proxy.send_event(AppEvent::ClearBatchConfirmed);
+        }
+    }
+
+    fn combine_images_to_pdf(&mut self, window: Arc<Window>, paths: Vec<PathBuf>) {
+        if self.picker_open || paths.len() < 2 {
+            return;
+        }
+        self.picker_open = true;
+        let proxy = Mutex::new(self.proxy.clone());
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_parent(window.as_ref())
+            .set_title("Combine images to PDF")
+            .set_file_name("combined.pdf")
+            .add_filter("PDF", &["pdf"]);
+        if let Some(dir) = paths.first().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let started = std::thread::Builder::new().name("lighter-combine-pdf".into()).spawn(move || {
+            struct NullSink;
+            impl lighter_plugin_sdk::ProgressSink for NullSink {
+                fn progress(&self, _: u8) {}
+                fn is_cancelled(&self) -> bool {
+                    false
+                }
+            }
+            let _parent = window;
+            let picked = pollster::block_on(dialog.save_file());
+            let event = AppEvent::CombinePdfDone(picked.map(|handle| {
+                codec_docs::pdf::pages::write_images_pdf(&paths, handle.path(), &NullSink).map_err(|e| e.to_string())
+            }));
+            if let Ok(p) = proxy.lock() {
+                let _ = p.send_event(event);
+            }
+        });
+        if let Err(err) = started {
+            self.picker_open = false;
+            tracing::warn!(%err, "cannot start PDF save dialog");
+            if let Some(ui) = self.ui.as_mut() {
+                ui.notify("Could not open save dialog".into());
             }
         }
     }
@@ -2287,6 +2384,32 @@ impl ApplicationHandler<AppEvent> for App {
                         ui.picked_pdfs(paths);
                     } else {
                         ui.picked(paths);
+                    }
+                }
+                self.dirty = true;
+            }
+            AppEvent::OutputFolderPicked(path) => {
+                self.picker_open = false;
+                if let (Some(path), Some(ui)) = (path, self.ui.as_mut()) {
+                    ui.set_output_folder(Some(path));
+                }
+                self.dirty = true;
+            }
+            AppEvent::ClearBatchConfirmed => {
+                if let Some(ui) = self.ui.as_mut() {
+                    ui.confirm_clear_batch();
+                }
+                self.dirty = true;
+            }
+            AppEvent::CombinePdfDone(result) => {
+                self.picker_open = false;
+                if let (Some(result), Some(ui)) = (result, self.ui.as_mut()) {
+                    match result {
+                        Ok(saved) => {
+                            let name = saved.file_name().unwrap_or(saved.as_os_str()).to_string_lossy();
+                            ui.notify(format!("Saved {name}"));
+                        }
+                        Err(err) => ui.notify(err),
                     }
                 }
                 self.dirty = true;

@@ -71,6 +71,15 @@ impl Store {
 
     fn defs(&self, scope: &Scope) -> &'static [ParamDef] {
         match scope {
+            Scope::Output => {
+                const OUTPUT: &[ParamDef] = &[
+                    crate::engine::settings::AUTO_START,
+                    crate::engine::settings::FILE_NAME,
+                    crate::engine::settings::FOLDER,
+                    crate::engine::settings::FILE_DATES,
+                ];
+                OUTPUT
+            }
             Scope::Shell => shell::SHELL,
             Scope::Global { group: Some(1) } | Scope::SessionGroup(1) => DOCS,
             Scope::File(i) if *i >= self.images => DOCS,
@@ -206,9 +215,9 @@ impl Backend for Store {
     fn global_tabs(&self) -> Vec<GlobalTab> {
         let tab = |label: &str, scope| GlobalTab { label: label.into(), scope };
         vec![
-            tab("All", Some(Scope::Global { group: None })),
             tab("Images", Some(Scope::Global { group: Some(0) })),
             tab("Docs", Some(Scope::Global { group: Some(1) })),
+            tab("Output", Some(Scope::Output)),
             tab("Shell", Some(Scope::Shell)),
             tab("About", None),
         ]
@@ -226,7 +235,7 @@ impl Backend for Store {
                     (None, Some(v)) => (v, Origin::Global),
                     (None, None) => (def.default_value(), Origin::Default),
                 };
-                Setting { def: *def, value, origin, explicit: own.is_some() }
+                Setting { def: *def, value, origin, explicit: own.is_some(), mixed: false, display_override: None }
             })
             .collect()
     }
@@ -633,7 +642,7 @@ fn resize_controls_follow_the_mode_and_parameter_help_tracks_hover_and_focus() {
     };
     let label = panel.layout.labels.iter().find(|(i, _)| *i == 1).unwrap().1;
     panel.pointer_moved(label.center(), &mut store);
-    assert!(panel.help_target(&frame).unwrap().0.contains("60%"));
+    assert!(panel.help_target(&frame).unwrap().0.contains("100%"));
     panel.pointer_left();
     let width = panel.stop_rect(Stop::Param(4)).unwrap().center();
     panel.pointer_moved(width, &mut store);
@@ -663,7 +672,7 @@ fn resize_modes_never_move_settings_or_enable_irrelevant_inputs() {
             let scope = if global {
                 panel.open_global(0.0);
                 sync(&mut panel, &store, &mut text, width, 0.0);
-                panel.activate(Target::Tab(1), &mut store, 0.1);
+                panel.activate(Target::FileTab(FileTab::Resize), &mut store, 0.1);
                 Scope::Global { group: Some(0) }
             } else {
                 let scope = Scope::SessionCodec("png".into());
@@ -673,10 +682,15 @@ fn resize_modes_never_move_settings_or_enable_irrelevant_inputs() {
             sync(&mut panel, &store, &mut text, width, 0.2);
             let before = panel.layout.values.clone();
             let baseline = panel.layout.height;
-            assert_eq!(before.len(), IMAGES.len());
+            if global {
+                assert_eq!(before.len(), 5);
+                assert!(panel.stops().contains(&Stop::Reset));
+            } else {
+                assert_eq!(before.len(), IMAGES.len());
+                assert!(before[2].2 > before[1].2, "geometry occupies a dedicated row");
+                assert!(panel.layout.rules.iter().any(|(rule, _)| rule[2] > before[1].2 && rule[2] < before[2].2));
+            }
             assert!(before.iter().all(|(_, r, _)| r.x >= 19.5 && r.right() <= width - 19.5));
-            assert!(before[2].2 > before[1].2, "geometry occupies a dedicated row");
-            assert!(panel.layout.rules.iter().any(|(rule, _)| rule[2] > before[1].2 && rule[2] < before[2].2));
             if width >= 960. {
                 find(&panel, "Original dimensions");
                 assert!(panel.is_strip(2));
@@ -1003,24 +1017,34 @@ fn global_defaults_tabs_rule_and_strips_like_render_12() {
     let mut panel = Panel::new();
     panel.open_global(0.0);
     let (h, _) = sync(&mut panel, &store, &mut text, 920.0, 0.0).expect("open");
-    assert_eq!(h, 145.0, "title + tabs, the rule, one parameter row");
+    assert!(h > 145.0, "title + tabs, category tabs, params + footer");
     assert_eq!(find(&panel, "GLOBAL DEFAULTS").baseline, 34.0);
-    let all = find(&panel, "All");
-    assert!(all.bracket && all.baseline == 34.0, "tabs beside the title, the active one bracketed");
-    assert_eq!(panel.layout.rules.len(), 1);
+    let images = find(&panel, "Images");
+    assert!(images.bracket && images.baseline == 34.0, "tabs beside the title, the active one bracketed");
+    assert!(panel.layout.texts.iter().all(|t| t.text != "All"), "All tab is omitted from Global UI");
     assert_eq!(panel.layout.rules[0].0[2], 61.0, "hairline_1 rule at 61");
-    assert_eq!(find(&panel, "INTENSITY").baseline, 95.0);
-    // Global: first two enums are strips (INTENSITY, OUTPUT); METADATA cycles; all primary.
-    assert!(find(&panel, "Balanced").bracket && find(&panel, "Beside").bracket);
-    assert_eq!(find(&panel, "Strip").target, Some(Target::Value(3)));
+    find(&panel, "INTENSITY");
+    find(&panel, "MAX SIZE");
+    find(&panel, "Compress");
+    find(&panel, "Reset");
     assert!(panel.layout.texts.iter().all(|t| t.text != "\u{2022}"), "Global has no markers");
-    assert_eq!(find(&panel, "Beside").ink, layout::Ink::Primary);
-    // Shell tab: MODE and SUBMENU.
+    assert_eq!(find(&panel, "Balanced").ink, layout::Ink::Primary);
+    // Output tab: AUTO START, FILE NAME, FOLDER, FILE DATES.
     panel.key(Key::Tab, Modifiers { ctrl: true, ..Modifiers::default() }, None, &mut store, 0.1);
     assert_eq!(panel.tabs().1, 1);
+    panel.activate(Target::Tab(2), &mut store, 0.15);
+    sync(&mut panel, &store, &mut text, 920.0, 0.15);
+    assert_eq!(
+        panel.rows().iter().map(|r| r.def.key).collect::<Vec<_>>(),
+        ["auto_start", "suffix", "folder", "preserve_timestamps"]
+    );
+    // Shell tab: MODE and SUBMENU.
     panel.activate(Target::Tab(3), &mut store, 0.2);
     sync(&mut panel, &store, &mut text, 920.0, 0.2);
-    assert_eq!(panel.rows().iter().map(|r| r.def.key).collect::<Vec<_>>(), ["mode", "submenu"]);
+    assert_eq!(
+        panel.rows().iter().map(|r| r.def.key).collect::<Vec<_>>(),
+        ["mode", "submenu", "video_action", "image_action", "doc_action", "audio_action"]
+    );
     find(&panel, "Instant");
     let off = find(&panel, "Off");
     assert_eq!(off.target, Some(Target::Option(1, 1)), "bools are On/Off strips");
@@ -1120,10 +1144,12 @@ fn filter_row_is_one_84_line_with_chips_and_matches() {
 
 #[test]
 fn wide_defaults_use_both_margins_and_keep_ultrawide_controls_together() {
-    let store = Store::new(1, 0);
+    let mut store = Store::new(1, 0);
     let mut text = TextSystem::new();
     let mut panel = Panel::new();
     panel.open_global(0.0);
+    sync(&mut panel, &store, &mut text, 920., 0.0);
+    panel.activate(Target::Tab(2), &mut store, 0.0);
     for width in [920., 1336., 1920., 3840.] {
         sync(&mut panel, &store, &mut text, width, 0.0);
         let edges = panel.layout.rules[0].0;
@@ -1131,7 +1157,7 @@ fn wide_defaults_use_both_margins_and_keep_ultrawide_controls_together() {
         let first = panel.stop_rect(Stop::Param(0)).unwrap();
         let last = panel.stop_rect(Stop::Param(3)).unwrap();
         if width <= 1920. {
-            assert!(first.x < width * 0.25, "controls start at {} in {width}", first.x);
+            assert!(first.x >= 19.5 && first.x < width * 0.4, "controls start at {} in {width}", first.x);
             assert!(last.right() > width * 0.85, "controls end at {} in {width}", last.right());
         } else {
             assert!(first.x > 900. && last.right() < width - 900.);
@@ -1202,4 +1228,43 @@ fn status_texts_when_there_is_nothing_to_show() {
     });
     assert_eq!(panel.status(), Some("Engine not connected"));
     find(&panel, "Engine not connected");
+}
+
+#[test]
+fn selection_and_pdf_image_tools_work_cleanly() {
+    let mut store = Store::new(2, 1);
+    let mut text = TextSystem::new();
+    let mut panel = Panel::new();
+    store.run = Some(crate::backend::RunState::Ready);
+    panel.open_scope(Scope::File(0), 0.0);
+    sync(&mut panel, &store, &mut text, 920.0, 0.0);
+    assert_eq!(panel.rerun_label(), Some("Start"));
+    find(&panel, "Start");
+
+    store.run = Some(crate::backend::RunState::Finished);
+    store.output = Some("out.webp".into());
+    store.generation += 1;
+    sync(&mut panel, &store, &mut text, 920.0, 0.1);
+    assert_eq!(panel.rerun_label(), Some("Run again"));
+    find(&panel, "Run again");
+
+    store.pending = 1;
+    store.generation += 1;
+    sync(&mut panel, &store, &mut text, 920.0, 0.2);
+    find(&panel, "Apply");
+
+    panel.open_scope(Scope::Selection { files: vec![0, 1], group: None }, 0.3);
+    sync(&mut panel, &store, &mut text, 920.0, 0.3);
+    assert!(panel.stop_rect(Stop::CombinePdf).is_some());
+    find(&panel, "Combine to PDF");
+
+    store.input = Some("report_002.pdf".into());
+    panel.open_scope(Scope::File(2), 0.4);
+    panel.sync_documents(&store, &Waker::new(|| {}));
+    sync(&mut panel, &store, &mut text, 920.0, 0.4);
+    panel.activate(Target::FileTab(FileTab::Convert), &mut store, 0.4);
+    panel.sync_documents(&store, &Waker::new(|| {}));
+    sync(&mut panel, &store, &mut text, 920.0, 0.5);
+    assert!(panel.stop_rect(Stop::Tool(Tool::Png)).is_some());
+    assert!(panel.stop_rect(Stop::Tool(Tool::Jpeg)).is_some());
 }

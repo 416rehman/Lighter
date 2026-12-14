@@ -176,7 +176,7 @@ async function checkSingle() {
   await page.eval(`$('#p-intensity-label').click()`);
   assert.match(await page.eval(`$('.c-guide').textContent`), /Lossless.*Balanced.*Aggressive/);
   await page.eval(`$('#p-max_size-label').click()`);
-  assert.match(await page.eval(`$('.c-guide').textContent`), /60%.*exceed.*Lossless/);
+  assert.match(await page.eval(`$('.c-guide').textContent`), /1% to 100%.*exceed.*Lossless/);
   await page.waitFor(`$('.c-guide').getBoundingClientRect().bottom <= $('#compartment').getBoundingClientRect().bottom`);
   const { x, y } = await page.eval(`(() => {
     const box = $('[data-key=max_size] .value').getBoundingClientRect();

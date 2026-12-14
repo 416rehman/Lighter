@@ -21,6 +21,7 @@ mod run;
 pub mod tiles;
 mod transfer;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use crate::backend::{
@@ -41,7 +42,7 @@ use crate::platform::transfer::ClipboardContent;
 use crate::preview::{self, PreviewStore};
 use crate::scene::{Layer, Scene, WindowShape};
 use crate::text::TextSystem;
-use crate::theme::{DIMMED_CANVAS_OPACITY, Rgba, TEXT_ZOOM_STEPS, color, geometry, typo};
+use crate::theme::{DIMMED_CANVAS_OPACITY, Rgba, TEXT_ZOOM_STEPS, color, geometry, group_display_name, typo};
 
 pub use chrome::{Control, Hit, HitParams, ResizeDir, StripAction};
 pub use gesture::PointerKind;
@@ -104,6 +105,14 @@ pub enum UiAction {
     SetMinInnerSize((f32, f32)),
     /// The in-app text zoom changed (persisted in the window state).
     TextZoom(f32),
+    /// Open a folder picker for `[output] folder`.
+    PickOutputFolder,
+    /// Ask confirmation before clearing a batch with unfinished files.
+    ConfirmClearBatch {
+        remaining: u64,
+    },
+    /// Combine selected images into a PDF file via Save dialog.
+    CombineImagesToPdf(Vec<PathBuf>),
 }
 
 /// Commands that keys and native menus share.
@@ -177,6 +186,8 @@ pub enum Key {
 pub enum Focus {
     Control(Control),
     Gear,
+    GroupToggle,
+    RemoveSelected,
     Batch(RunAction),
     /// IDLE: the whole slab is the drop target / picker button.
     Slab,
@@ -364,6 +375,8 @@ struct LayoutKey {
     n: usize,
     groups: u64,
     generation: u64,
+    grouped_tiles: bool,
+    group_chip_key: u64,
 }
 
 pub struct Ui {
@@ -471,6 +484,12 @@ pub struct Ui {
     a11y_dirty: bool,
     /// Session phase and whole percent last exposed to accessibility.
     a11y_progress: (u64, Option<u8>),
+    /// Selected tiles for multi-selection (`Ctrl/Cmd`, `Shift`, group chip).
+    selected: BTreeSet<FileIndex>,
+    selection_anchor: Option<FileIndex>,
+    grouped_tiles: bool,
+    group_bar: Vec<(u8, Rect)>,
+    hovered_group_chip: Option<u8>,
     /// Pointer input changed pixels without starting an animation (hovered tile or square).
     redraw: bool,
 }
@@ -564,6 +583,11 @@ impl Ui {
             a11y_generation: 1,
             a11y_dirty: false,
             a11y_progress: (0, None),
+            selected: BTreeSet::new(),
+            selection_anchor: None,
+            grouped_tiles: false,
+            group_bar: Vec::new(),
+            hovered_group_chip: None,
             redraw: false,
         }
     }
@@ -779,7 +803,182 @@ impl Ui {
 
     /// Geometry the chrome targets follow now (also the Windows `WM_NCHITTEST` snapshot).
     pub fn hit_params(&self) -> HitParams {
-        HitParams { batch: self.batch, ..HitParams::new(self.mode, self.touch, self.chrome.gap()) }
+        HitParams {
+            batch: self.batch,
+            has_selection: !self.selected.is_empty(),
+            can_group_tiles: self.can_group_tiles(),
+            grouped_tiles: self.grouped_tiles,
+            ..HitParams::new(self.mode, self.touch, self.chrome.gap())
+        }
+    }
+
+    pub(crate) fn can_group_tiles(&self) -> bool {
+        self.tier.is_per_file() && self.groups.len() >= 2
+    }
+
+    #[cfg(test)]
+    pub(crate) fn grouped_tiles_active(&self) -> bool {
+        self.grouped_tiles && !self.group_bar.is_empty()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn group_chips(&self) -> &[(u8, Rect)] {
+        &self.group_bar
+    }
+
+    pub(crate) fn group_tile_count(&self, group: u8) -> usize {
+        self.tiles.iter().filter(|t| self.tile_group(t.index) == group).count()
+    }
+
+    pub(crate) fn is_group_selected(&self, group: u8) -> bool {
+        let mut any = false;
+        for t in &self.tiles {
+            if self.tile_group(t.index) == group {
+                any = true;
+                if !self.selected.contains(&t.index) {
+                    return false;
+                }
+            }
+        }
+        any
+    }
+
+    fn tile_group(&self, index: FileIndex) -> u8 {
+        self.mirror
+            .get(index)
+            .map(|c| c.group())
+            .or_else(|| self.tiles.iter().find(|t| t.index == index).and_then(|t| t.info.as_ref().map(|i| i.group)))
+            .unwrap_or(0)
+    }
+
+    fn reorder_tiles(&mut self) {
+        if self.grouped_tiles && self.can_group_tiles() {
+            let order: Vec<(FileIndex, u8)> = self.tiles.iter().map(|t| (t.index, self.tile_group(t.index))).collect();
+            self.tiles.sort_by_key(|t| {
+                let g = order.iter().find(|(id, _)| *id == t.index).map_or(0, |x| x.1);
+                (g, t.index)
+            });
+        } else {
+            self.tiles.sort_by_key(|t| t.index);
+        }
+    }
+
+    fn toggle_grouped_tiles(&mut self) {
+        let focused_index = match self.focus {
+            Some(Focus::Tile(slot)) => self.tiles.get(slot).map(|t| t.index),
+            _ => None,
+        };
+        self.grouped_tiles = !self.grouped_tiles;
+        self.reorder_tiles();
+        if let Some(id) = focused_index {
+            self.focus = self.tiles.iter().position(|t| t.index == id).map(Focus::Tile);
+        }
+        self.hovered_tile = None;
+        self.hover_left = None;
+        self.hovered_group_chip = None;
+        self.laid_out_for = None;
+        self.redraw = true;
+        self.a11y_dirty = true;
+    }
+
+    pub fn set_output_folder(&mut self, folder: Option<PathBuf>) {
+        let text = folder.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let res = self.backend.set_text(Scope::Output, "folder", &text).map(|_| ());
+        self.report(res);
+        self.redraw = true;
+    }
+
+    pub fn confirm_clear_batch(&mut self) {
+        self.selected.clear();
+        self.selection_anchor = None;
+        let result = self.backend.run_action(RunAction::Clear, None);
+        if result.is_ok() {
+            self.file_tip = None;
+            self.press = None;
+        }
+        self.report(result);
+        self.redraw = true;
+        self.a11y_dirty = true;
+    }
+
+    pub(super) fn remove_files(&mut self, files: &[FileIndex]) {
+        if files.is_empty() {
+            return;
+        }
+        for &i in files {
+            self.selected.remove(&i);
+        }
+        if let Some(anchor) = self.selection_anchor
+            && files.contains(&anchor)
+        {
+            self.selection_anchor = self.selected.iter().next().copied();
+        }
+        match self.panel.scope().cloned() {
+            Some(Scope::File(i)) if files.contains(&i) => self.close_panel(),
+            Some(Scope::Selection { files: sel_files, group }) => {
+                let remaining: Vec<FileIndex> = sel_files.into_iter().filter(|i| !files.contains(i)).collect();
+                match remaining.as_slice() {
+                    [] => self.close_panel(),
+                    [single] => self.open_scope(Scope::File(*single)),
+                    _ => self.open_scope(Scope::Selection { files: remaining, group }),
+                }
+            }
+            _ => {}
+        }
+        let result = self.backend.remove(files);
+        self.report(result);
+        self.redraw = true;
+        self.a11y_dirty = true;
+    }
+
+    fn sync_selection_panel(&mut self) {
+        match self.selected.len() {
+            0 => self.close_panel(),
+            1 => {
+                let file = *self.selected.iter().next().expect("non-empty");
+                self.open_scope(Scope::File(file));
+            }
+            _ => {
+                let files: Vec<FileIndex> = self.selected.iter().copied().collect();
+                self.open_scope(Scope::Selection { files, group: None });
+            }
+        }
+    }
+
+    pub(crate) fn select_group_tiles(&mut self, group: u8) {
+        let group_files: Vec<FileIndex> =
+            self.tiles.iter().filter(|t| self.tile_group(t.index) == group).map(|t| t.index).collect();
+        if group_files.is_empty() {
+            return;
+        }
+        if self.mods.command() {
+            let all_selected = group_files.iter().all(|id| self.selected.contains(id));
+            if all_selected {
+                for id in &group_files {
+                    self.selected.remove(id);
+                }
+            } else {
+                self.selected.extend(group_files.iter().copied());
+            }
+            self.selection_anchor = self.selected.iter().next().copied();
+        } else {
+            self.selected = group_files.iter().copied().collect();
+            self.selection_anchor = self.selected.iter().next().copied();
+        }
+        match self.selected.len() {
+            0 => self.close_panel(),
+            1 => {
+                let file = *self.selected.iter().next().expect("non-empty");
+                self.open_scope(Scope::File(file));
+            }
+            _ => {
+                let files: Vec<FileIndex> = self.selected.iter().copied().collect();
+                let open_group = (!self.mods.command()).then_some(group);
+                self.open_scope(Scope::Selection { files, group: open_group });
+            }
+        }
+        self.redraw = true;
+        self.a11y_dirty = true;
     }
 
     /// The OS double-click interval (s) and slop (logical px).
@@ -1213,7 +1412,13 @@ impl Ui {
         let (now, reduced) = (self.now, self.reduced());
         let params = self.hit_params();
         let next = chrome::hit_test(p, self.size, params);
-        if self.hit != next && matches!((self.hit, next), (Hit::Batch(_), _) | (_, Hit::Batch(_))) {
+        if self.hit != next
+            && matches!(
+                (self.hit, next),
+                (Hit::Batch(_) | Hit::RemoveSelected | Hit::GroupToggle, _)
+                    | (_, Hit::Batch(_) | Hit::RemoveSelected | Hit::GroupToggle)
+            )
+        {
             self.redraw = true;
         }
         self.hit = next;
@@ -1253,8 +1458,12 @@ impl Ui {
         let p = p.filter(|&p| slab.contains(p) && chrome::hit_test(p, self.size, params) == Hit::Content);
         let before = self.hover_key();
         self.redraw |= self.idle.pointer(p, now, reduced);
+        let hovered_group = p.and_then(|pt| self.group_bar.iter().find(|(_, r)| r.contains(pt)).map(|&(g, _)| g));
+        let group_hover_changed = hovered_group != self.hovered_group_chip;
+        self.hovered_group_chip = hovered_group;
         let mut hovered = None;
         if let Some(p) = p
+            && hovered_group.is_none()
             && let Arrangement::Tiles(spec) = self.arrangement
         {
             let (x, y) = (f64::from(p.x * self.scale), f64::from(p.y * self.scale));
@@ -1264,7 +1473,7 @@ impl Ui {
         if self.shows_mosaic() || p.is_none() {
             self.mosaic.set_pointer(p, self.scale, now, reduced);
         }
-        self.redraw |= self.hover_key() != before;
+        self.redraw |= group_hover_changed || self.hover_key() != before;
     }
 
     fn set_hovered_tile(&mut self, hovered: Option<usize>) {
@@ -1298,7 +1507,9 @@ impl Ui {
 
     pub fn pointer_left(&mut self) {
         self.pointer = None;
-        self.redraw |= matches!(self.hit, Hit::Batch(_));
+        self.chrome.set_gear_pressed(false);
+        self.hovered_group_chip = None;
+        self.redraw |= matches!(self.hit, Hit::Batch(_) | Hit::RemoveSelected | Hit::GroupToggle);
         self.hit = Hit::Outside;
         if self.press.is_none_or(|p| !p.in_panel) {
             self.panel.pointer_left();
@@ -1418,7 +1629,11 @@ impl Ui {
         match hit {
             Hit::Resize(d) => self.actions.push(UiAction::Resize(d)),
             Hit::Control(c) => self.chrome.set_pressed(Some(c)),
-            Hit::Batch(_) => self.redraw = true,
+            Hit::Gear => {
+                self.chrome.set_gear_pressed(true);
+                self.redraw = true;
+            }
+            Hit::Batch(_) | Hit::RemoveSelected | Hit::GroupToggle => self.redraw = true,
             Hit::DragStrip => {
                 let double = self.last_click.is_some_and(|(t, at)| {
                     now - t < self.double_click && at.distance(p) <= self.double_click_slop.max(kind.slop())
@@ -1454,7 +1669,7 @@ impl Ui {
                     self.a11y_dirty = true;
                 }
             }
-            Hit::Content | Hit::Gear | Hit::Outside => {}
+            Hit::Content | Hit::Outside => {}
         }
         self.press = Some(Press { at: p, hit, kind, dragging: false, in_panel: false });
     }
@@ -1463,6 +1678,7 @@ impl Ui {
         self.export_job = None;
         let Some(press) = self.press.take() else { return };
         self.chrome.set_pressed(None);
+        self.chrome.set_gear_pressed(false);
         if press.in_panel {
             match self.in_compartment(p) {
                 Some(local) => self.panel.release(local, &mut *self.backend, self.now),
@@ -1475,6 +1691,8 @@ impl Ui {
         match (press.hit, release_hit) {
             (Hit::Control(a), Hit::Control(b)) if a == b => self.activate(Focus::Control(a)),
             (Hit::Gear, Hit::Gear) => self.activate(Focus::Gear),
+            (Hit::GroupToggle, Hit::GroupToggle) => self.activate(Focus::GroupToggle),
+            (Hit::RemoveSelected, Hit::RemoveSelected) => self.activate(Focus::RemoveSelected),
             (Hit::Batch(a), Hit::Batch(b)) if a == b => self.activate(Focus::Batch(a)),
             (Hit::Content, Hit::Content) if !press.dragging => self.click_slab(p, press.kind),
             _ => {}
@@ -1500,20 +1718,86 @@ impl Ui {
             self.open_filter(false);
             return;
         }
+        if let Some(&(g, _)) = self.group_bar.iter().find(|(_, r)| r.contains(p)) {
+            self.select_group_tiles(g);
+            return;
+        }
+        if (self.mods.shift || self.mods.command())
+            && let Arrangement::Tiles(spec) = self.arrangement
+            && let Some(slot) = tile_at(&spec, self.grid_area, f64::from(p.x * self.scale), f64::from(p.y * self.scale))
+                .map(|i| i as usize)
+                .filter(|&i| i < self.tiles.len())
+        {
+            let index = self.tiles[slot].index;
+            if self.mods.shift {
+                let anchor_idx = self.selection_anchor.or_else(|| match self.panel.scope() {
+                    Some(Scope::File(f)) => Some(*f),
+                    _ => self.selected.iter().next().copied(),
+                });
+                let anchor_slot =
+                    anchor_idx.and_then(|id| self.tiles.iter().position(|t| t.index == id)).unwrap_or(slot);
+                if self.selection_anchor.is_none() {
+                    self.selection_anchor = Some(self.tiles[anchor_slot].index);
+                }
+                if !self.mods.command() {
+                    self.selected.clear();
+                }
+                let (lo, hi) = if anchor_slot <= slot { (anchor_slot, slot) } else { (slot, anchor_slot) };
+                for k in lo..=hi {
+                    self.selected.insert(self.tiles[k].index);
+                }
+            } else {
+                if self.selected.is_empty()
+                    && let Some(Scope::File(cur)) = self.panel.scope()
+                    && *cur != index
+                {
+                    self.selected.insert(*cur);
+                }
+                if !self.selected.remove(&index) {
+                    self.selected.insert(index);
+                }
+                self.selection_anchor = Some(index);
+            }
+            self.sync_selection_panel();
+            self.redraw = true;
+            self.a11y_dirty = true;
+            return;
+        }
         let selection = self.panel.selection();
         let lit = |scope: &Scope, panel: &panel::Panel| match scope {
             Scope::SessionGroup(g) => selection.group == Some(*g),
             Scope::File(f) => {
                 selection.file == Some(*f)
+                    || selection.files.binary_search(f).is_ok()
                     || selection.codec.as_deref().is_some_and(|c| panel.codec_files(c).binary_search(f).is_ok())
             }
             _ => false,
         };
         match self.scope_at(p, kind == PointerKind::Touch) {
             Some(scope) if self.panel.scope() == Some(&scope) => {}
-            Some(scope) if !selection.dims || lit(&scope, &self.panel) => self.open_scope(scope),
+            Some(scope) if !selection.dims || lit(&scope, &self.panel) => {
+                if let Scope::File(i) = &scope {
+                    self.selected.clear();
+                    self.selected.insert(*i);
+                    self.selection_anchor = Some(*i);
+                } else if !matches!(scope, Scope::Selection { .. }) {
+                    self.selected.clear();
+                    self.selection_anchor = None;
+                }
+                self.open_scope(scope);
+            }
             _ if self.panel.is_open() && selection.dims => self.close_panel(),
-            Some(scope) => self.open_scope(scope),
+            Some(scope) => {
+                if let Scope::File(i) = &scope {
+                    self.selected.clear();
+                    self.selected.insert(*i);
+                    self.selection_anchor = Some(*i);
+                } else if !matches!(scope, Scope::Selection { .. }) {
+                    self.selected.clear();
+                    self.selection_anchor = None;
+                }
+                self.open_scope(scope);
+            }
             None => {}
         }
     }
@@ -1600,6 +1884,8 @@ impl Ui {
             return;
         }
         self.panel.close();
+        self.selected.clear();
+        self.selection_anchor = None;
         if matches!(self.focus, Some(Focus::Panel(_))) {
             self.focus = self.focus_visible.then_some(Focus::Gear);
         }
@@ -1643,11 +1929,17 @@ impl Ui {
                             }
                         }
                     }
-                    Some(press) if matches!(press.hit, Hit::Control(_) | Hit::Gear | Hit::Batch(_)) => {
-                        // Sliding off a dot or the gear cancels it.
+                    Some(press)
+                        if matches!(
+                            press.hit,
+                            Hit::Control(_) | Hit::Gear | Hit::GroupToggle | Hit::RemoveSelected | Hit::Batch(_)
+                        ) =>
+                    {
+                        // Sliding off a dot or toolbar button cancels it.
                         if chrome::hit_test(p, self.size, self.hit_params()) != press.hit {
                             self.press = None;
                             self.chrome.set_pressed(None);
+                            self.chrome.set_gear_pressed(false);
                         }
                     }
                     _ => {}
@@ -1700,11 +1992,19 @@ impl Ui {
                 self.actions.push(if fullscreen { UiAction::ToggleFullscreen } else { UiAction::ToggleMaximize });
             }
             Focus::Gear => self.toggle_global(),
+            Focus::GroupToggle => self.toggle_grouped_tiles(),
+            Focus::RemoveSelected => {
+                let indices = self.selected_files();
+                if !indices.is_empty() {
+                    self.remove_files(&indices);
+                }
+            }
             Focus::Batch(action) => self.run_action(action, None),
             Focus::Slab => self.actions.push(UiAction::OpenPicker),
             Focus::Panel(stop) => {
                 let target = match stop {
                     panel::Stop::Reset => Some(panel::Target::Reset),
+                    panel::Stop::CombinePdf => Some(panel::Target::CombinePdf),
                     panel::Stop::Apply => Some(panel::Target::Apply),
                     panel::Stop::Discard => Some(panel::Target::Discard),
                     panel::Stop::Param(p) => Some(panel::Target::Value(p)),
@@ -1736,7 +2036,11 @@ impl Ui {
     fn focus_order(&self) -> Vec<Focus> {
         let mut order: Vec<Focus> = Control::ALL.iter().map(|&c| Focus::Control(c)).collect();
         order.push(Focus::Gear);
-        order.extend(chrome::batch_targets(self.size, self.hit_params()).map(|(a, _)| Focus::Batch(a)));
+        order.extend(chrome::toolbar_targets(self.size, self.hit_params()).into_iter().map(|(item, _)| match item {
+            chrome::ToolbarItem::Batch(a) => Focus::Batch(a),
+            chrome::ToolbarItem::RemoveSelected => Focus::RemoveSelected,
+            chrome::ToolbarItem::GroupToggle => Focus::GroupToggle,
+        }));
         // The compartment the gear opened comes next.
         order.extend(self.panel.stops().into_iter().map(Focus::Panel));
         if self.tier == Tier::Idle {
@@ -1852,7 +2156,14 @@ impl Ui {
             }
             Key::Space if !held && self.text_field.is_none() && self.open_loupe(false) => {}
             Key::Space if !held => match self.focus {
-                Some(f @ (Focus::Control(_) | Focus::Gear | Focus::Slab | Focus::Batch(_))) => self.activate(f),
+                Some(
+                    f @ (Focus::Control(_)
+                    | Focus::Gear
+                    | Focus::GroupToggle
+                    | Focus::RemoveSelected
+                    | Focus::Slab
+                    | Focus::Batch(_)),
+                ) => self.activate(f),
                 _ => return false,
             },
             // The Esc chain: an edit, a filter selection, the compartment, the
@@ -1864,6 +2175,11 @@ impl Ui {
                     self.close_panel();
                 } else if self.dismiss_unsupported() {
                     return true;
+                } else if !self.selected.is_empty() {
+                    self.selected.clear();
+                    self.selection_anchor = None;
+                    self.redraw = true;
+                    self.a11y_dirty = true;
                 } else if self.focus.is_some() {
                     self.focus = None;
                     self.a11y_dirty = true;
@@ -1895,6 +2211,12 @@ impl Ui {
                         return true;
                     }
                 };
+                if self.mods.shift {
+                    if self.selection_anchor.is_none() {
+                        self.selection_anchor = Some(self.tiles[cur].index);
+                    }
+                    self.selected.insert(self.tiles[cur].index);
+                }
                 let step = |dir| neighbor(&spec, cur as u32, dir) as usize;
                 let next = match key {
                     Key::Left => step(NavDir::Left),
@@ -1908,8 +2230,20 @@ impl Ui {
                 self.focus = Some(Focus::Tile(next));
                 self.focus_visible = true;
                 self.a11y_dirty = true;
-                if selected == Some(cur) && next != cur {
-                    self.open_scope(Scope::File(self.tiles[next].index));
+                if self.mods.shift {
+                    let anchor_slot = self
+                        .selection_anchor
+                        .and_then(|id| self.tiles.iter().position(|t| t.index == id))
+                        .unwrap_or(cur);
+                    let (lo, hi) = if anchor_slot <= next { (anchor_slot, next) } else { (next, anchor_slot) };
+                    self.selected = (lo..=hi).map(|k| self.tiles[k].index).collect();
+                    self.sync_selection_panel();
+                } else if selected == Some(cur) && next != cur {
+                    let id = self.tiles[next].index;
+                    self.selected.clear();
+                    self.selected.insert(id);
+                    self.selection_anchor = Some(id);
+                    self.open_scope(Scope::File(id));
                 }
             }
             Key::Delete | Key::Backspace if self.text_field.is_none() => {
@@ -1917,8 +2251,7 @@ impl Ui {
                 if indices.is_empty() {
                     return false;
                 }
-                let result = self.backend.remove(&indices);
-                self.report(result);
+                self.remove_files(&indices);
             }
             _ => return false,
         }
@@ -2260,7 +2593,10 @@ impl Ui {
         }
         // The highlight fades in and out over 180 ms; the last one is kept while it fades.
         let selection = self.panel.selection();
-        let lit = selection.group.is_some() || selection.file.is_some() || selection.codec.is_some();
+        let lit = selection.group.is_some()
+            || selection.file.is_some()
+            || !selection.files.is_empty()
+            || selection.codec.is_some();
         if lit {
             if selection != self.selection {
                 self.a11y_dirty = true;
@@ -2303,13 +2639,17 @@ impl Ui {
                         self.previews.shrink_long_edge(e);
                     }
                     if n <= PER_FILE_MAX as usize {
-                        let existing = self.tiles.len();
-                        let starts: Vec<f64> =
-                            tiles::entrance_times(n.saturating_sub(existing), now, reduced).collect();
-                        for (k, i) in (existing..n).enumerate() {
-                            let mut t = tiles::Tile::new(i as FileIndex, Rect::default(), starts[k]);
+                        let new_indices: Vec<FileIndex> =
+                            (first..first + count).filter(|idx| !self.tiles.iter().any(|t| t.index == *idx)).collect();
+                        let starts: Vec<f64> = tiles::entrance_times(new_indices.len(), now, reduced).collect();
+                        for (k, i) in new_indices.into_iter().enumerate() {
+                            let mut t = tiles::Tile::new(i, Rect::default(), starts[k]);
                             t.info = self.backend.file(t.index);
                             self.tiles.push(t);
+                        }
+                        if self.grouped_tiles && self.can_group_tiles() {
+                            self.reorder_tiles();
+                            self.laid_out_for = None;
                         }
                     }
                     self.a11y_dirty = true;
@@ -2319,22 +2659,22 @@ impl Ui {
                         self.file_tip = None;
                     }
                     self.panel.file_updated(i);
-                    if let Some(t) = self.tiles.get_mut(i as usize) {
+                    if let Some(t) = self.tiles.iter_mut().find(|t| t.index == i) {
                         t.info = self.backend.file(i);
                         self.a11y_dirty = true;
                     }
                 }
                 BackendEvent::SurfaceReady(i) => {
-                    if (i as usize) < self.tiles.len() {
+                    if self.tiles.iter().any(|t| t.index == i) {
                         match self.backend.surface(i) {
                             Some(SurfaceData::Image(p)) => {
                                 self.previews.insert(i, &p);
-                                if let Some(t) = self.tiles.get_mut(i as usize) {
+                                if let Some(t) = self.tiles.iter_mut().find(|t| t.index == i) {
                                     t.preview_at = Some(now);
                                 }
                             }
                             Some(SurfaceData::Waveform(w)) => {
-                                if let Some(t) = self.tiles.get_mut(i as usize) {
+                                if let Some(t) = self.tiles.iter_mut().find(|t| t.index == i) {
                                     t.waveform = Some(w);
                                 }
                             }
@@ -2345,6 +2685,10 @@ impl Ui {
                 BackendEvent::GroupsChanged => {
                     self.groups = self.backend.groups();
                     self.panel.groups_changed(&*self.backend);
+                    if self.grouped_tiles {
+                        self.reorder_tiles();
+                        self.laid_out_for = None;
+                    }
                     self.a11y_dirty = true;
                 }
                 BackendEvent::SessionCleared => self.clear_session(),
@@ -2407,6 +2751,11 @@ impl Ui {
         self.selection_fade.snap(0.0);
         self.dim_fade.snap(0.0);
         self.band_pips.clear();
+        self.selected.clear();
+        self.selection_anchor = None;
+        self.grouped_tiles = false;
+        self.group_bar.clear();
+        self.hovered_group_chip = None;
         self.focus = None;
         self.tier = Tier::Idle;
         self.arrangement = Arrangement::Idle;
@@ -2441,6 +2790,13 @@ impl Ui {
         let next = tier(n as u64, groups);
         let slab = self.content_rect();
         let slab_px = slab.to_px(self.scale);
+        let grouped =
+            self.grouped_tiles && self.can_group_tiles() && !mosaic_regime && next.is_per_file() && slab.h > 70.0;
+        let group_chip_key = if grouped {
+            self.groups.iter().fold(0u64, |acc, g| acc.wrapping_mul(31).wrapping_add(u64::from(g.group) ^ g.files))
+        } else {
+            0
+        };
         let key = LayoutKey {
             slab_px,
             scale_bits: self.scale.to_bits(),
@@ -2449,16 +2805,41 @@ impl Ui {
             n,
             groups: if mosaic_regime { self.mosaic.groups_hash() } else { 0 },
             generation: self.mosaic.permutation().0,
+            grouped_tiles: grouped,
+            group_chip_key,
         };
         if self.laid_out_for == Some(key) {
             return;
         }
         let prev = self.laid_out_for;
         let resized = prev.is_some_and(|p| {
-            (p.slab_px.w, p.slab_px.h, p.scale_bits, p.text_scale_bits)
-                != (key.slab_px.w, key.slab_px.h, key.scale_bits, key.text_scale_bits)
+            (p.slab_px.w, p.slab_px.h, p.scale_bits, p.text_scale_bits, p.grouped_tiles)
+                != (key.slab_px.w, key.slab_px.h, key.scale_bits, key.text_scale_bits, key.grouped_tiles)
         });
         self.laid_out_for = Some(key);
+        self.group_bar.clear();
+        let mut tile_slab = slab;
+        if grouped {
+            const GROUP_BAR_H: f32 = 30.0;
+            tile_slab.y += GROUP_BAR_H;
+            tile_slab.h = (tile_slab.h - GROUP_BAR_H).max(0.0);
+            let style = typo::LABEL.scaled(self.text_scale);
+            let mut x = slab.x + 12.0;
+            for g in &self.groups {
+                let count = self.group_tile_count(g.group);
+                if count == 0 {
+                    continue;
+                }
+                let text = format!("{} \u{b7} {count}", group_display_name(g.group));
+                let w = (self.text.measure(&text, &style) + 18.0).round();
+                if x + w > slab.right() - 12.0 && !self.group_bar.is_empty() {
+                    break;
+                }
+                self.group_bar.push((g.group, Rect::new(x, slab.y + 4.0, w, 22.0)));
+                x += w + 6.0;
+            }
+        }
+        let tile_slab_px = tile_slab.to_px(self.scale);
         let from = self.tier;
         let from_arrangement = self.arrangement;
         let from_orientation = self.orientation;
@@ -2470,11 +2851,12 @@ impl Ui {
             self.idle.set_visible(false, now, reduced);
         }
         // The solver works in logical px of the snapped slab, exactly as `js/layout.js`.
-        let (w, h) = (f64::from(slab_px.w) / f64::from(self.scale), f64::from(slab_px.h) / f64::from(self.scale));
+        let (w, h) =
+            (f64::from(tile_slab_px.w) / f64::from(self.scale), f64::from(tile_slab_px.h) / f64::from(self.scale));
         let (orientation, arrangement) = resolve(n as u64, w, h, &mut self.memory);
         self.orientation = orientation;
         self.arrangement = arrangement;
-        self.grid_area = slab_px;
+        self.grid_area = tile_slab_px;
         if arrangement != from_arrangement || orientation != from_orientation {
             self.a11y_dirty = true;
         }
@@ -2482,7 +2864,7 @@ impl Ui {
             Arrangement::Idle => {}
             Arrangement::Tiles(spec) => {
                 self.mosaic.alpha.set(0.0, now, reduced);
-                let targets = tile_rects_px(&spec, slab_px);
+                let targets = tile_rects_px(&spec, tile_slab_px);
                 // Same rows and axis: tiles follow the window, snapped; otherwise they spring.
                 let same_shape = matches!(from_arrangement, Arrangement::Tiles(p) if p.rows == spec.rows && p.n == spec.n)
                     && orientation == from_orientation;
@@ -2777,13 +3159,17 @@ impl Ui {
         let amount = self.selection_fade.value(now);
         let rest = 1.0 + (DIMMED_CANVAS_OPACITY - 1.0) * self.dim_fade.value(now);
         let sel = &self.selection;
-        let lit_files: &[FileIndex] = match (&sel.file, &sel.codec) {
-            (Some(f), _) => std::slice::from_ref(f),
-            (None, Some(c)) => self.panel.codec_files(c),
-            (None, None) => &[],
+        let lit_files: &[FileIndex] = if !sel.files.is_empty() {
+            sel.files.as_slice()
+        } else {
+            match (&sel.file, &sel.codec) {
+                (Some(f), _) => std::slice::from_ref(f),
+                (None, Some(c)) => self.panel.codec_files(c),
+                (None, None) => &[],
+            }
         };
         let highlight = amount > 0.0 || rest < 1.0;
-        let matched = sel.file.is_none() && sel.codec.is_some();
+        let matched = sel.files.is_empty() && sel.file.is_none() && sel.codec.is_some();
 
         // Session
         scene.push_clip(slab);
@@ -2866,6 +3252,50 @@ impl Ui {
             };
             if let Some(r) = tiles::build_tiles(&mut self.tiles, &mut frame) {
                 focus_rect = Some(r);
+            }
+            if !self.group_bar.is_empty() {
+                let chip_style = typo::LABEL.scaled(self.text_scale);
+                let px = scene.hairline_px();
+                if let Some(first) = self.group_bar.first() {
+                    let bar_bottom = first.1.bottom() + 4.0;
+                    scene.hline(Layer::Content, slab.x, slab.right(), bar_bottom, color::HAIRLINE_3, px);
+                }
+                for &(g, rect) in &self.group_bar {
+                    let count = self.group_tile_count(g);
+                    let text = format!("{} \u{b7} {count}", group_display_name(g));
+                    let selected = self.is_group_selected(g);
+                    let hovered = self.hovered_group_chip == Some(g);
+                    let fill = if selected {
+                        color::ACTIVE_FRONTIER.fade(0.20)
+                    } else if hovered {
+                        color::HOVER_FILL
+                    } else {
+                        color::CONTROL_COMPARTMENT
+                    };
+                    let stroke = if selected { color::ACTIVE_FRONTIER } else { color::HAIRLINE_3 };
+                    let ink = if selected || hovered { color::PRIMARY_INK } else { color::MUTED_TEXT };
+                    scene.rect(Layer::Content, rect, fill, 6.0);
+                    scene.stroke_rect(Layer::Content, rect, stroke, px, 6.0);
+                    let tw = self.text.measure(&text, &chip_style);
+                    let tx = rect.x + ((rect.w - tw) * 0.5).max(6.0);
+                    let ty = rect.center().y + chip_style.size * 0.36;
+                    self.text.draw(scene, Layer::Content, &text, &chip_style, ink, Point::new(tx, ty));
+                }
+                let sep = color::PRIMARY_INK.fade(0.22 * dim);
+                let sep_w = px * 1.5;
+                for pair in self.tiles.windows(2) {
+                    if self.tile_group(pair[0].index) != self.tile_group(pair[1].index) {
+                        let prev = pair[0].current_rect();
+                        let next = pair[1].current_rect();
+                        if (prev.y - next.y).abs() < 4.0 {
+                            let x = (prev.right() + next.x) * 0.5;
+                            scene.vline(Layer::Content, x, next.y + 4.0, next.bottom() - 4.0, sep, sep_w);
+                        } else {
+                            let y = (prev.bottom() + next.y) * 0.5;
+                            scene.hline(Layer::Content, slab.x + 8.0, slab.right() - 8.0, y, sep, sep_w);
+                        }
+                    }
+                }
             }
         }
         // The slot crosses many squares or tiles from three files up; over one or two tiles it
@@ -2967,6 +3397,20 @@ impl Ui {
                     let g = chrome::gear_target(self.size.0, self.touch).center();
                     let half = geometry::GEAR_SIZE * 0.5;
                     Some(Rect::new(g.x - half, g.y - half, 2.0 * half, 2.0 * half))
+                }
+                Some(Focus::RemoveSelected) => chrome::remove_selected_target(self.size, params).map(|r| {
+                    let c = r.center();
+                    Rect::new(c.x - 8.0, c.y - 8.0, 16.0, 16.0)
+                }),
+                Some(Focus::GroupToggle) => chrome::group_toggle_target(self.size, params).map(|r| {
+                    let c = r.center();
+                    Rect::new(c.x - 8.0, c.y - 8.0, 16.0, 16.0)
+                }),
+                Some(Focus::Batch(action)) => {
+                    chrome::batch_targets(self.size, params).find(|(a, _)| *a == action).map(|(_, r)| {
+                        let c = r.center();
+                        Rect::new(c.x - 8.0, c.y - 8.0, 16.0, 16.0)
+                    })
                 }
                 _ => focus_rect,
             };
@@ -3568,5 +4012,34 @@ mod tests {
             ..Default::default()
         });
         assert!(!ui.key(Key::Char('k'), true), "no session, no filter");
+    }
+
+    #[test]
+    fn multi_selection_remove_button_and_grouped_tile_chips() {
+        let mut ui = session(2, 2);
+        assert!(chrome::remove_selected_target(ui.size(), ui.hit_params()).is_none());
+        let first = ui.tiles[0].current_rect().center();
+        let second = ui.tiles[1].current_rect().center();
+
+        click(&mut ui, first);
+        ui.update(1.1);
+        assert!(chrome::remove_selected_target(ui.size(), ui.hit_params()).is_some());
+
+        ui.set_modifiers(Modifiers { shift: true, ..Modifiers::default() });
+        click(&mut ui, second);
+        ui.set_modifiers(Modifiers::default());
+        ui.update(1.2);
+        assert_eq!(ui.panel.scope(), Some(&Scope::Selection { files: vec![0, 1], group: None }));
+        assert!(ui.panel.stop_rect(panel::Stop::CombinePdf).is_some());
+
+        let toggle = chrome::group_toggle_target(ui.size(), ui.hit_params()).unwrap().center();
+        click(&mut ui, toggle);
+        ui.update(1.3);
+        assert!(ui.grouped_tiles_active());
+        assert_eq!(ui.group_chips().len(), 2);
+        let docs_chip = ui.group_chips()[1].1.center();
+        click(&mut ui, docs_chip);
+        ui.update(1.4);
+        assert_eq!(ui.selected_files(), vec![2, 3]);
     }
 }

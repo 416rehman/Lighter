@@ -38,9 +38,14 @@ impl Ui {
         }
         let focused = match self.focus {
             Some(Focus::Tile(i)) => Some(i),
-            Some(Focus::Control(_) | Focus::Gear | Focus::Panel(_) | Focus::Batch(_))
-                if self.focus_visible && !touch =>
-            {
+            Some(
+                Focus::Control(_)
+                | Focus::Gear
+                | Focus::GroupToggle
+                | Focus::RemoveSelected
+                | Focus::Panel(_)
+                | Focus::Batch(_),
+            ) if self.focus_visible && !touch => {
                 return false;
             }
             _ => None,

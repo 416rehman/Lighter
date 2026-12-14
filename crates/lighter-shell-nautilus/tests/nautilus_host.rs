@@ -716,7 +716,12 @@ mod host {
             let request = receive(&mut server);
             assert_eq!(
                 request,
-                Request::Open { mode: Some(Mode::Instant), source: Source::Shell, paths: expected.clone() }
+                Request::Open {
+                    mode: Some(Mode::Instant),
+                    source: Source::Shell,
+                    action: None,
+                    paths: expected.clone(),
+                }
             );
             wait_for_log("items handed to the running instance");
             host.release(items);
@@ -744,8 +749,10 @@ mod host {
             assert_eq!(labels, ["Make Lighter", "Make Lighter (Aggressive)", "Open in Lighter…"]);
             for (child, mode) in items[0].children.iter().zip([Mode::Instant, Mode::Aggressive, Mode::Slab]) {
                 activate(child);
-                let Request::Open { mode: sent, source, paths } = receive(&mut server) else { panic!("expected open") };
-                assert_eq!((sent, source), (Some(mode), Source::Shell));
+                let Request::Open { mode: sent, source, action, paths } = receive(&mut server) else {
+                    panic!("expected open")
+                };
+                assert_eq!((sent, source, action), (Some(mode), Source::Shell, None));
                 assert_eq!(paths, expected);
             }
             // Nautilus never releases submenu items (NautilusMenu drops its list without

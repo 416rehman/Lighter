@@ -246,7 +246,9 @@ pub enum What<'a> {
     Global {
         tabs: &'a [String],
         tab: usize,
+        header: &'a Header,
         rows: &'a [Setting],
+        overrides: bool,
         about: Option<&'a About>,
         formats: &'a [(String, Vec<String>)],
         status: Option<&'a str>,
@@ -292,6 +294,21 @@ pub struct Header {
     /// A committed disk result or the unchanged original.
     pub result: Option<FileResult>,
     pub original: Option<FileResult>,
+    /// True for File, Global media tabs, and multi-select scopes that use category tabs.
+    pub categorized: bool,
+    /// True when showing File-only tabs (Trim and Pages).
+    pub allow_file_tabs: bool,
+    /// True in Global Defaults (auto-saved, footer Reset only).
+    pub is_global: bool,
+    /// State-based rerun button label when no draft edits are pending.
+    pub rerun_label: Option<&'static str>,
+    /// True when two or more image files are selected.
+    pub can_combine_pdf: bool,
+    /// Category tabs with un-applied pending edits.
+    pub pending_tabs: [bool; 6],
+    /// Multi-select group sub-tabs (`(label, has_pending)`).
+    pub group_tabs: Vec<(String, bool)>,
+    pub group_tab: usize,
 }
 
 impl Header {
@@ -424,13 +441,16 @@ fn param_columns(m: &mut Measure<'_>, rows: &[Setting], budget: Budget, global: 
         .map(|(i, r)| {
             let face = if controls::is_mono(&r.def) { Face::Mono } else { Face::Value };
             let explicit = r.explicit && !global;
-            let ink = if (global || explicit) && !controls::is_unset(r.value) { Ink::Primary } else { Ink::Muted };
-            let value_w =
-                controls::reference_texts(&r.def, r.value).iter().map(|s| m.w(s, face)).fold(0.0, f32::max) + marker_w;
+            let ink = if (global || explicit) && !controls::is_unset(r.value) && !r.mixed {
+                Ink::Primary
+            } else {
+                Ink::Muted
+            };
+            let value_w = controls::row_reference_texts(r).iter().map(|s| m.w(s, face)).fold(0.0, f32::max) + marker_w;
             let strip = (strips[i] || r.def.key == "resize").then(|| {
                 let words: Vec<(String, f32)> =
                     controls::options(&r.def).iter().map(|o| ((*o).to_owned(), m.w(o, face))).collect();
-                let selected = controls::selected(&r.def, r.value);
+                let selected = if r.mixed { None } else { controls::selected(&r.def, r.value) };
                 let sum: f32 = words.iter().map(|w| w.1).sum();
                 let brackets = m.bracketed(0.0, face);
                 let reserved = if controls::resize_control(r.def.key) { words.len() as f32 } else { 1.0 };
@@ -442,7 +462,7 @@ fn param_columns(m: &mut Measure<'_>, rows: &[Setting], budget: Budget, global: 
                 enabled: controls::available(rows, i),
                 kind: ColumnKind::Param(i),
                 label: r.def.label.to_owned(),
-                value: r.def.display(r.value),
+                value: controls::row_display(r),
                 face,
                 ink,
                 value_w,
@@ -598,11 +618,11 @@ pub fn layout(text: &mut TextSystem, input: Input<'_>) -> Layout {
     };
     match input.what {
         What::Scope { header, rows, overrides, pending, status } => {
-            let budget = if header.name.is_some() { Budget::File } else { Budget::Session };
-            let cols = param_columns(&mut m, rows, budget, false);
-            let scope = if header.name.is_some() { plan::Scope::File } else { plan::Scope::Session };
+            let budget = if header.categorized { Budget::File } else { Budget::Session };
+            let cols = param_columns(&mut m, rows, budget, header.is_global);
+            let scope = if header.categorized { plan::Scope::File } else { plan::Scope::Session };
             let result_h = b.result_row(&mut m, header, 0.0);
-            if header.name.is_some() {
+            if header.categorized {
                 b.file_block(&mut m, &input, header, cols, overrides, pending, status, result_h);
             } else {
                 let (h, h_min) =
@@ -611,12 +631,13 @@ pub fn layout(text: &mut TextSystem, input: Input<'_>) -> Layout {
                 b.out.h_min = h_min + result_h;
             }
         }
-        What::Global { tabs, tab, rows, about, formats, status } => {
+        What::Global { tabs, tab, header, rows, overrides, about, formats, status } => {
+            let budget = if header.categorized { Budget::File } else { Budget::Global };
             let cols = match about {
                 Some(a) => about_columns(&mut m, a, !formats.is_empty()),
-                None => param_columns(&mut m, rows, Budget::Global, true),
+                None => param_columns(&mut m, rows, budget, true),
             };
-            b.global(&mut m, &input, tabs, tab, cols, status);
+            b.global(&mut m, &input, tabs, tab, header, cols, overrides, status);
             if about.is_some() && !formats.is_empty() {
                 b.inventory(&mut m, formats);
                 if let Some(visible) = input.visible_h.filter(|&v| v < b.out.height && v > 70.) {
@@ -1179,7 +1200,9 @@ impl Builder {
         input: &Input<'_>,
         tabs: &[String],
         tab: usize,
+        header: &Header,
         cols: Vec<Column>,
+        overrides: bool,
         status: Option<&str>,
     ) {
         let (dl, _dv) = self.growth;
@@ -1278,15 +1301,42 @@ impl Builder {
         }
         let rule_y = RULE + dl + extra + if own_line { TABS_LINE + dl } else { 0.0 };
         self.out.rules.push(([PAD, PAD + measure, rule_y], false));
+        if header.categorized {
+            self.file_block(m, input, header, cols, overrides, None, status, rule_y);
+            return;
+        }
         if cols.is_empty()
             && let Some(s) = status
         {
             let vb = rule_y + VALUE_BASE + self.growth.0 + self.growth.1;
             self.push(s.to_owned(), Face::Value, PAD, vb, Ink::Muted, Role::Plain, None, false, 1);
         }
+        let is_resettable = !cols.is_empty() && !matches!(input.what, What::Global { about: Some(_), .. });
         self.rows(m, input, &cols, &lay, rule_y, PAD + measure, lay.rung <= Rung::R2);
         let t = f64::from(self.t);
-        self.out.height = lay.height(plan::Scope::Global, t, own_line) as f32 + extra;
+        let base_h = lay.height(plan::Scope::Global, t, own_line) as f32 + extra;
+        if is_resettable {
+            let face = Face::FileDetail;
+            let size = self.size(face);
+            let icon = icons::advance(size);
+            let w = icon + m.w("Reset", face);
+            let fh = self.min.max(size * 1.25 + 16.) + 10.;
+            self.out.rules.push(([PAD, PAD + measure, base_h], true));
+            self.button(
+                "Reset".into(),
+                face,
+                PAD + measure - w,
+                w,
+                base_h + fh * 0.5 + size * 0.36,
+                overrides,
+                Target::Reset,
+                Stop::Reset,
+                0,
+            );
+            self.out.height = base_h + fh;
+        } else {
+            self.out.height = base_h;
+        }
         self.out.h_min = plan::global_height(t, own_line, 1) as f32 + extra;
     }
 

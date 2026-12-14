@@ -54,25 +54,33 @@ impl FileTab {
         }
     }
 
-    pub(super) fn offered(self, name: Option<&str>, mut keys: impl Iterator<Item = &'static str>) -> bool {
+    pub(super) fn offered(
+        self,
+        name: Option<&str>,
+        allow_file_tabs: bool,
+        mut keys: impl Iterator<Item = &'static str>,
+    ) -> bool {
+        if !allow_file_tabs && matches!(self, Self::Pages | Self::Trim) {
+            return false;
+        }
         let ext = name.and_then(|s| s.rsplit_once('.')).map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default();
         match self {
-            _ if ext == "txt" => self == Self::Convert,
-            Self::Pages => ext == "pdf",
-            Self::Convert if codec_docs::convert::FORMATS.contains(&ext.as_str()) => true,
+            _ if allow_file_tabs && ext == "txt" => self == Self::Convert,
+            Self::Pages => allow_file_tabs && ext == "pdf",
+            Self::Convert if allow_file_tabs && codec_docs::convert::FORMATS.contains(&ext.as_str()) => true,
             _ => keys.any(|k| Self::for_key(k) == Some(self)),
         }
     }
 
-    fn available(self, rows: &[Setting], name: Option<&str>) -> bool {
-        self.offered(name, rows.iter().map(|r| r.def.key))
+    fn available(self, rows: &[Setting], name: Option<&str>, allow_file_tabs: bool) -> bool {
+        self.offered(name, allow_file_tabs, rows.iter().map(|r| r.def.key))
     }
 
-    pub(super) fn valid(self, rows: &[Setting], name: Option<&str>) -> Self {
-        if self.available(rows, name) {
+    pub(super) fn valid(self, rows: &[Setting], name: Option<&str>, allow_file_tabs: bool) -> Self {
+        if self.available(rows, name, allow_file_tabs) {
             self
         } else {
-            Self::ALL.into_iter().find(|tab| tab.available(rows, name)).unwrap_or_default()
+            Self::ALL.into_iter().find(|tab| tab.available(rows, name, allow_file_tabs)).unwrap_or_default()
         }
     }
 }
@@ -184,8 +192,10 @@ impl Panel {
     }
 
     pub(super) fn cycle_file_tab(&mut self, dir: i32, now: f64) {
-        let tabs: Vec<_> =
-            FileTab::ALL.into_iter().filter(|tab| tab.available(&self.rows, self.header.name.as_deref())).collect();
+        let tabs: Vec<_> = FileTab::ALL
+            .into_iter()
+            .filter(|tab| tab.available(&self.rows, self.header.name.as_deref(), self.header.allow_file_tabs))
+            .collect();
         if let Some(i) = tabs.iter().position(|&tab| tab == self.file_tab()) {
             self.select_file_tab(tabs[(i as i32 + dir).rem_euclid(tabs.len() as i32) as usize], now);
         }
@@ -193,8 +203,8 @@ impl Panel {
 
     pub(super) fn select_file_tab(&mut self, tab: FileTab, _now: f64) {
         if self.file_tab() == tab
-            || !tab.available(&self.rows, self.header.name.as_deref())
-            || !matches!(self.scope(), Some(Scope::File(_)))
+            || !tab.available(&self.rows, self.header.name.as_deref(), self.header.allow_file_tabs)
+            || !self.header.categorized
         {
             return;
         }

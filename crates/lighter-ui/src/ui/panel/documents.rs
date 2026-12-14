@@ -19,6 +19,8 @@ pub enum Tool {
     Docx,
     Odt,
     Txt,
+    Png,
+    Jpeg,
     Extract,
     Split,
     Combine,
@@ -38,11 +40,13 @@ pub enum Tool {
 }
 
 impl Tool {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 22] = [
         Self::Pdf,
         Self::Docx,
         Self::Odt,
         Self::Txt,
+        Self::Png,
+        Self::Jpeg,
         Self::Extract,
         Self::Split,
         Self::Combine,
@@ -66,6 +70,8 @@ impl Tool {
             Self::Docx => Some("docx"),
             Self::Odt => Some("odt"),
             Self::Txt => Some("txt"),
+            Self::Png => Some("png"),
+            Self::Jpeg => Some("jpeg"),
             _ => None,
         }
     }
@@ -75,6 +81,8 @@ impl Tool {
             Self::Docx => "Create an editable Word document from the text.",
             Self::Odt => "Create an editable OpenDocument text file.",
             Self::Txt => "Save the text in a UTF-8 file.",
+            Self::Png => "Render every page as a lossless PNG image beside the PDF.",
+            Self::Jpeg => "Render every page as a JPEG image beside the PDF.",
             Self::Extract => "Save the selected pages as a separate PDF, in the order entered.",
             Self::Split => "Save one PDF per comma-separated range. Leave blank for one file per page.",
             Self::Combine => "Assemble the selected pages from each PDF, in the chosen order.",
@@ -161,6 +169,17 @@ fn write_pages(
     mode: Tool,
     files: &[Source],
 ) -> Result<Reply, CodecError> {
+    if matches!(mode, Tool::Png | Tool::Jpeg) {
+        let out_dir = base.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let fmt = if mode == Tool::Png {
+            codec_docs::pdf::render::ImageFormat::Png
+        } else {
+            codec_docs::pdf::render::ImageFormat::Jpeg
+        };
+        let saved = codec_docs::pdf::render::pdf_to_images(host, sink, base, out_dir, fmt, 150)?;
+        let first = saved.first().ok_or_else(|| CodecError::Other("No pages were exported".into()))?;
+        return Ok(Reply::Saved(first.clone(), saved.len()));
+    }
     if let Some(ext) = mode.extension() {
         return convert::convert(host, sink, base, &base.with_extension(ext)).map(|p| Reply::Saved(p, 1));
     }
@@ -256,9 +275,10 @@ impl Documents {
 
     fn format_options(&self) -> impl Iterator<Item = Tool> + '_ {
         let ext = self.base.as_deref().and_then(Path::extension).and_then(|s| s.to_str()).unwrap_or("");
-        [Tool::Pdf, Tool::Docx, Tool::Odt, Tool::Txt]
-            .into_iter()
-            .filter(move |t| convert::supports(ext, t.extension().unwrap()))
+        [Tool::Pdf, Tool::Docx, Tool::Odt, Tool::Txt, Tool::Png, Tool::Jpeg].into_iter().filter(move |t| match t {
+            Tool::Png | Tool::Jpeg => ext.eq_ignore_ascii_case("pdf"),
+            _ => convert::supports(ext, t.extension().unwrap()),
+        })
     }
 
     pub(super) fn lines(&self, tab: FileTab, editing: bool) -> Vec<Line> {
@@ -279,9 +299,12 @@ impl Documents {
                 .map(|t| (t, t.extension().unwrap().to_uppercase(), self.format == Some(t), true))
                 .collect();
             rows.push(Line::Choices(options));
-            rows.push(Line::Note(
-                "Text and page breaks only. Layout, images and tables are omitted. Scans require OCR.".into(),
-            ));
+            let note = if matches!(self.format, Some(Png | Jpeg)) {
+                "Exports each PDF page as an image beside the original PDF."
+            } else {
+                "Text and page breaks only. Layout, images and tables are omitted. Scans require OCR."
+            };
+            rows.push(Line::Note(note.into()));
             rows.push(Line::Choices(vec![action(Export, "Convert a copy", self.format.is_some())]));
         } else if !self.files.is_empty() {
             let i = self.index();
@@ -492,7 +515,7 @@ impl Panel {
         docs.error = None;
         let i = docs.index();
         match tool {
-            Pdf | Docx | Odt | Txt => docs.format = Some(tool),
+            Pdf | Docx | Odt | Txt | Png | Jpeg => docs.format = Some(tool),
             Extract | Split | Combine => docs.mode = Some(tool),
             Add => self.events.push(PanelEvent::Action(UiAction::AddPdfs)),
             Previous if i > 0 => docs.cursor -= 1,

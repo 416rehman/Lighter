@@ -32,6 +32,11 @@ impl SettingsDraft {
         !Arc::ptr_eq(&self.saved, &self.edited) && !self.saved.same_overrides(&self.edited)
     }
 
+    /// True when the pending edit for `key` at `view` differs from the saved cascade.
+    pub fn is_key_changed(&self, view: View, key: &str) -> bool {
+        self.saved.lookup(view, key) != self.edited.lookup(view, key)
+    }
+
     pub fn set(&mut self, target: Target, key: &str, value: ParamValue) -> Result<(), CascadeError> {
         let view = match target {
             Target::File { file, group, codec } => View::File { file, group, codec },
@@ -164,7 +169,11 @@ impl SettingsUpdate {
                 if t.has_flag(id, flags::REMOVED)
                     || !matches!(
                         t.status(id),
-                        FileStatus::Active | FileStatus::Done | FileStatus::Optimal | FileStatus::Failed
+                        FileStatus::Active
+                            | FileStatus::Done
+                            | FileStatus::Optimal
+                            | FileStatus::Failed
+                            | FileStatus::Cancelled
                     )
                 {
                     continue;

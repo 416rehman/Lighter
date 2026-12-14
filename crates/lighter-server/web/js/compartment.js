@@ -18,7 +18,7 @@ const SCRUB_FALLOFF = 40;
 const SLOP = { mouse: 3, pen: 6, touch: 10 };
 const GUIDE = {
   intensity: 'Intensity sets the quality preset. Lossless preserves pixels and samples. Balanced aims for no visible or audible change. Aggressive favors smaller files and can reduce quality.',
-  max_size: 'Enter a size (2 MB) or a whole percent (60% of each original). Results can exceed the target. Some formats can reduce quality or dimensions even with Lossless. Leave it off to preserve lossless quality.',
+  max_size: 'Enter any size (for example 5 MB or 500 KB), any whole percent (1% to 100% of each original), or Off. Results can exceed the target. Some formats can reduce quality or dimensions even with Lossless. Leave it off to preserve lossless quality.',
   resize: 'Percent scales both dimensions. Fit keeps the whole image inside the box. Crop fills the box from the center. Smaller only prevents enlargement.',
   resize_percent: 'Percent mode scales width and height together. Enter 50% for half of each side. To enlarge an image, switch Smaller only off.',
   resize_width: 'Width of the box in pixels. Fit keeps the image inside the box. Crop fills the box and trims the edges.',

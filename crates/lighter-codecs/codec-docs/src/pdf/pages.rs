@@ -9,8 +9,11 @@
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 
 use lighter_plugin_sdk::host::HostServices;
 use lighter_plugin_sdk::{CodecError, ProgressSink};
@@ -74,7 +77,7 @@ fn too_many_pages() -> CodecError {
     CodecError::LimitExceeded("Too many selected pages for one PDF".into())
 }
 
-fn absolute(path: &Path) -> Result<PathBuf, CodecError> {
+pub(crate) fn absolute(path: &Path) -> Result<PathBuf, CodecError> {
     std::path::absolute(path).map_err(io_error)
 }
 
@@ -82,10 +85,13 @@ fn absolute(path: &Path) -> Result<PathBuf, CodecError> {
 pub fn page_count(host: &dyn HostServices, sink: &dyn ProgressSink, path: &Path) -> Result<u32, CodecError> {
     check_cancel(sink)?;
     let path = absolute(path)?;
-    let args = vec!["--show-npages".into(), "--show-encryption".into(), path.as_os_str().to_owned()];
-    let result = qpdf::run_with(host, args, &[&path], None, sink)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let protected = || CodecError::Unsupported(format!("Unlock {name} before working with its pages"));
+    if qpdf::protection_with(host, &path, sink)? == qpdf::Protection::Password {
+        return Err(protected());
+    }
+    let args = vec!["--password=".into(), "--show-npages".into(), path.as_os_str().to_owned()];
+    let result = qpdf::run_with(host, args, &[&path], None, sink)?;
     if !matches!(result.exit_code, 0 | 3) {
         return Err(if String::from_utf8_lossy(&result.stderr).contains("password") {
             protected()
@@ -94,15 +100,11 @@ pub fn page_count(host: &dyn HostServices, sink: &dyn ProgressSink, path: &Path)
         });
     }
     let text = String::from_utf8_lossy(&result.stdout);
-    let mut lines = text.lines();
-    let count = lines
+    let count = text
+        .lines()
         .next()
         .and_then(|s| s.trim().parse().ok())
         .ok_or_else(|| CodecError::Corrupt(format!("Missing page count for {name}")))?;
-    // This is the bundled qpdf's unencrypted response. Fail closed on other reports.
-    if lines.next() != Some("File is not encrypted") {
-        return Err(protected());
-    }
     if count == 0 {
         return Err(CodecError::Unsupported(format!("{name} has no pages")));
     }
@@ -248,13 +250,14 @@ fn render(
         let mut file = OsString::from("--file=");
         file.push(&source.path);
         args.push(file);
+        args.push("--password=".into());
         reads.push(source.path.as_path());
         if !source.range.is_empty() {
             args.push(format!("--range={}", source.range).into());
         }
         expected = expected.checked_add(source.count).ok_or_else(too_many_pages)?;
     }
-    args.extend(["--".into(), "--decode-level=none".into()]);
+    args.extend(["--".into(), "--decrypt".into(), "--decode-level=none".into()]);
     if separate {
         args.push("--split-pages".into());
     }
@@ -286,9 +289,223 @@ fn destination(output: &Path) -> Result<PathBuf, CodecError> {
     Ok(path)
 }
 
-fn staging(output: &Path) -> Result<TempDir, CodecError> {
+pub(crate) fn staging(output: &Path) -> Result<TempDir, CodecError> {
     let parent = output.parent().ok_or_else(|| CodecError::Io("Missing output folder".into()))?;
     tempfile::Builder::new().prefix(".lighter-pdf-").tempdir_in(parent).map_err(io_error)
+}
+
+/// Decoded RGBA8 image used as one PDF page by [`write_images_pdf_pages`].
+#[derive(Debug, Clone)]
+pub struct PdfPageImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+const MAX_IMAGE_PDF_POINTS: f64 = 14_400.0;
+
+/// Combines one or more image files into a multi-page PDF without overwriting existing files.
+pub fn write_images_pdf(images: &[PathBuf], output: &Path, sink: &dyn ProgressSink) -> Result<PathBuf, CodecError> {
+    check_cancel(sink)?;
+    if images.is_empty() {
+        return Err(CodecError::Other("Choose at least one image".into()));
+    }
+    let mut decoded = Vec::with_capacity(images.len());
+    for (i, path) in images.iter().enumerate() {
+        check_cancel(sink)?;
+        let abs = absolute(path)?;
+        let bytes = fs::read(&abs).map_err(io_error)?;
+        let ext = abs.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_default();
+        let img = codec_images::display::decode_for_display(&bytes, &ext).map_err(|e| match e {
+            codec_images::display::DisplayError::Unsupported => {
+                CodecError::Unsupported(format!("{} is not a supported image format", abs.display()))
+            }
+            codec_images::display::DisplayError::NeedsSandbox(fmt) => {
+                CodecError::Unsupported(format!("{fmt} cannot be combined directly here"))
+            }
+            codec_images::display::DisplayError::LimitExceeded(m) => CodecError::LimitExceeded(m),
+            codec_images::display::DisplayError::Corrupt(m) => CodecError::Corrupt(m),
+        })?;
+        let (width, height) = img.dimensions();
+        decoded.push(PdfPageImage { width, height, rgba: img.into_raw() });
+        sink.progress(((i + 1) * 40 / images.len()) as u8);
+    }
+    write_images_pdf_pages(&decoded, output, sink)
+}
+
+/// Writes decoded RGBA8 pages into a single multi-page PDF without overwriting existing files.
+pub fn write_images_pdf_pages(
+    pages: &[PdfPageImage],
+    output: &Path,
+    sink: &dyn ProgressSink,
+) -> Result<PathBuf, CodecError> {
+    check_cancel(sink)?;
+    if pages.is_empty() {
+        return Err(CodecError::Other("Choose at least one image".into()));
+    }
+    let output = destination(output)?;
+    let work = staging(&output)?;
+
+    struct EncodedPage {
+        width: u32,
+        height: u32,
+        pw: f64,
+        ph: f64,
+        color_space: &'static str,
+        filter: &'static str,
+        stream: Vec<u8>,
+        smask: Option<Vec<u8>>,
+    }
+
+    let mut encoded = Vec::with_capacity(pages.len());
+    for (i, page) in pages.iter().enumerate() {
+        check_cancel(sink)?;
+        let expected = page
+            .width
+            .checked_mul(page.height)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| CodecError::LimitExceeded("Image page dimensions overflow".into()))?
+            as usize;
+        if page.width == 0 || page.height == 0 || page.rgba.len() != expected {
+            return Err(CodecError::Corrupt("Invalid RGBA image page buffer".into()));
+        }
+        let has_alpha = page.rgba.chunks_exact(4).any(|p| p[3] != 255);
+        let gray = page.rgba.chunks_exact(4).all(|p| p[0] == p[1] && p[1] == p[2]);
+        let pixels = (page.width as usize) * (page.height as usize);
+        let mut color = Vec::with_capacity(if gray { pixels } else { pixels * 3 });
+        let mut alpha = if has_alpha { Vec::with_capacity(pixels) } else { Vec::new() };
+        for p in page.rgba.chunks_exact(4) {
+            color.push(p[0]);
+            if !gray {
+                color.push(p[1]);
+                color.push(p[2]);
+            }
+            if has_alpha {
+                alpha.push(p[3]);
+            }
+        }
+        let flate = zlib_bytes(&color)?;
+        let smask = if has_alpha { Some(zlib_bytes(&alpha)?) } else { None };
+        let (filter, stream) = if !has_alpha
+            && !gray
+            && pixels > 65_536
+            && let (Ok(w16), Ok(h16)) = (u16::try_from(page.width), u16::try_from(page.height))
+        {
+            let mut jpg = Vec::with_capacity(flate.len() / 2 + 1024);
+            let mut enc = jpeg_encoder::Encoder::new(&mut jpg, 90);
+            enc.set_optimized_huffman_tables(true);
+            if enc.encode(&color, w16, h16, jpeg_encoder::ColorType::Rgb).is_ok() && jpg.len() < flate.len() {
+                ("DCTDecode", jpg)
+            } else {
+                ("FlateDecode", flate)
+            }
+        } else {
+            ("FlateDecode", flate)
+        };
+        let scale = (MAX_IMAGE_PDF_POINTS / f64::from(page.width.max(page.height))).min(1.0);
+        let round2 = |v: f64| ((v * 100.0).round() / 100.0).max(1.0);
+        let (pw, ph) = (round2(f64::from(page.width) * scale), round2(f64::from(page.height) * scale));
+        encoded.push(EncodedPage {
+            width: page.width,
+            height: page.height,
+            pw,
+            ph,
+            color_space: if gray { "DeviceGray" } else { "DeviceRGB" },
+            filter,
+            stream,
+            smask,
+        });
+        sink.progress(40 + ((i + 1) * 50 / pages.len()) as u8);
+    }
+
+    // Object 1: Catalog, Object 2: Pages, then 3 or 4 objects per page (Page, Contents, Image, optional SMask).
+    let mut page_ids = Vec::with_capacity(encoded.len());
+    let mut next_id = 3usize;
+    for p in &encoded {
+        page_ids.push(next_id);
+        next_id += if p.smask.is_some() { 4 } else { 3 };
+    }
+    let total_objects = next_id - 1;
+    let mut offsets = vec![0usize; total_objects + 1];
+    let mut pdf = Vec::with_capacity(encoded.iter().map(|p| p.stream.len() + 512).sum());
+    pdf.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+
+    let push_bytes_obj = |buf: &mut Vec<u8>, offsets: &mut [usize], id: usize, body: &[u8]| {
+        offsets[id] = buf.len();
+        buf.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
+        buf.extend_from_slice(body);
+        buf.extend_from_slice(b"\nendobj\n");
+    };
+
+    push_bytes_obj(&mut pdf, &mut offsets, 1, b"<< /Type /Catalog /Pages 2 0 R >>");
+    let kids: Vec<String> = page_ids.iter().map(|id| format!("{id} 0 R")).collect();
+    let pages_dict = format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), page_ids.len());
+    push_bytes_obj(&mut pdf, &mut offsets, 2, pages_dict.as_bytes());
+
+    let mut cur_id = 3usize;
+    for p in &encoded {
+        let page_id = cur_id;
+        let content_id = cur_id + 1;
+        let image_id = cur_id + 2;
+        let smask_id = p.smask.as_ref().map(|_| cur_id + 3);
+        cur_id += if smask_id.is_some() { 4 } else { 3 };
+
+        let page_obj = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /XObject << /Im0 {image_id} 0 R >> >> /Contents {content_id} 0 R >>",
+            p.pw, p.ph
+        );
+        push_bytes_obj(&mut pdf, &mut offsets, page_id, page_obj.as_bytes());
+
+        let content = format!("q\n{} 0 0 {} 0 0 cm\n/Im0 Do\nQ\n", p.pw, p.ph);
+        let content_obj = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+        push_bytes_obj(&mut pdf, &mut offsets, content_id, content_obj.as_bytes());
+
+        let smask_entry = smask_id.map_or_else(String::new, |id| format!(" /SMask {id} 0 R"));
+        offsets[image_id] = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "{image_id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /{} /BitsPerComponent 8 /Filter /{}{} /Length {} >>\nstream\n",
+                p.width, p.height, p.color_space, p.filter, smask_entry, p.stream.len()
+            )
+            .as_bytes(),
+        );
+        pdf.extend_from_slice(&p.stream);
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+
+        if let (Some(id), Some(alpha)) = (smask_id, p.smask.as_ref()) {
+            offsets[id] = pdf.len();
+            pdf.extend_from_slice(
+                format!(
+                    "{id} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+                    p.width, p.height, alpha.len()
+                )
+                .as_bytes(),
+            );
+            pdf.extend_from_slice(alpha);
+            pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        }
+    }
+
+    let xref_offset = pdf.len();
+    let count = total_objects + 1;
+    pdf.extend_from_slice(format!("xref\n0 {count}\n0000000000 65535 f \n").as_bytes());
+    for off in &offsets[1..] {
+        pdf.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(
+        format!("trailer\n<< /Size {count} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n").as_bytes(),
+    );
+
+    let temp = work.path().join("images.pdf");
+    fs::write(&temp, &pdf).map_err(io_error)?;
+    let saved = publish(temp, &output)?;
+    sink.progress(100);
+    Ok(saved)
+}
+
+fn zlib_bytes(raw: &[u8]) -> Result<Vec<u8>, CodecError> {
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(raw).and_then(|()| enc.finish()).map_err(|e| CodecError::Other(format!("PDF deflate: {e}")))
 }
 
 pub(crate) fn publish(temp: PathBuf, output: &Path) -> Result<PathBuf, CodecError> {

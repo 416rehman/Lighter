@@ -164,6 +164,7 @@ pub async fn run_paths(started: Started, run: PathsRun) -> Exit {
     }
 
     let session = engine.create_session(SessionOptions::default());
+    session.set_auto_start(true);
     if let Err(e) = settings::apply(&session, &run.overrides) {
         reporter.error(&e.to_string());
         return Exit::Usage;

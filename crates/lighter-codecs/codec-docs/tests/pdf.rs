@@ -246,7 +246,7 @@ fn encrypted_pdf_without_qpdf_is_refused() {
 }
 
 #[test]
-fn signed_pdf_is_refused() {
+fn signed_pdf_is_optimized() {
     let mut doc = Document::load_mem(&sample(0)).unwrap();
     let sig = doc.add_object(dictionary! { "Type" => "Sig", "Filter" => "Adobe.PPKLite", "SubFilter" => "adbe.pkcs7.detached", "ByteRange" => vec![0.into(), 100.into(), 200.into(), 300.into()], "Contents" => Object::String(vec![0; 64], lopdf::StringFormat::Hexadecimal) });
     let field = doc.add_object(dictionary! { "FT" => "Sig", "T" => Object::string_literal("Signature1"), "V" => sig });
@@ -259,7 +259,8 @@ fn signed_pdf_is_refused() {
     let mut bytes = Vec::new();
     doc.save_to(&mut bytes).unwrap();
     let (result, _) = run(&codec_docs::PDF, "signed.pdf", bytes, &strip_balanced());
-    assert_eq!(result.unwrap_err().kind(), "Unsupported");
+    let meta = result.expect("signed PDF should optimize without restriction");
+    assert!(meta.notes.iter().any(|n| n.contains("Digital signature removed")), "{:?}", meta.notes);
 }
 
 #[test]

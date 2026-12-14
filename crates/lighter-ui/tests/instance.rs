@@ -74,7 +74,7 @@ fn ps(names: &[&str]) -> Vec<PathBuf> {
 }
 
 fn open(mode: Option<Mode>, names: &[&str]) -> Request {
-    Request::Open { mode, source: Source::Shell, paths: ps(names) }
+    Request::Open { mode, source: Source::Shell, action: None, paths: ps(names) }
 }
 
 fn instance(launch: &Launch, eps: &Endpoints, mode: DefaultMode) -> Instance {
@@ -129,7 +129,7 @@ fn requests_reach_the_window_and_a_second_launch_hands_over() {
     let dir = std::env::temp_dir().join(format!("lighter-ui-list-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let list = list_file::write_in(&dir, ps(&["e", "f", "g"])).unwrap();
-    let req = Request::OpenList { mode: Some(Mode::Slab), source: Source::Cli, list: list.clone() };
+    let req = Request::OpenList { mode: Some(Mode::Slab), source: Source::Cli, action: None, list: list.clone() };
     assert_eq!(request(&eps.shared, &req).unwrap().accepted, 3);
     assert_eq!(rx.recv_timeout(WAIT).unwrap(), Remote::Open(ps(&["e", "f", "g"])));
     assert!(!list.exists());

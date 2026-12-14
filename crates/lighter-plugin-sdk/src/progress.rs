@@ -29,6 +29,19 @@ pub trait ProgressSink: Send + Sync {
     fn is_cancelled(&self) -> bool {
         false
     }
+
+    /// True while the user has paused this job.
+    fn is_paused(&self) -> bool {
+        false
+    }
+
+    /// Monotonically incremented each time a paused job resumes so stall timers can reset.
+    fn pause_epoch(&self) -> u64 {
+        0
+    }
+
+    /// Blocks until the job is unpaused or cancelled.
+    fn wait_if_paused(&self) {}
 }
 
 /// A sink that ignores everything.

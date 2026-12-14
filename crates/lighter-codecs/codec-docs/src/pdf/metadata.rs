@@ -58,7 +58,7 @@ fn xmp_value(xmp: &[u8], name: &[u8]) -> Option<String> {
     String::from_utf8(rest[..len].to_vec()).ok()
 }
 
-/// A digital signature or usage-rights signature covers the file's bytes; any rewrite breaks it.
+/// True when the document contains a digital signature or usage-rights `/Perms` dictionary.
 pub(crate) fn is_signed(doc: &Document) -> bool {
     if catalog(doc).is_some_and(|c| c.has(b"Perms")) {
         return true;
@@ -71,6 +71,16 @@ pub(crate) fn is_signed(doc: &Document) -> bool {
         };
         d.has(b"ByteRange") && d.has(b"Contents") && (d.has(b"Filter") || d.has(b"SubFilter"))
     })
+}
+
+/// Removes usage-rights `/Perms` lock entries from the catalog dictionary.
+pub(crate) fn strip_signature_locks(doc: &mut Document) {
+    let Some(root) = doc.trailer.get(b"Root").ok().and_then(|o| o.as_reference().ok()) else {
+        return;
+    };
+    if let Ok(cat) = doc.get_object_mut(root).and_then(|o| o.as_dict_mut()) {
+        cat.remove(b"Perms");
+    }
 }
 
 /// Removes the information dictionary, XMP packets, page-piece (editor) data and thumbnails.

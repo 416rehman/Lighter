@@ -40,10 +40,10 @@ pub mod settings;
 #[cfg(windows)]
 mod win;
 
-pub use extensions::INPUT_EXTENSIONS;
+pub use extensions::{INPUT_EXTENSIONS, SelectionGroup, group_for_extension};
 pub use manifest::{PackageVersion, SparseManifest};
 pub use resource_ids::{ICON_DARK_INK, ICON_LIGHT_INK};
-pub use settings::{ShellMode, ShellSettings};
+pub use settings::{ShellAction, ShellMode, ShellSettings};
 
 #[cfg(windows)]
 pub use win::{

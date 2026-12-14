@@ -7,11 +7,34 @@ use crate::theme::{Rgba, color};
 
 pub(super) const ALL: [RunAction; 4] = [RunAction::Pause, RunAction::Resume, RunAction::Stop, RunAction::Clear];
 
+#[derive(Clone, Copy)]
+enum ToolbarHint {
+    Batch(RunAction),
+    RemoveSelected,
+    GroupToggle,
+}
+
+impl ToolbarHint {
+    fn text(self, grouped: bool) -> &'static str {
+        match self {
+            ToolbarHint::Batch(action) => help(action, false),
+            ToolbarHint::RemoveSelected => "Remove selected files from the batch. Files on disk stay unchanged.",
+            ToolbarHint::GroupToggle => {
+                if grouped {
+                    "Show flat grid without group sections."
+                } else {
+                    "Group files by type and show group filter chips."
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn actions(state: Option<RunState>) -> &'static [RunAction] {
     use RunAction::*;
     match state {
         Some(RunState::Running | RunState::Queued) => &[Pause, Stop, Clear],
-        Some(RunState::Paused) => &[Resume, Stop, Clear],
+        Some(RunState::Paused | RunState::Ready) => &[Resume, Stop, Clear],
         Some(RunState::Stopped | RunState::Finished) => &[Clear],
         None => &[],
     }
@@ -21,8 +44,8 @@ pub(super) fn help(action: RunAction, file: bool) -> &'static str {
     match (action, file) {
         (RunAction::Pause, true) => "Pause this file. Resuming restarts its optimization.",
         (RunAction::Pause, false) => "Pause all. Resuming restarts unfinished files.",
-        (RunAction::Resume, true) => "Resume this file from the beginning.",
-        (RunAction::Resume, false) => "Resume all paused files. Completed files stay unchanged.",
+        (RunAction::Resume, true) => "Start or resume optimizing this file.",
+        (RunAction::Resume, false) => "Start ready files or resume paused files. Completed files stay unchanged.",
         (RunAction::Stop, true) => "Stop this file and keep it in the batch.",
         (RunAction::Stop, false) => "Stop all pending work and keep completed results.",
         (RunAction::Clear, true) => "Stop and remove this file from the batch. Files on disk stay unchanged.",
@@ -71,6 +94,17 @@ impl Ui {
         if !actions(self.backend.run_state(file)).contains(&action) {
             return;
         }
+        if action == RunAction::Clear && file.is_none() {
+            let remaining = self.totals.files.saturating_sub(self.totals.finished);
+            if remaining > 0
+                || matches!(self.batch, Some(RunState::Running | RunState::Queued | RunState::Paused | RunState::Ready))
+            {
+                self.actions.push(super::UiAction::ConfirmClearBatch { remaining: remaining.max(1) });
+                return;
+            }
+            self.selected.clear();
+            self.selection_anchor = None;
+        }
         let result = self.backend.run_action(action, file);
         if result.is_ok() && action == RunAction::Clear {
             self.file_tip = None;
@@ -84,34 +118,101 @@ impl Ui {
     pub(super) fn draw_batch(&mut self, scene: &mut Scene, bar: Rect) -> Rect {
         let params = self.hit_params();
         let mut caption = bar;
-        let mut hint = None;
-        for (action, rect) in chrome::batch_targets(self.size, params) {
+        let mut hint: Option<(ToolbarHint, Rect)> = None;
+        for (item, rect) in chrome::toolbar_targets(self.size, params) {
             if cfg!(windows) {
                 caption.x = rect.right() + 6.;
                 caption.w = (bar.right() - caption.x).max(0.);
             } else {
                 caption.w = (rect.x - bar.x - 6.).max(0.);
             }
-            let focused = self.focus_visible && self.focus == Some(Focus::Batch(action));
-            let hover = self.hit == Hit::Batch(action);
-            let pressed = self.press.is_some_and(|p| p.hit == Hit::Batch(action));
             let center = rect.center();
-            let ink = color::PRIMARY_INK;
-            if hover || focused {
+            let s = scene.scale;
+            let (focused, hover, pressed, danger, active, hint_kind) = match item {
+                chrome::ToolbarItem::Batch(action) => (
+                    self.focus_visible && self.focus == Some(Focus::Batch(action)),
+                    self.hit == Hit::Batch(action),
+                    self.press.is_some_and(|p| p.hit == Hit::Batch(action)),
+                    action == RunAction::Clear,
+                    false,
+                    ToolbarHint::Batch(action),
+                ),
+                chrome::ToolbarItem::RemoveSelected => (
+                    self.focus_visible && self.focus == Some(Focus::RemoveSelected),
+                    self.hit == Hit::RemoveSelected,
+                    self.press.is_some_and(|p| p.hit == Hit::RemoveSelected),
+                    true,
+                    false,
+                    ToolbarHint::RemoveSelected,
+                ),
+                chrome::ToolbarItem::GroupToggle => (
+                    self.focus_visible && self.focus == Some(Focus::GroupToggle),
+                    self.hit == Hit::GroupToggle,
+                    self.press.is_some_and(|p| p.hit == Hit::GroupToggle),
+                    false,
+                    self.grouped_tiles,
+                    ToolbarHint::GroupToggle,
+                ),
+            };
+            let ink = if danger && (hover || pressed || focused) { color::DANGER_INK } else { color::PRIMARY_INK };
+            if hover || pressed || focused || active {
                 let bg = Rect::new(center.x - 13., center.y - 13., 26., 26.);
-                scene.rect(Layer::Chrome, bg, ink.fade(if pressed { 0.16 } else { 0.08 }), 5.);
-                if self.press.is_none() && (focused || hint.is_none()) {
-                    hint = Some((action, rect));
+                let fill = if danger && (hover || pressed || focused) {
+                    if pressed { color::DANGER_PRESS_FILL } else { color::DANGER_FILL }
+                } else if pressed {
+                    color::PRESS_FILL
+                } else {
+                    color::HOVER_FILL
+                };
+                scene.rect(Layer::Chrome, bg, fill, 6.);
+            }
+            if (hover || pressed || focused) && self.press.is_none() && (focused || hint.is_none()) {
+                hint = Some((hint_kind, rect));
+            }
+            let alpha = if hover || pressed || focused || active { 1. } else { 0.7 };
+            match item {
+                chrome::ToolbarItem::Batch(action) => icon(scene, Layer::Chrome, action, center, ink.fade(alpha)),
+                chrome::ToolbarItem::RemoveSelected => {
+                    let line = (1.4 * s).round().max(1.);
+                    let snap = |v: f32| (v * s).round() / s;
+                    let cx = snap(center.x);
+                    let cy = snap(center.y);
+                    scene.stroke_rect(
+                        Layer::Chrome,
+                        Rect::new(cx - 5.5, cy - 5.5, 11., 11.),
+                        ink.fade(alpha),
+                        line,
+                        2.,
+                    );
+                    for d in [-2.8, 2.8] {
+                        scene.line(
+                            Layer::Chrome,
+                            Point::new(cx - d, cy - 2.8),
+                            Point::new(cx + d, cy + 2.8),
+                            line,
+                            ink.fade(alpha),
+                        );
+                    }
+                }
+                chrome::ToolbarItem::GroupToggle => {
+                    let line = (1.4 * s).round().max(1.);
+                    let snap = |v: f32| (v * s).round() / s;
+                    let cx = snap(center.x);
+                    let cy = snap(center.y);
+                    let c = ink.fade(alpha);
+                    for dy in [-5.5, 1.0] {
+                        scene.stroke_rect(Layer::Chrome, Rect::new(cx - 6.0, cy + dy, 5.0, 4.5), c, line, 1.0);
+                        scene.stroke_rect(Layer::Chrome, Rect::new(cx + 1.0, cy + dy, 5.0, 4.5), c, line, 1.0);
+                    }
                 }
             }
-            icon(scene, Layer::Chrome, action, center, ink.fade(if hover || focused { 1. } else { 0.7 }));
         }
-        if let Some((action, rect)) = hint {
+        if let Some((kind, rect)) = hint {
             let area = Rect::new(0., 0., self.size.0, self.size.1);
             panel::help::draw_tip(
                 scene,
                 &mut self.text,
-                help(action, false),
+                kind.text(self.grouped_tiles),
                 rect,
                 area,
                 self.text_scale,

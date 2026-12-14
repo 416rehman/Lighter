@@ -29,6 +29,10 @@ fn config_set_get_reset_and_path() {
         ("max-size", "2MB", "max-size = 2MB"),
         ("shell.mode", "slab", "shell.mode = slab"),
         ("shell.submenu", "on", "shell.submenu = on"),
+        ("shell.video-action", "gif", "shell.video-action = gif"),
+        ("output.auto-start", "off", "output.auto-start = off"),
+        ("output.suffix", "_tiny", "output.suffix = \"_tiny\""),
+        ("output.preserve-timestamps", "original", "output.preserve-timestamps = on"),
         ("performance.workers", "2", "performance.workers = 2"),
     ] {
         let out = env.run(&["config", "set", key, value]);

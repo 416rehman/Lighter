@@ -22,10 +22,33 @@ use std::sync::{Arc, OnceLock, RwLock};
 
 use crossbeam_queue::ArrayQueue;
 
-/// Queued cell held by the user until Resume.
+/// Base value for queued cells paused while active: `129..=227` stores `1..=99%` progress.
+pub const QUEUED_PAUSED_BASE: u8 = 128;
+/// Queued cell held by the user before progress starts (or at 0%).
 pub const QUEUED_PAUSED: u8 = 254;
 /// Queued cell that the user stopped and left on the canvas.
 pub const QUEUED_STOPPED: u8 = 255;
+
+/// True when a queued cell value represents any paused state (0% or in-progress).
+pub const fn is_queued_paused(value: u8) -> bool {
+    value == QUEUED_PAUSED || (value > QUEUED_PAUSED_BASE && value <= QUEUED_PAUSED_BASE + 99)
+}
+
+/// Progress percent (1-99) encoded in an in-progress paused queued cell.
+pub const fn paused_progress(value: u8) -> Option<u8> {
+    if value > QUEUED_PAUSED_BASE && value <= QUEUED_PAUSED_BASE + 99 { Some(value - QUEUED_PAUSED_BASE) } else { None }
+}
+
+/// Encodes a paused cell's `value` field, keeping 0% compatible with [`QUEUED_PAUSED`].
+pub const fn paused_cell_value(progress: u8) -> u8 {
+    if progress == 0 {
+        QUEUED_PAUSED
+    } else if progress > 99 {
+        QUEUED_PAUSED_BASE + 99
+    } else {
+        QUEUED_PAUSED_BASE + progress
+    }
+}
 
 /// Cell value in state 3 meaning "already optimal" (zero-regression discard).
 pub const FINAL_OPTIMAL: u8 = 0;

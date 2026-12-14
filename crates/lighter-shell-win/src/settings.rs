@@ -15,7 +15,13 @@
 //! menu and Global Defaults never disagree. Anything unreadable falls back to the default for
 //! that key; a broken config never hides or breaks the menu.
 
-use lighter_plugin_sdk::{ParamDef, ParamKind};
+#[cfg(test)]
+use lighter_plugin_sdk::ParamKind;
+use lighter_plugin_sdk::common::shell::{self as sdk_shell};
+
+use crate::extensions::SelectionGroup;
+
+pub use lighter_plugin_sdk::common::shell::ShellAction;
 
 /// What a shell invocation asks the running instance (or the batch process) to do.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -58,23 +64,22 @@ pub struct ShellSettings {
     /// Show `Lighter ▸ Make Lighter / Make Lighter (Aggressive) / Open in Lighter…` instead of
     /// the single command.
     pub submenu: bool,
+    /// Right-click action override when selecting video files only.
+    pub video_action: ShellAction,
+    /// Right-click action override when selecting image files only.
+    pub image_action: ShellAction,
+    /// Right-click action override when selecting document files only.
+    pub doc_action: ShellAction,
+    /// Right-click action override when selecting audio files only.
+    pub audio_action: ShellAction,
 }
 
 /// `ParamDef`s for the Global Defaults → Shell tab. Their keys are the `[shell]` keys this module
 /// reads, so the UI, the CLI (`--shell.mode`) and the DLL agree on one contract.
 pub mod params {
-    use super::*;
-
-    pub const MODE: ParamDef =
-        ParamDef::new("mode", "MODE", ParamKind::Enum { options: &["Instant", "Slab"], default_idx: 0 }).with_help(
-            "Instant optimizes the selection in the background and shows one notification; Slab opens Lighter with the files",
-        );
-
-    pub const SUBMENU: ParamDef = ParamDef::new("submenu", "SUBMENU", ParamKind::Bool { default: false })
-        .with_help("Group Make Lighter, Make Lighter (Aggressive) and Open in Lighter… under one Lighter entry");
-
-    /// Shell parameters in compartment order.
-    pub const SHELL: &[ParamDef] = &[MODE, SUBMENU];
+    pub use lighter_plugin_sdk::common::shell::{
+        AUDIO_ACTION, DOC_ACTION, IMAGE_ACTION, MODE, SHELL, SUBMENU, VIDEO_ACTION,
+    };
 }
 
 /// Config files larger than this are not parsed; the defaults apply.
@@ -96,6 +101,27 @@ impl ShellSettings {
         parser.settings
     }
 
+    /// Per-type action configured for a homogeneous selection group.
+    pub fn action_for(self, group: Option<SelectionGroup>) -> ShellAction {
+        match group {
+            Some(SelectionGroup::Video) => self.video_action,
+            Some(SelectionGroup::Image) => self.image_action,
+            Some(SelectionGroup::Doc) => self.doc_action,
+            Some(SelectionGroup::Audio) => self.audio_action,
+            None => ShellAction::Default,
+        }
+    }
+
+    /// Resolves effective mode and optional `--shell-action` slug for a selection group.
+    pub fn resolve_action(self, group: Option<SelectionGroup>) -> (ShellMode, Option<&'static str>) {
+        match self.action_for(group) {
+            ShellAction::Default => (self.mode, None),
+            ShellAction::Aggressive => (ShellMode::Aggressive, None),
+            ShellAction::Open => (ShellMode::Slab, None),
+            custom => (ShellMode::Instant, Some(custom.as_str())),
+        }
+    }
+
     fn assign(&mut self, name: &str, value: &Value) {
         match (name, value) {
             ("mode", Value::Str(s)) => {
@@ -104,6 +130,26 @@ impl ShellSettings {
                 }
             }
             ("submenu", Value::Bool(b)) => self.submenu = *b,
+            ("video_action", Value::Str(s)) => {
+                if let Some(action) = ShellAction::parse_for(&sdk_shell::VIDEO_ACTIONS, s) {
+                    self.video_action = action;
+                }
+            }
+            ("image_action", Value::Str(s)) => {
+                if let Some(action) = ShellAction::parse_for(&sdk_shell::IMAGE_ACTIONS, s) {
+                    self.image_action = action;
+                }
+            }
+            ("doc_action", Value::Str(s)) => {
+                if let Some(action) = ShellAction::parse_for(&sdk_shell::DOC_ACTIONS, s) {
+                    self.doc_action = action;
+                }
+            }
+            ("audio_action", Value::Str(s)) => {
+                if let Some(action) = ShellAction::parse_for(&sdk_shell::AUDIO_ACTIONS, s) {
+                    self.audio_action = action;
+                }
+            }
             _ => {}
         }
     }
@@ -462,13 +508,23 @@ mod tests {
         ShellSettings::parse(text)
     }
 
-    const SLAB_SUBMENU: ShellSettings = ShellSettings { mode: ShellMode::Slab, submenu: true };
+    const SLAB_SUBMENU: ShellSettings = ShellSettings {
+        mode: ShellMode::Slab,
+        submenu: true,
+        video_action: ShellAction::Default,
+        image_action: ShellAction::Default,
+        doc_action: ShellAction::Default,
+        audio_action: ShellAction::Default,
+    };
 
     #[test]
     fn defaults_when_absent() {
         assert_eq!(parse(""), ShellSettings::default());
         assert_eq!(parse("[images]\nmode = \"Slab\"\n"), ShellSettings::default());
-        assert_eq!(ShellSettings::default(), ShellSettings { mode: ShellMode::Instant, submenu: false });
+        assert_eq!(
+            ShellSettings::default(),
+            ShellSettings { mode: ShellMode::Instant, submenu: false, ..ShellSettings::default() }
+        );
     }
 
     /// What `lighter-core` writes (Global Defaults → Shell, `lighter config set`).
@@ -488,9 +544,13 @@ mod tests {
         );
         assert_eq!(s, SLAB_SUBMENU);
         let s = parse("[ shell ] # comment\nMODE = 'slab'\nmode=' instant '\nsubmenu = true");
-        assert_eq!(s, ShellSettings { mode: ShellMode::Instant, submenu: true }, "keys are case-sensitive");
+        assert_eq!(
+            s,
+            ShellSettings { mode: ShellMode::Instant, submenu: true, ..ShellSettings::default() },
+            "keys are case-sensitive"
+        );
         let s = parse("[\"shell\"]\n\"mode\" = \"SLAB\"\n'submenu' = false\n");
-        assert_eq!(s, ShellSettings { mode: ShellMode::Slab, submenu: false });
+        assert_eq!(s, ShellSettings { mode: ShellMode::Slab, submenu: false, ..ShellSettings::default() });
     }
 
     #[test]
@@ -502,7 +562,7 @@ mod tests {
         assert_eq!(parse("shell = {\n  mode = \"slab\", # TOML 1.1\n  submenu = true,\n}\n"), SLAB_SUBMENU);
         assert_eq!(parse("[x]\nshell = { mode = \"slab\" }\n"), ShellSettings::default(), "x.shell is not shell");
         let s = parse("shell = { other = { mode = \"slab\" }, submenu = true }");
-        assert_eq!(s, ShellSettings { mode: ShellMode::Instant, submenu: true });
+        assert_eq!(s, ShellSettings { mode: ShellMode::Instant, submenu: true, ..ShellSettings::default() });
         assert!(!parse("[[shell]]\nsubmenu = true").submenu, "an array of tables is not the table");
         assert!(!parse("[shell.sub]\nsubmenu = true").submenu);
     }
@@ -511,7 +571,7 @@ mod tests {
     fn values_never_leak_keys_or_headers() {
         let text = "[notes]\ntext = \"\"\"\n[shell]\nsubmenu = true\n\"\"\"\nlist = [\n  \"[shell]\",\n  'submenu = true', # ]\n  [[1], {a = \"]\"}],\n]\n\
                     raw = '''\n[shell]\nsubmenu = true'''\n[shell]\nmode = \"slab\"\n";
-        assert_eq!(parse(text), ShellSettings { mode: ShellMode::Slab, submenu: false });
+        assert_eq!(parse(text), ShellSettings { mode: ShellMode::Slab, submenu: false, ..ShellSettings::default() });
         let text = "[shell]\nformats = { a = \"]\", b = [1, 2] }\nsubmenu = true\n";
         assert!(parse(text).submenu);
         let text = "[shell]\nnote = \"\"\"quote \\\"\"\" inside, \\\n   continued\"\"\"\"\nsubmenu = true\n";
@@ -523,7 +583,7 @@ mod tests {
         let s = parse("[shell]\nmode = \"slab\nsubmenu = true\n");
         assert_eq!(
             s,
-            ShellSettings { mode: ShellMode::Instant, submenu: true },
+            ShellSettings { mode: ShellMode::Instant, submenu: true, ..ShellSettings::default() },
             "an unterminated string ends at its line"
         );
         let s = parse("[shell]\nmode = \"slab\\\nsubmenu = true\n");
@@ -531,10 +591,29 @@ mod tests {
         let s = parse("[shell]\nmode = 'slab\nsubmenu = true\nmode = \"slab\" trailing\nsubmenu = false true\n");
         assert_eq!(
             s,
-            ShellSettings { mode: ShellMode::Instant, submenu: true },
+            ShellSettings { mode: ShellMode::Instant, submenu: true, ..ShellSettings::default() },
             "a line with trailing junk is dropped whole"
         );
         assert!(!parse("[shell\nsubmenu = true").submenu, "keys under a broken header are not read");
+    }
+
+    #[test]
+    fn reads_and_resolves_per_type_actions() {
+        let s = parse(
+            "[shell]\nvideo_action = \"gif\"\nimage_action = \"combine_pdf\"\ndoc_action = \"pdf_png\"\naudio_action = \"mp3\"\n",
+        );
+        assert_eq!(s.video_action, ShellAction::Gif);
+        assert_eq!(s.image_action, ShellAction::CombinePdf);
+        assert_eq!(s.doc_action, ShellAction::PdfPng);
+        assert_eq!(s.audio_action, ShellAction::Mp3);
+        assert_eq!(s.resolve_action(Some(SelectionGroup::Video)), (ShellMode::Instant, Some("gif")));
+        assert_eq!(s.resolve_action(Some(SelectionGroup::Image)), (ShellMode::Instant, Some("combine_pdf")));
+        assert_eq!(s.resolve_action(Some(SelectionGroup::Doc)), (ShellMode::Instant, Some("pdf_png")));
+        assert_eq!(s.resolve_action(Some(SelectionGroup::Audio)), (ShellMode::Instant, Some("mp3")));
+        assert_eq!(s.resolve_action(None), (ShellMode::Instant, None));
+        let open_s = parse("[shell]\nvideo_action = \"open\"\nimage_action = \"aggressive\"\n");
+        assert_eq!(open_s.resolve_action(Some(SelectionGroup::Video)), (ShellMode::Slab, None));
+        assert_eq!(open_s.resolve_action(Some(SelectionGroup::Image)), (ShellMode::Aggressive, None));
     }
 
     /// Exactly the values `lighter-core` accepts, so the menu and Global Defaults never disagree.
@@ -608,7 +687,7 @@ mod tests {
 
     #[test]
     fn params_match_the_parser() {
-        assert_eq!(params::SHELL.len(), 2);
+        assert_eq!(params::SHELL.len(), 6);
         assert_eq!(params::MODE.key, "mode");
         assert_eq!(params::SUBMENU.key, "submenu");
         if let ParamKind::Enum { options, .. } = params::MODE.kind {
@@ -617,6 +696,20 @@ mod tests {
             }
         } else {
             panic!("mode is an enum");
+        }
+        for (def, opts) in [
+            (params::VIDEO_ACTION, &sdk_shell::VIDEO_ACTIONS[..]),
+            (params::IMAGE_ACTION, &sdk_shell::IMAGE_ACTIONS[..]),
+            (params::DOC_ACTION, &sdk_shell::DOC_ACTIONS[..]),
+            (params::AUDIO_ACTION, &sdk_shell::AUDIO_ACTIONS[..]),
+        ] {
+            if let ParamKind::Enum { options, .. } = def.kind {
+                for option in options {
+                    assert!(ShellAction::parse_for(opts, option).is_some(), "{option}");
+                }
+            } else {
+                panic!("{} must be an enum", def.key);
+            }
         }
     }
 }

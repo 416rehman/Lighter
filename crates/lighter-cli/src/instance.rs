@@ -7,15 +7,21 @@
 //! goes to the app instead. Slab-mode clicks open the app with the selection.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::ArgMatches;
+use codec_docs::pdf::pages::write_images_pdf;
+use codec_docs::pdf::render::{ImageFormat, pdf_to_images};
+use lighter_core::cascade::Scope;
 use lighter_core::config::{GlobalDefaults, ShellMode};
-use lighter_core::session::{Engine, SessionOptions};
+use lighter_core::files::{FileId, FileStatus};
+use lighter_core::session::{Engine, FileInfo, SessionOptions};
 use lighter_ipc::{Claim, ClientOptions, IpcServer, Mode, Request, Responder, ServerError, Source, list_file};
+use lighter_plugin_sdk::{ParamValue, ProgressSink, common};
 
 use crate::Exit;
 use crate::app::{self, Handoff};
@@ -38,6 +44,11 @@ struct Options {
     fail_on_error: bool,
     toast: bool,
     mode: Option<Mode>,
+    action: Option<String>,
+}
+
+fn normalize_action(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty() && s != "default")
 }
 
 fn options(matches: &ArgMatches) -> Options {
@@ -53,6 +64,16 @@ fn options(matches: &ArgMatches) -> Options {
         fail_on_error: matches.get_flag("fail-on-error"),
         toast,
         mode: matches.get_one::<String>("mode").and_then(|m| Mode::from_str(m).ok()),
+        action: normalize_action(matches.get_one::<String>("shell-action").cloned()),
+    }
+}
+
+struct NoopSink;
+
+impl ProgressSink for NoopSink {
+    fn progress(&self, _percent: u8) {}
+    fn is_cancelled(&self) -> bool {
+        false
     }
 }
 
@@ -84,12 +105,23 @@ fn read_list(list: &std::path::Path, notes: &mut Vec<String>) -> Result<Vec<Path
 pub async fn run(loaded: Loaded, matches: &ArgMatches, input: Input) -> Exit {
     let opts = options(matches);
     let mut notes = Vec::new();
-    let mode = opts.mode.unwrap_or_else(|| configured_mode(&loaded));
+    let (mode, action) = match opts.action.as_deref() {
+        Some("open") => (Mode::Slab, None),
+        Some("aggressive") => (Mode::Aggressive, None),
+        Some(_) => (opts.mode.unwrap_or(Mode::Instant), opts.action.clone()),
+        None => (opts.mode.unwrap_or_else(|| configured_mode(&loaded)), None),
+    };
     let request = match &input {
-        Input::List(list) => Request::OpenList { mode: Some(mode), source: Source::Shell, list: batch::absolute(list) },
+        Input::List(list) => Request::OpenList {
+            mode: Some(mode),
+            source: Source::Shell,
+            action: action.clone(),
+            list: batch::absolute(list),
+        },
         Input::Paths(paths) => Request::Open {
             mode: Some(mode),
             source: Source::Shell,
+            action: action.clone(),
             paths: paths.iter().map(|p| batch::absolute(p)).collect(),
         },
     };
@@ -199,7 +231,7 @@ pub async fn run(loaded: Loaded, matches: &ArgMatches, input: Input) -> Exit {
         run.reporter.note(note);
     }
     let begun = Instant::now();
-    run.add(mode, paths).await;
+    run.add(mode, action.as_deref(), paths).await;
     let interrupted = run.drive(server).await;
 
     let mut tally = run.tally;
@@ -255,11 +287,11 @@ async fn open_slab(input: Input, request: Request, silent: bool) -> Exit {
     }
 }
 
-/// The batch this process runs as the instance: one session per mode, reported as one.
+/// The batch this process runs as the instance: one session per mode/action, reported as one.
 struct InstanceBatch {
     engine: Engine,
     reporter: Reporter,
-    sessions: BTreeMap<&'static str, Tracked>,
+    sessions: BTreeMap<String, Tracked>,
     tally: Tally,
     default_mode: Mode,
     /// Settings flags of the command line, on every session (such a batch never serves other
@@ -274,11 +306,148 @@ const FOCUS_QUIET: Duration = Duration::from_secs(10);
 /// How long a later click waits for the running batch to take its files.
 const FORWARD_REPLY_WAIT: Duration = Duration::from_secs(30);
 
+fn action_key(mode: Mode, action: Option<&str>) -> String {
+    match action {
+        Some(slug) => format!("action:{slug}"),
+        None if mode == Mode::Aggressive => "aggressive".to_owned(),
+        None => "instant".to_owned(),
+    }
+}
+
+fn synthetic_done(
+    path: PathBuf,
+    size_before: u64,
+    size_after: u64,
+    output: Option<PathBuf>,
+    output_extension: Option<String>,
+    notes: Vec<String>,
+) -> FileInfo {
+    let name = path.file_name().map(ToOwned::to_owned).unwrap_or_else(|| OsString::from("output"));
+    FileInfo {
+        id: FileId(0),
+        name,
+        path: Some(path),
+        group: None,
+        codec: None,
+        status: FileStatus::Done,
+        size_before,
+        size_after,
+        ssim: None,
+        output,
+        output_extension,
+        error: None,
+        notes,
+        has_override: false,
+        in_memory: false,
+        undone: false,
+    }
+}
+
+fn synthetic_failed(path: PathBuf, size_before: u64, error: String) -> FileInfo {
+    let name = path.file_name().map(ToOwned::to_owned).unwrap_or_else(|| OsString::from("output"));
+    FileInfo {
+        id: FileId(0),
+        name,
+        path: Some(path),
+        group: None,
+        codec: None,
+        status: FileStatus::Failed,
+        size_before,
+        size_after: 0,
+        ssim: None,
+        output: None,
+        output_extension: None,
+        error: Some(error),
+        notes: Vec::new(),
+        has_override: false,
+        in_memory: false,
+        undone: false,
+    }
+}
+
 impl InstanceBatch {
-    /// Adds paths to the session of `mode` (Instant or Aggressive). Paths that do not exist are
+    async fn run_combine_pdf(&mut self, paths: Vec<PathBuf>) {
+        let images: Vec<PathBuf> = paths.into_iter().filter(|p| p.is_file()).collect();
+        if images.is_empty() {
+            self.reporter.error("Combine to PDF requires one or more image files");
+            self.tally.failed += 1;
+            return;
+        }
+        let first = images[0].clone();
+        let stem = first.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("combined");
+        let output = first.with_file_name(format!("{stem}.pdf"));
+        let size_before: u64 = images.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
+        let res = tokio::task::spawn_blocking(move || write_images_pdf(&images, &output, &NoopSink)).await;
+        match res {
+            Ok(Ok(saved)) => {
+                let size_after = std::fs::metadata(&saved).map(|m| m.len()).unwrap_or(0);
+                self.tally.done += 1;
+                self.tally.bytes_before += size_before;
+                self.tally.bytes_after += size_after;
+                let info = synthetic_done(first, size_before, size_after, Some(saved), Some("pdf".into()), Vec::new());
+                self.reporter.file(&info);
+            }
+            Ok(Err(e)) => {
+                self.tally.failed += 1;
+                let info = synthetic_failed(first, size_before, e.to_string());
+                self.reporter.file(&info);
+            }
+            Err(e) => {
+                self.tally.failed += 1;
+                self.reporter.error(&format!("Combine to PDF failed: {e}"));
+            }
+        }
+    }
+
+    async fn run_pdf_to_images(&mut self, paths: Vec<PathBuf>, format: ImageFormat) {
+        let host = self.engine.host_services();
+        for path in paths {
+            if !path.is_file() {
+                continue;
+            }
+            let size_before = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let out_dir =
+                path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new(".")).to_path_buf();
+            let pdf_arg = path.clone();
+            let host_clone = Arc::clone(&host);
+            let res = tokio::task::spawn_blocking(move || {
+                pdf_to_images(host_clone.as_ref(), &NoopSink, &pdf_arg, &out_dir, format, 150)
+            })
+            .await;
+            match res {
+                Ok(Ok(pages)) => {
+                    let size_after: u64 = pages.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
+                    let note = format!("{} page{}", pages.len(), if pages.len() == 1 { "" } else { "s" });
+                    self.tally.done += 1;
+                    self.tally.bytes_before += size_before;
+                    self.tally.bytes_after += size_after;
+                    let info = synthetic_done(
+                        path,
+                        size_before,
+                        size_after,
+                        pages.first().cloned(),
+                        Some(format.extension().to_owned()),
+                        vec![note],
+                    );
+                    self.reporter.file(&info);
+                }
+                Ok(Err(e)) => {
+                    self.tally.failed += 1;
+                    let info = synthetic_failed(path, size_before, e.to_string());
+                    self.reporter.file(&info);
+                }
+                Err(e) => {
+                    self.tally.failed += 1;
+                    self.reporter.error(&format!("PDF export failed: {e}"));
+                }
+            }
+        }
+    }
+
+    /// Adds paths to the session of `mode` / `action`. Paths that do not exist are
     /// reported as failures. The existence checks run off the async threads, so a slow disk
     /// never holds up the IPC endpoint.
-    async fn add(&mut self, mode: Mode, paths: Vec<PathBuf>) {
+    async fn add(&mut self, mode: Mode, action: Option<&str>, paths: Vec<PathBuf>) {
         let checked = tokio::task::spawn_blocking(move || batch::existing_paths(&paths)).await;
         let (existing, missing) = match checked {
             Ok(split) => split,
@@ -294,12 +463,36 @@ impl InstanceBatch {
         if existing.is_empty() {
             return;
         }
-        let key = if mode == Mode::Aggressive { "aggressive" } else { "instant" };
-        if !self.sessions.contains_key(key) {
+        let action = action.map(str::trim).filter(|s| !s.is_empty() && *s != "default");
+        match action {
+            Some("combine_pdf") => return self.run_combine_pdf(existing).await,
+            Some("pdf_png") => return self.run_pdf_to_images(existing, ImageFormat::Png).await,
+            Some("pdf_jpeg") => return self.run_pdf_to_images(existing, ImageFormat::Jpeg).await,
+            _ => {}
+        }
+        let key = action_key(mode, action);
+        if !self.sessions.contains_key(&key) {
             let session = self.engine.create_session(SessionOptions::default());
-            let mut overrides = Vec::with_capacity(self.overrides.len() + 1);
-            if mode == Mode::Aggressive {
+            session.set_auto_start(true);
+            let mut overrides = Vec::with_capacity(self.overrides.len() + 4);
+            if mode == Mode::Aggressive || action == Some("aggressive") {
                 overrides.push(settings::aggressive());
+            } else if let Some(format) = action {
+                match settings::format_overrides(format, self.engine.schema(), self.engine.registry()) {
+                    Ok(fmt_overrides) => {
+                        overrides.extend(fmt_overrides);
+                        // Context-menu format conversions write a separate copy rather than trashing the source.
+                        overrides.push(Override {
+                            scope: Scope::All,
+                            key: common::OUTPUT.key,
+                            value: ParamValue::Enum(0),
+                        });
+                    }
+                    Err(e) => {
+                        self.reporter.error(&e.to_string());
+                        return;
+                    }
+                }
             }
             overrides.extend_from_slice(&self.overrides);
             // Never compress with settings other than the ones asked for.
@@ -307,9 +500,9 @@ impl InstanceBatch {
                 self.reporter.error(&e.to_string());
                 return;
             }
-            self.sessions.insert(key, Tracked::new(session));
+            self.sessions.insert(key.clone(), Tracked::new(session));
         }
-        if let Some(tracked) = self.sessions.get_mut(key) {
+        if let Some(tracked) = self.sessions.get_mut(&key) {
             tracked.session.add_paths(existing);
         }
     }
@@ -317,8 +510,13 @@ impl InstanceBatch {
     /// A request from a later click (or `lighter app`) while this batch runs.
     async fn handle(&mut self, request: Request, responder: Responder) {
         match request {
-            Request::Open { mode, paths, .. } => {
-                let mode = mode.unwrap_or(self.default_mode);
+            Request::Open { mode, action, paths, .. } => {
+                let action = normalize_action(action);
+                let (mode, action) = match action.as_deref() {
+                    Some("open") => (Mode::Slab, None),
+                    Some("aggressive") => (Mode::Aggressive, None),
+                    _ => (mode.unwrap_or(self.default_mode), action),
+                };
                 if mode == Mode::Slab {
                     let result =
                         tokio::task::spawn_blocking(move || app::launch(&paths, Handoff::CommandLineOnly)).await;
@@ -327,10 +525,10 @@ impl InstanceBatch {
                     // Answer first: the click is done once its paths are queued here; missing
                     // ones are reported by this batch like its own.
                     responder.ack(paths.len() as u64);
-                    self.add(mode, paths.iter().map(|p| batch::absolute(p)).collect()).await;
+                    self.add(mode, action.as_deref(), paths.iter().map(|p| batch::absolute(p)).collect()).await;
                 }
             }
-            Request::OpenList { mode, list, .. } => {
+            Request::OpenList { mode, action, list, .. } => {
                 let mut notes = Vec::new();
                 let read = tokio::task::spawn_blocking(move || read_list(&list, &mut notes).map(|p| (p, notes))).await;
                 let (paths, notes) = match read {
@@ -341,14 +539,19 @@ impl InstanceBatch {
                 for note in &notes {
                     self.reporter.note(note);
                 }
-                let mode = mode.unwrap_or(self.default_mode);
+                let action = normalize_action(action);
+                let (mode, action) = match action.as_deref() {
+                    Some("open") => (Mode::Slab, None),
+                    Some("aggressive") => (Mode::Aggressive, None),
+                    _ => (mode.unwrap_or(self.default_mode), action),
+                };
                 if mode == Mode::Slab {
                     let result =
                         tokio::task::spawn_blocking(move || app::launch(&paths, Handoff::CommandLineOnly)).await;
                     respond_launch(responder, result);
                 } else {
                     responder.ack(paths.len() as u64);
-                    self.add(mode, paths).await;
+                    self.add(mode, action.as_deref(), paths).await;
                 }
             }
             Request::Focus => {

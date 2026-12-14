@@ -176,10 +176,12 @@ pub struct Totals {
 /// Configuration tier a value is read from or written to.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Scope {
-    /// Global defaults; `None` is the "All" tab.
+    /// Global defaults; `None` is the legacy All scope (hidden in Global UI, kept for cascade fallback).
     Global {
         group: Option<u8>,
     },
+    /// The Global Defaults `Output` tab: `[output]` auto-start, file name pattern, folder, and dates.
+    Output,
     /// The Global Defaults `Shell` tab: what one click on `Make Lighter` does (`[shell]`).
     Shell,
     /// `[performance]` of the global config: Eco on battery, video encoder slots, workers.
@@ -190,13 +192,18 @@ pub enum Scope {
     /// A codec chip of the filter row, by codec id (`png`, `pdf`).
     SessionCodec(String),
     File(FileIndex),
+    /// Multi-selected files, optionally scoped to one media group tab.
+    Selection {
+        files: Vec<FileIndex>,
+        group: Option<u8>,
+    },
 }
 
 impl Scope {
-    /// Global Defaults tabs (including Shell and Performance) persist in `config.toml`; the
+    /// Global Defaults tabs (including Output, Shell and Performance) persist in `config.toml`; the
     /// others belong to the open session.
     pub fn is_global(&self) -> bool {
-        matches!(self, Scope::Global { .. } | Scope::Shell | Scope::Performance)
+        matches!(self, Scope::Global { .. } | Scope::Output | Scope::Shell | Scope::Performance)
     }
 }
 
@@ -211,6 +218,10 @@ pub struct Setting {
     pub origin: Origin,
     /// The scope sets the value itself (primary ink + ` •`); otherwise it is inherited (muted).
     pub explicit: bool,
+    /// True when multiple selected files do not share one value; UI shows `"Mixed"`.
+    pub mixed: bool,
+    /// Optional custom display value for text settings such as `FILE NAME` and `FOLDER`.
+    pub display_override: Option<String>,
 }
 
 /// A Global Defaults tab, in display order: `All`, one per group, `Shell`, `About`.
@@ -438,6 +449,16 @@ pub trait Backend {
     /// An inheritance change may need saving even if no file needs re-running.
     fn has_pending_changes(&self, scope: &Scope) -> bool {
         self.pending_apply(scope) > 0
+    }
+
+    /// True when `key` in `scope` differs from the committed session settings.
+    fn is_key_pending(&self, _scope: &Scope, _key: &str) -> bool {
+        false
+    }
+
+    /// Re-runs finished, stopped, failed, or ready files immediately without altering overrides.
+    fn rerun(&mut self, _files: &[FileIndex]) -> Result<(), BackendError> {
+        Ok(())
     }
 
     /// Codecs in the session with their counts, most files first (filter-row chips).

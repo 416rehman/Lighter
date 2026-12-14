@@ -146,6 +146,18 @@ impl ProgressSink for RunSink<'_, '_> {
     fn is_cancelled(&self) -> bool {
         self.job.cancelled() || self.stop.load(Ordering::Relaxed) != NOT_RUNNING
     }
+
+    fn is_paused(&self) -> bool {
+        self.job.sink.is_paused()
+    }
+
+    fn pause_epoch(&self) -> u64 {
+        self.job.sink.pause_epoch()
+    }
+
+    fn wait_if_paused(&self) {
+        self.job.sink.wait_if_paused();
+    }
 }
 
 /// What one `-progress` block says about the run.
@@ -167,17 +179,29 @@ struct Tracker {
     frames: u64,
     size: u64,
     fed: u64,
+    pause_epoch: u64,
     last_advance: Instant,
 }
 
 impl Tracker {
-    fn new(now: Instant) -> Self {
-        Self { out_us: 0, frames: 0, size: 0, fed: 0, last_advance: now }
+    fn new(now: Instant, pause_epoch: u64) -> Self {
+        Self { out_us: 0, frames: 0, size: 0, fed: 0, pause_epoch, last_advance: now }
     }
 
     /// One stdout line. `fed` is the current size of the encoder feed file, asked only at the
     /// end of a block. Returns a verdict at the end of each block.
-    fn line(&mut self, line: &str, run: &Run, now: Instant, fed: impl FnOnce() -> Option<u64>) -> Option<Verdict> {
+    fn line(
+        &mut self,
+        line: &str,
+        run: &Run,
+        now: Instant,
+        pause_epoch: u64,
+        fed: impl FnOnce() -> Option<u64>,
+    ) -> Option<Verdict> {
+        if pause_epoch != self.pause_epoch {
+            self.pause_epoch = pause_epoch;
+            self.last_advance = now;
+        }
         let (key, value) = line.split_once('=')?;
         let (key, value) = (key.trim(), value.trim());
         let advanced = match key {
@@ -217,12 +241,12 @@ pub(crate) fn encode(job: &Job<'_>, run: &Run) -> Result<Ended, CodecError> {
     job.check()?;
     let stop = AtomicU8::new(NOT_RUNNING);
     let projected = AtomicU64::new(0);
-    let tracker = Mutex::new(Tracker::new(Instant::now()));
+    let tracker = Mutex::new(Tracker::new(Instant::now(), job.sink.pause_epoch()));
     let on_line = |line: &str| {
         let mut t = tracker.lock().unwrap_or_else(PoisonError::into_inner);
         // Once per block (every 0.5 s): one metadata call on the feed file, no read.
         let fed = || run.feed.as_deref().and_then(|f| std::fs::metadata(f).ok()).map(|m| m.len());
-        match t.line(line, run, Instant::now(), fed) {
+        match t.line(line, run, Instant::now(), job.sink.pause_epoch(), fed) {
             None | Some(Verdict::Running(None)) => {}
             Some(Verdict::Running(Some(fraction))) => job.report(run.span.at(fraction)),
             Some(Verdict::OverLimit { fraction, projected: p }) => {
@@ -464,7 +488,7 @@ mod tests {
     }
 
     fn block(t: &mut Tracker, run: &Run, now: Instant, lines: &[&str], fed: Option<u64>) -> Option<Verdict> {
-        lines.iter().fold(None, |_, l| t.line(l, run, now, || fed))
+        lines.iter().fold(None, |_, l| t.line(l, run, now, 0, || fed))
     }
 
     #[test]
@@ -472,7 +496,7 @@ mod tests {
         let start = Instant::now();
         let watch = SizeWatch { limit_bytes: 1_000_000, min_fraction: 0.2, min_media_us: 1_000_000 };
         let r = run(Some(10_000_000), Some(watch));
-        let mut t = Tracker::new(start);
+        let mut t = Tracker::new(start, 0);
         let v = block(
             &mut t,
             &r,
@@ -484,8 +508,8 @@ mod tests {
         // 300 kB for 25% of the media projects 1.2 MB, over the 1 MB limit.
         let v = block(&mut t, &r, start, &["total_size=300000", "out_time_ms=2500000", "progress=continue"], None);
         assert_eq!(v, Some(Verdict::OverLimit { fraction: 0.25, projected: 1_200_000 }));
-        assert_eq!(t.line("garbage", &r, start, || None), None);
-        assert_eq!(t.line("out_time_us=N/A", &r, start, || None), None);
+        assert_eq!(t.line("garbage", &r, start, 0, || None), None);
+        assert_eq!(t.line("out_time_us=N/A", &r, start, 0, || None), None);
     }
 
     #[test]
@@ -493,7 +517,7 @@ mod tests {
         let start = Instant::now();
         let r = run(None, None);
         let later = |s: u64| start + Duration::from_secs(s);
-        let mut t = Tracker::new(start);
+        let mut t = Tracker::new(start, 0);
         // A slow encoder filling its lookahead: no output yet, but the feed file grows.
         for (i, s) in [20u64, 40, 59, 70, 90, 110].into_iter().enumerate() {
             let v = block(
@@ -509,8 +533,13 @@ mod tests {
         let v = block(&mut t, &r, later(171), &["frame=0", "progress=continue"], Some(12));
         assert_eq!(v, Some(Verdict::Stalled));
 
-        let mut t = Tracker::new(start);
+        let mut t = Tracker::new(start, 0);
         assert_eq!(block(&mut t, &r, later(61), &["progress=continue"], None), Some(Verdict::Stalled));
+
+        // Bumping pause_epoch resets the stall deadline so resuming after a long pause does not stall.
+        let mut t = Tracker::new(start, 0);
+        assert_eq!(t.line("frame=5", &r, later(10), 0, || None), None);
+        assert_eq!(t.line("progress=continue", &r, later(120), 1, || None), Some(Verdict::Running(None)));
     }
 
     #[test]

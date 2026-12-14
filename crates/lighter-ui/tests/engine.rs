@@ -500,10 +500,11 @@ fn the_compartment_reads_and_writes_the_global_defaults() {
         s.backend.settings_generation() > generation && !s.backend.global_tabs().is_empty()
     });
     let tabs = slab.backend.global_tabs();
-    assert_eq!(tabs.first().map(|t| t.label.as_str()), Some("All"));
+    assert_eq!(tabs.first().map(|t| t.label.as_str()), Some("Images"));
     assert_eq!(tabs.last().map(|t| (t.label.as_str(), t.scope.is_none())), Some(("About", true)));
+    assert!(tabs.iter().any(|t| t.scope == Some(Scope::Output)));
     assert!(tabs.iter().any(|t| t.scope == Some(Scope::Shell)));
-    assert!(tabs.len() >= 8, "All, five groups, Shell, About: {tabs:?}");
+    assert!(tabs.len() >= 8, "five groups, Output, Shell, About: {tabs:?}");
 
     let all = Scope::Global { group: None };
     let rows = slab.backend.settings(&all);
@@ -532,7 +533,12 @@ fn the_compartment_reads_and_writes_the_global_defaults() {
 
     // Shell and Performance tables.
     let shell = slab.backend.settings(&Scope::Shell);
-    assert_eq!(shell.iter().map(|r| r.def.key).collect::<Vec<_>>(), ["mode", "submenu"]);
+    assert!(
+        ["mode", "submenu", "video_action", "image_action", "doc_action", "audio_action"]
+            .iter()
+            .all(|k| shell.iter().any(|r| r.def.key == *k)),
+        "{shell:?}"
+    );
     slab.backend.set_override(Scope::Shell, "mode", ParamValue::Enum(1)).unwrap();
     assert_eq!(slab.backend.value(&Scope::Shell, "mode"), Some((ParamValue::Enum(1), Origin::Global)));
     let perf = slab.backend.settings(&Scope::Performance);
@@ -780,4 +786,61 @@ fn xml() -> Vec<u8> {
     }
     s.push_str("</root>\n");
     s.into_bytes()
+}
+
+#[test]
+fn output_tab_manual_start_naming_rerun_and_multi_selection() {
+    let mut slab = Slab::new("output-and-selection");
+    let _ = slab.backend.global_tabs();
+    let generation = slab.backend.settings_generation();
+    slab.until("the engine", LONG, |s| {
+        s.backend.settings_generation() > generation && !s.backend.global_tabs().is_empty()
+    });
+
+    slab.backend.set_override(Scope::Output, "auto_start", ParamValue::Bool(false)).unwrap();
+    let suffix = slab.backend.set_text(Scope::Output, "suffix", "small_{name}_{date}").unwrap();
+    assert_eq!(suffix, ParamValue::ByteSize(None));
+    slab.backend.set_override(Scope::Output, "preserve_timestamps", ParamValue::Enum(1)).unwrap();
+
+    let out_rows = slab.backend.settings(&Scope::Output);
+    assert_eq!(
+        out_rows.iter().map(|r| r.def.key).collect::<Vec<_>>(),
+        ["auto_start", "suffix", "folder", "preserve_timestamps"]
+    );
+    assert_eq!(out_rows[1].display_override.as_deref(), Some("small_{name}_{date}"));
+
+    let img_global_keys: Vec<_> =
+        slab.backend.settings(&Scope::Global { group: Some(0) }).into_iter().map(|r| r.def.key).collect();
+    assert!(img_global_keys.contains(&"intensity") && img_global_keys.contains(&"max_size"));
+
+    let photo_a = slab.write("a.png", include_bytes!("../../../xtask/fixtures/photo.png"));
+    let photo_b = slab.write("b.png", include_bytes!("../../../xtask/fixtures/photo.png"));
+    slab.backend
+        .submit(Submission::Paths { paths: vec![photo_a.clone(), photo_b], source: SubmitSource::Drop })
+        .unwrap();
+    slab.until("two files ready", LONG, |s| s.backend.totals().files == 2);
+    assert_eq!(slab.backend.run_state(Some(0)), Some(RunState::Ready));
+
+    let sel = Scope::Selection { files: vec![0, 1], group: None };
+    slab.backend.set_override(Scope::File(0), "intensity", ParamValue::Enum(2)).unwrap();
+    let merged = slab.backend.settings(&sel);
+    assert!(merged.iter().find(|r| r.def.key == "intensity").unwrap().mixed);
+    assert!(slab.backend.is_key_pending(&sel, "intensity"));
+    slab.backend.set_override(sel.clone(), "intensity", ParamValue::Enum(0)).unwrap();
+    let merged_after = slab.backend.settings(&sel);
+    assert!(!merged_after.iter().find(|r| r.def.key == "intensity").unwrap().mixed);
+    slab.backend.apply(sel).unwrap();
+
+    slab.backend.rerun(&[0, 1]).unwrap();
+    slab.until("both compressed", LONG, |s| s.backend.totals().finished == 2);
+    if let Some(out) = slab.backend.output_path(0) {
+        assert!(out.file_name().unwrap().to_string_lossy().starts_with("small_a_"));
+        let _ = std::fs::remove_file(&out);
+        assert!(!out.exists());
+    }
+    slab.backend.rerun(&[0]).unwrap();
+    slab.until("rerun finished", LONG, |s| {
+        s.backend.totals().finished == 2 && s.backend.run_state(Some(0)) == Some(RunState::Finished)
+    });
+    let _ = photo_a;
 }

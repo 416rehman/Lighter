@@ -770,3 +770,177 @@ fn embedded_requests_choose_the_format_and_bound_the_size() {
     embed(EmbeddedRequest { config: &container, ..base }).unwrap();
     assert_eq!(last().max_dimensions, None, "only the request sets the bound");
 }
+
+#[test]
+fn session_pause_preserves_progress_and_resumes() {
+    use lighter_core::cells::{is_queued_paused, paused_progress};
+    use lighter_core::session::RunState;
+
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("drop");
+    let mut bytes = b"LSLW".to_vec();
+    bytes.resize(300, 7);
+    let path = write(&work, "pause.lslw", &bytes);
+    let engine = engine(t.path());
+    let session = engine.create_session(SessionOptions::default());
+    session.add_paths([path]);
+
+    let id = loop {
+        if !session.is_empty() {
+            let id = FileId(0);
+            if let Some(cell) = session.cells().get(id.0)
+                && cell.state() == CellState::Active
+                && cell.value() >= 4
+            {
+                break id;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    session.pause(None);
+    let paused_at = loop {
+        let cell = session.cells().get(id.0).unwrap();
+        if session.run_state(None) == Some(RunState::Paused)
+            && cell.state() == CellState::Queued
+            && is_queued_paused(cell.value())
+        {
+            break paused_progress(cell.value()).unwrap_or(0);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert!((4..100).contains(&paused_at), "paused_at={paused_at}");
+    std::thread::sleep(Duration::from_millis(250));
+    let still_paused = session.cells().get(id.0).unwrap();
+    assert_eq!(still_paused.state(), CellState::Queued);
+    assert!(is_queued_paused(still_paused.value()));
+    assert_eq!(paused_progress(still_paused.value()).unwrap_or(0), paused_at);
+
+    session.resume(None);
+    assert!(session.wait_idle(WAIT));
+    assert_eq!(session.file(id).unwrap().status, FileStatus::Done);
+}
+
+#[test]
+fn cancelled_file_reruns_and_redrops_recreate_deleted_output() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("drop");
+    let mut slow = b"LSLW".to_vec();
+    slow.resize(300, 3);
+    let slow_path = write(&work, "slow.lslw", &slow);
+    let fast_path = write(&work, "fast.ltst", &sample(b"LTST", 5, 30));
+
+    let engine = engine(t.path());
+    let session = engine.create_session(SessionOptions::default());
+    session.add_paths([slow_path]);
+    while session.is_empty() || session.cells().get(0).unwrap().state() != CellState::Active {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    session.stop(None);
+    assert!(session.wait_idle(WAIT));
+    let slow_id = id_of(&session, "slow.lslw");
+    assert_eq!(session.file(slow_id).unwrap().status, FileStatus::Cancelled);
+
+    session.rerun(&[slow_id]);
+    assert!(session.wait_idle(WAIT));
+    assert_eq!(session.file(slow_id).unwrap().status, FileStatus::Done);
+
+    let mut slow2 = b"LSLW".to_vec();
+    slow2.resize(300, 9);
+    let slow2_path = write(&work, "slow2.lslw", &slow2);
+    session.add_paths([slow2_path]);
+    let deadline = Instant::now() + WAIT;
+    let slow2_id = loop {
+        if let Some(f) = (0..session.len()).filter_map(|i| session.file(FileId(i))).find(|f| f.name == "slow2.lslw") {
+            break f.id;
+        }
+        assert!(Instant::now() < deadline, "slow2.lslw was not discovered in time");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    while session.cells().get(slow2_id.0).unwrap().state() != CellState::Active {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    session.stop(None);
+    assert!(session.wait_idle(WAIT));
+    assert_eq!(session.file(slow2_id).unwrap().status, FileStatus::Cancelled);
+
+    let mut draft = session.settings_draft();
+    draft.set(Target::Session(Scope::All), "intensity", ParamValue::Enum(2)).unwrap();
+    let update = draft.take_update().expect("intensity change produces an update");
+    let requeued = update.apply();
+    assert!(requeued >= 1, "expected stopped file to re-queue, got {requeued}");
+    assert!(session.wait_idle(WAIT));
+    assert_eq!(session.file(slow2_id).unwrap().status, FileStatus::Done);
+
+    session.add_paths([fast_path.clone()]);
+    assert!(session.wait_idle(WAIT));
+    let min_out = work.join("fast.min.ltst");
+    assert!(min_out.exists());
+    std::fs::remove_file(&min_out).unwrap();
+    assert!(!min_out.exists());
+    session.add_paths([fast_path]);
+    assert!(session.wait_idle(WAIT));
+    assert!(min_out.exists(), "deleted output must be recreated on re-drop");
+}
+
+#[test]
+fn output_settings_control_auto_start_suffix_folder_and_file_dates() {
+    use lighter_core::config::OutputSettings;
+    use lighter_core::session::RunState;
+    use std::time::UNIX_EPOCH;
+
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("src");
+    let custom_out = t.path().join("exported");
+    let a = write(&work, "a.ltst", &sample(b"LTST", 2, 30));
+    let b = write(&work, "b.ltst", &sample(b"LTST", 4, 30));
+
+    let old_time = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    for p in [&a, &b] {
+        std::fs::OpenOptions::new().write(true).open(p).unwrap().set_modified(old_time).unwrap();
+    }
+
+    let engine = engine(t.path());
+    engine
+        .set_output_settings(OutputSettings {
+            auto_start: false,
+            suffix: ".opt".into(),
+            folder: custom_out.to_string_lossy().into_owned(),
+            preserve_timestamps: false,
+        })
+        .unwrap();
+
+    let session = engine.create_session(SessionOptions::default());
+    session.add_paths([a]);
+    assert!(session.wait_idle(WAIT));
+    assert_eq!(session.run_state(None), Some(RunState::Ready));
+    let a_id = id_of(&session, "a.ltst");
+    assert_eq!(session.file(a_id).unwrap().status, FileStatus::Queued);
+    assert!(!custom_out.join("a.opt.ltst").exists());
+
+    session.rerun(&[a_id]);
+    assert!(session.wait_idle(WAIT));
+    let out_a = custom_out.join("a.opt.ltst");
+    assert!(out_a.exists());
+    let modified_a = std::fs::metadata(&out_a).unwrap().modified().unwrap();
+    assert!(
+        modified_a > UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+        "default preserve_timestamps=false should use current timestamps, got {modified_a:?}"
+    );
+
+    engine
+        .set_output_settings(OutputSettings {
+            auto_start: true,
+            suffix: ".opt".into(),
+            folder: custom_out.to_string_lossy().into_owned(),
+            preserve_timestamps: true,
+        })
+        .unwrap();
+    let s2 = engine.create_session(SessionOptions::default());
+    s2.add_paths([b]);
+    assert!(s2.wait_idle(WAIT));
+    let out_b = custom_out.join("b.opt.ltst");
+    let modified_b = std::fs::metadata(&out_b).unwrap().modified().unwrap();
+    let diff = modified_b.duration_since(old_time).unwrap_or_else(|_| old_time.duration_since(modified_b).unwrap());
+    assert!(diff < Duration::from_secs(2), "preserve_timestamps=true should keep source date, diff={diff:?}");
+}

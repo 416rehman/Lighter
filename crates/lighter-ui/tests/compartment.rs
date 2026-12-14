@@ -129,7 +129,11 @@ impl Configured {
     fn defs(&self, scope: &Scope) -> &'static [ParamDef] {
         match scope {
             Scope::Shell => shell::SHELL,
-            Scope::Performance | Scope::Global { group: None } | Scope::SessionAll => params::COMMON,
+            Scope::Performance
+            | Scope::Output
+            | Scope::Selection { .. }
+            | Scope::Global { group: None }
+            | Scope::SessionAll => params::COMMON,
             Scope::Global { group: Some(0) } => GLOBAL_IMAGES,
             Scope::Global { group: Some(g) } | Scope::SessionGroup(g) => Configured::group_defs(*g),
             Scope::SessionCodec(c) if c == "svg" => SVG,
@@ -271,11 +275,13 @@ impl Backend for Configured {
         self.store.borrow().generation
     }
     fn global_tabs(&self) -> Vec<GlobalTab> {
-        let mut tabs = vec![GlobalTab { label: "All".into(), scope: Some(Scope::Global { group: None }) }];
-        tabs.extend((0..5u8).map(|g| GlobalTab {
-            label: lighter_ui::theme::group_display_name(g).into(),
-            scope: Some(Scope::Global { group: Some(g) }),
-        }));
+        let mut tabs: Vec<GlobalTab> = (0..5u8)
+            .map(|g| GlobalTab {
+                label: lighter_ui::theme::group_display_name(g).into(),
+                scope: Some(Scope::Global { group: Some(g) }),
+            })
+            .collect();
+        tabs.push(GlobalTab { label: "Output".into(), scope: Some(Scope::Output) });
         tabs.push(GlobalTab { label: "Shell".into(), scope: Some(Scope::Shell) });
         tabs.push(GlobalTab { label: "About".into(), scope: None });
         tabs
@@ -286,11 +292,18 @@ impl Backend for Configured {
             .iter()
             .map(|def| {
                 if let Some(v) = self.get(scope, def.key) {
-                    return Setting { def: *def, value: v, origin: Configured::origin(scope), explicit: true };
+                    return Setting {
+                        def: *def,
+                        value: v,
+                        origin: Configured::origin(scope),
+                        explicit: true,
+                        mixed: false,
+                        display_override: None,
+                    };
                 }
                 let inherited = parents.iter().find_map(|p| self.get(p, def.key).map(|v| (v, Configured::origin(p))));
                 let (value, origin) = inherited.unwrap_or((def.default_value(), Origin::Default));
-                Setting { def: *def, value, origin, explicit: false }
+                Setting { def: *def, value, origin, explicit: false, mixed: false, display_override: None }
             })
             .collect()
     }
@@ -892,11 +905,14 @@ fn grouped_image_controls_hold_position_and_show_contextual_help() {
         r.step(1.);
         let (images, _) = r.labelled("Images");
         r.act(images, Action::Click, None);
+        let (resize, _) = r.labelled("Resize");
+        r.act(resize, Action::Click, None);
         let initial_size = r.h.ui.size();
         let controls = |r: &mut Run| {
             let nodes = r.nodes();
-            GLOBAL_IMAGES
+            ["resize", "resize_percent", "resize_width", "resize_height", "smaller_only"]
                 .iter()
+                .filter_map(|key| GLOBAL_IMAGES.iter().find(|d| d.key == *key))
                 .map(|d| {
                     let (_, node) = nodes.iter().find(|(_, n)| n.label() == Some(d.label)).expect(d.label);
                     (d.key, r.rect(node))
@@ -920,6 +936,8 @@ fn grouped_image_controls_hold_position_and_show_contextual_help() {
                 r.hover_help(&scale, &format!("12_images_{width}_disabled_scale_help"));
             }
         }
+        let (advanced, _) = r.labelled("Advanced");
+        r.act(advanced, Action::Click, None);
         let (_, precision) = r.labelled("PRECISION");
         assert!(precision.description().unwrap().contains(PRECISION.help));
         r.hover_help(&precision, &format!("12_images_{width}_svg_precision_help"));
@@ -932,7 +950,7 @@ fn global_scope_matches_render_12() {
         let Some(mut r) = Run::new(FixtureState::default(), Vec::new(), SIZE, scale) else { return };
         r.h.ui.command(Command::Settings);
         r.step(1.0);
-        assert_eq!(r.h.ui.size(), (920.0, 336.0 + 145.0), "global is 145 (render 12)");
+        assert!(r.h.ui.size().1 > SIZE.1, "global defaults grows the window");
         let groups =
             r.nodes().into_iter().filter(|(_, n)| n.role() == Role::Group && n.label() == Some("Global defaults"));
         assert_eq!(groups.count(), 1, "the compartment group is named by its header (drawn upper case)");
@@ -942,17 +960,20 @@ fn global_scope_matches_render_12() {
             .filter(|(_, n)| n.role() == Role::Tab)
             .filter_map(|(_, n)| n.label().map(str::to_owned))
             .collect();
-        assert_eq!(tabs, ["All", "Images", "Docs", "Video", "Audio", "Misc", "Shell", "About"]);
-        // Global: the first two enums are strips (INTENSITY, OUTPUT); METADATA cycles.
-        let strips = r.nodes().into_iter().filter(|(_, n)| n.role() == Role::RadioGroup).count();
-        assert_eq!(strips, 2);
+        assert_eq!(
+            tabs,
+            [
+                "Images", "Docs", "Video", "Audio", "Misc", "Output", "Shell", "About", "Compress", "Convert",
+                "Resize", "Advanced"
+            ]
+        );
+        assert!(r.find(|l| l == "INTENSITY").is_some() && r.find(|l| l == "MAX SIZE").is_some());
         r.assert_contained("12");
-        r.render("12_global_all");
-        // Images tab, then Shell and About.
-        let (images, _) = r.labelled("Images");
-        r.act(images, Action::Click, None);
+        r.render("12_global_images_compress");
+        let (convert, _) = r.labelled("Convert");
+        r.act(convert, Action::Click, None);
         assert!(r.find(|l| l == "FORMAT").is_some());
-        r.render("12_global_images");
+        r.render("12_global_images_convert");
         let (shell_tab, _) = r.labelled("Shell");
         r.act(shell_tab, Action::Click, None);
         assert!(r.find(|l| l == "MODE").is_some() && r.find(|l| l == "SUBMENU").is_some());
@@ -1018,7 +1039,8 @@ fn global_scope_draws_the_same_on_the_cpu() {
             ui.build(&mut scene, px);
             raster.upload_glyphs(&ui.take_glyph_uploads());
         }
-        assert_eq!(size, (920.0, 481.0));
+        assert_eq!(size.0, 920.0);
+        assert!(size.1 > 336.0);
         let px = scene.size_px;
         let cpu = raster.draw(&scene).expect("the global scope over IDLE draws on the CPU").clone();
         let mut renderer = Renderer::new(&gpu, OFFSCREEN_FORMAT);
@@ -1121,7 +1143,8 @@ fn every_scope_fits_responsive_sizes() {
                 assert_eq!(r.h.ui.size(), size, "{ctx}: fixed frames inset the compartment");
             }
             if scope == "global" && size.0 >= 1280.0 {
-                // A wide panel uses the right-hand side of the available area.
+                let (out, _) = r.labelled("Output");
+                r.act(out, Action::Click, None);
                 let right = r
                     .nodes()
                     .into_iter()

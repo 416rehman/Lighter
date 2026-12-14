@@ -314,6 +314,9 @@ fn compress_job(
         shown: Cell::new(None),
     };
     job.advance(1);
+    if job.choice == FormatChoice::Pdf {
+        return pdf_export_source(format, &job, credentials);
+    }
     let best = match format {
         ImageFormat::Png => png_source(&job),
         ImageFormat::Jpeg => jpeg_source(&job),
@@ -612,6 +615,38 @@ fn decode_output(target: ImageFormat, data: &[u8], animated: bool, threads: usiz
         ImageFormat::WebP if !animated => Ok(Picture::still(webp::decode_rgba(data)?, Metadata::new())),
         other => decode::decode(other, data, opts).map(|d| d.0),
     }
+}
+
+fn pdf_export_source(format: ImageFormat, job: &Job<'_>, credentials: bool) -> Result<OutputMeta, CodecError> {
+    if format == ImageFormat::Heic {
+        return Err(CodecError::Unsupported("HEIC is handled by the FFmpeg pipeline".into()));
+    }
+    let mut pic = match format {
+        ImageFormat::Avif => avif::decode(job.data, job.threads)?,
+        other => decode::decode(other, job.data, DecodeOptions::FIRST_FRAME)?.0,
+    };
+    job.advance(15);
+    job.preview(pic.first(), pic.meta.orientation);
+    prepare(job, &mut pic, ImageFormat::Png)?;
+    job.check()?;
+    job.advance(55);
+    let (w, h) = pic.first().dimensions();
+    let pdf = if job.lossy() && !pic.has_alpha() {
+        let jpeg = jpeg::encode(pic.first(), 85.0, pic.is_gray(), jpeg::Subsampling::S420, &Vec::new())?;
+        crate::pdf_export::encode_jpeg_bytes(&jpeg, w, h, pic.is_gray())
+    } else {
+        crate::pdf_export::encode_rgba(pic.first())?
+    };
+    job.advance(100);
+    let mut out = OutputMeta::bytes(pdf, "pdf").with_dimensions(w, h);
+    out.transformed = true;
+    for note in job.notes.borrow().iter() {
+        out = out.with_note(note.clone());
+    }
+    if credentials {
+        out = out.with_note(container::CREDENTIALS_REMOVED);
+    }
+    Ok(out)
 }
 
 /// SSIMULACRA2 of `out` against `reference` on up to `threads` threads; the minimum over

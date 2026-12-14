@@ -299,6 +299,13 @@ fn long_job_moves_at_fixed_progress_and_batch_controls_stay_out_of_the_drag_stri
         h.ui.pointer_moved(p);
         h.ui.primary_button(true);
         h.ui.primary_button(false);
+        if action == RunAction::Clear {
+            assert!(
+                matches!(h.ui.take_actions().as_slice(), [lighter_ui::ui::UiAction::ConfirmClearBatch { .. }]),
+                "clearing unfinished batch requests confirmation first"
+            );
+            h.ui.confirm_clear_batch();
+        }
         assert_eq!(shared.borrow_mut().commands.pop(), Some((action, None)));
         for _ in 0..12 {
             if h.ui.focus() == Some(Focus::Batch(action)) {
@@ -308,6 +315,13 @@ fn long_job_moves_at_fixed_progress_and_batch_controls_stay_out_of_the_drag_stri
         }
         assert_eq!(h.ui.focus(), Some(Focus::Batch(action)));
         assert!(h.ui.key(Key::Enter, true));
+        if action == RunAction::Clear {
+            assert!(
+                matches!(h.ui.take_actions().as_slice(), [lighter_ui::ui::UiAction::ConfirmClearBatch { .. }]),
+                "clearing unfinished batch via Enter requests confirmation first"
+            );
+            h.ui.confirm_clear_batch();
+        }
         assert_eq!(shared.borrow_mut().commands.pop(), Some((action, None)));
     }
 }

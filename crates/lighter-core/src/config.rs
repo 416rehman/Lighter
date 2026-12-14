@@ -19,6 +19,11 @@
 //! eco_on_battery = true
 //! hw_video_sessions = 2 # 1-4
 //! workers = 0           # 0 = one per core, minus one for the UI
+//!
+//! [output]
+//! auto_start = true
+//! suffix = ".min"
+//! folder = ""
 //! ```
 //!
 //! Every value is validated against the registry schema. Invalid values are reported as
@@ -39,6 +44,12 @@ use toml_edit::{DocumentMut, Item, TableLike, Value};
 /// `[shell]` keys, declared once in the SDK (`common::shell`) for every reader of them.
 const SHELL_MODE: &str = shell::MODE.key;
 const SHELL_SUBMENU: &str = shell::SUBMENU.key;
+const SHELL_VIDEO_ACTION: &str = shell::VIDEO_ACTION.key;
+const SHELL_IMAGE_ACTION: &str = shell::IMAGE_ACTION.key;
+const SHELL_DOC_ACTION: &str = shell::DOC_ACTION.key;
+const SHELL_AUDIO_ACTION: &str = shell::AUDIO_ACTION.key;
+
+pub use lighter_plugin_sdk::common::shell::ShellAction;
 
 /// Where a Global Default lives: `[all]`, `[<group>]` or `[codec.<id>]`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -133,6 +144,10 @@ pub struct ShellSettings {
     pub mode: ShellMode,
     /// Show the `Make Lighter` submenu (Aggressive, Open in Lighter…) instead of one entry.
     pub submenu: bool,
+    pub video_action: ShellAction,
+    pub image_action: ShellAction,
+    pub doc_action: ShellAction,
+    pub audio_action: ShellAction,
 }
 
 /// `[performance]`.
@@ -150,6 +165,52 @@ impl Default for PerformanceSettings {
     fn default() -> Self {
         PerformanceSettings { eco_on_battery: true, hw_video_sessions: 2, workers: None }
     }
+}
+
+/// `[output]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputSettings {
+    pub auto_start: bool,
+    pub suffix: String,
+    pub folder: String,
+    pub preserve_timestamps: bool,
+}
+
+impl Default for OutputSettings {
+    fn default() -> Self {
+        OutputSettings { auto_start: true, suffix: ".min".into(), folder: String::new(), preserve_timestamps: false }
+    }
+}
+
+/// Validates a custom output filename suffix or template. Empty is permitted for separate output folders.
+pub fn validate_suffix(raw: &str) -> Result<String, String> {
+    if raw.len() > 64 {
+        return Err("File name pattern must be 64 characters or fewer".into());
+    }
+    if raw.chars().any(char::is_control)
+        || raw.contains(['/', '\\', '<', '>', ':', '"', '|', '?', '*'])
+        || raw.contains("..")
+    {
+        return Err("File name pattern cannot contain path separators or < > : \" | ? * ..".into());
+    }
+    Ok(raw.to_owned())
+}
+
+/// Normalizes a user-supplied output name template (`"{name}.min"` -> `".min"`, `"{name}"` -> `""`,
+/// while keeping prefix or complex patterns such as `"small_{name}"` verbatim).
+pub fn normalize_name_pattern(raw: &str) -> Result<String, String> {
+    let valid = validate_suffix(raw)?;
+    if let Some(rest) = valid.strip_prefix("{name}")
+        && !rest.contains("{name}")
+    {
+        return Ok(rest.to_owned());
+    }
+    Ok(valid)
+}
+
+/// Formats a stored suffix/pattern for display in settings (`".min"` -> `"{name}.min"`).
+pub fn display_name_pattern(stored: &str) -> String {
+    if stored.contains("{name}") { stored.to_owned() } else { format!("{{name}}{stored}") }
 }
 
 /// Severity of a problem in `config.toml`.
@@ -201,9 +262,17 @@ pub struct GlobalDefaults {
     values: BTreeMap<ConfigScope, BTreeMap<&'static str, ParamValue>>,
     shell_mode: Option<ShellMode>,
     shell_submenu: Option<bool>,
+    shell_video_action: Option<ShellAction>,
+    shell_image_action: Option<ShellAction>,
+    shell_doc_action: Option<ShellAction>,
+    shell_audio_action: Option<ShellAction>,
     eco_on_battery: Option<bool>,
     hw_video_sessions: Option<u8>,
     workers: Option<usize>,
+    output_auto_start: Option<bool>,
+    output_suffix: Option<String>,
+    output_folder: Option<String>,
+    output_preserve_timestamps: Option<bool>,
     doc: DocumentMut,
     /// Entries the user wrote that failed validation; saving leaves them alone.
     protected: BTreeSet<(String, String)>,
@@ -217,9 +286,17 @@ impl Default for GlobalDefaults {
             values: BTreeMap::new(),
             shell_mode: None,
             shell_submenu: None,
+            shell_video_action: None,
+            shell_image_action: None,
+            shell_doc_action: None,
+            shell_audio_action: None,
             eco_on_battery: None,
             hw_video_sessions: None,
             workers: None,
+            output_auto_start: None,
+            output_suffix: None,
+            output_folder: None,
+            output_preserve_timestamps: None,
             doc: DocumentMut::new(),
             protected: BTreeSet::new(),
             unparsed: None,
@@ -229,7 +306,10 @@ impl Default for GlobalDefaults {
 
 impl PartialEq for GlobalDefaults {
     fn eq(&self, other: &Self) -> bool {
-        self.values == other.values && self.shell() == other.shell() && self.performance() == other.performance()
+        self.values == other.values
+            && self.shell() == other.shell()
+            && self.performance() == other.performance()
+            && self.output() == other.output()
     }
 }
 
@@ -297,7 +377,7 @@ fn expected(def: &ParamDef) -> String {
 }
 
 fn is_param_table(name: &str) -> bool {
-    !matches!(name, "shell" | "performance" | "codec")
+    !matches!(name, "shell" | "performance" | "output" | "codec")
 }
 
 impl GlobalDefaults {
@@ -340,6 +420,7 @@ impl GlobalDefaults {
             match name {
                 "shell" => out.read_shell(item, &mut issues),
                 "performance" => out.read_performance(item, &mut issues),
+                "output" => out.read_output(item, &mut issues),
                 "codec" => match item.as_table_like() {
                     Some(codecs) => {
                         for (id, item) in codecs.iter() {
@@ -423,6 +504,53 @@ impl GlobalDefaults {
                 },
                 SHELL_SUBMENU => match v.and_then(Value::as_bool) {
                     Some(b) => self.shell_submenu = Some(b),
+                    None => issues.push(err(location, "expected true or false")),
+                },
+                SHELL_VIDEO_ACTION => {
+                    read_shell_action(v, &shell::VIDEO_ACTIONS, &mut self.shell_video_action, location, issues);
+                }
+                SHELL_IMAGE_ACTION => {
+                    read_shell_action(v, &shell::IMAGE_ACTIONS, &mut self.shell_image_action, location, issues);
+                }
+                SHELL_DOC_ACTION => {
+                    read_shell_action(v, &shell::DOC_ACTIONS, &mut self.shell_doc_action, location, issues);
+                }
+                SHELL_AUDIO_ACTION => {
+                    read_shell_action(v, &shell::AUDIO_ACTIONS, &mut self.shell_audio_action, location, issues);
+                }
+                _ => issues.push(ConfigIssue {
+                    severity: Severity::Warning,
+                    location,
+                    message: "unknown setting; kept".into(),
+                }),
+            }
+        }
+    }
+
+    fn read_output(&mut self, item: &Item, issues: &mut Vec<ConfigIssue>) {
+        let Some(table) = item.as_table_like() else {
+            issues.push(err("output".into(), "expected an [output] section"));
+            return;
+        };
+        for (key, item) in table.iter() {
+            let location = format!("[output] {key}");
+            let v = item.as_value();
+            match key {
+                "auto_start" => match v.and_then(Value::as_bool) {
+                    Some(b) => self.output_auto_start = Some(b),
+                    None => issues.push(err(location, "expected true or false")),
+                },
+                "suffix" => match v.and_then(Value::as_str).map(validate_suffix) {
+                    Some(Ok(s)) => self.output_suffix = Some(s),
+                    Some(Err(msg)) => issues.push(err(location, &msg)),
+                    None => issues.push(err(location, "expected a string suffix")),
+                },
+                "folder" => match v.and_then(Value::as_str) {
+                    Some(s) => self.output_folder = Some(s.to_owned()),
+                    None => issues.push(err(location, "expected a folder path string")),
+                },
+                "preserve_timestamps" => match v.and_then(Value::as_bool) {
+                    Some(b) => self.output_preserve_timestamps = Some(b),
                     None => issues.push(err(location, "expected true or false")),
                 },
                 _ => issues.push(ConfigIssue {
@@ -534,12 +662,23 @@ impl GlobalDefaults {
 
     pub fn shell(&self) -> ShellSettings {
         let d = ShellSettings::default();
-        ShellSettings { mode: self.shell_mode.unwrap_or(d.mode), submenu: self.shell_submenu.unwrap_or(d.submenu) }
+        ShellSettings {
+            mode: self.shell_mode.unwrap_or(d.mode),
+            submenu: self.shell_submenu.unwrap_or(d.submenu),
+            video_action: self.shell_video_action.unwrap_or(d.video_action),
+            image_action: self.shell_image_action.unwrap_or(d.image_action),
+            doc_action: self.shell_doc_action.unwrap_or(d.doc_action),
+            audio_action: self.shell_audio_action.unwrap_or(d.audio_action),
+        }
     }
 
     pub fn set_shell(&mut self, shell: ShellSettings) {
         self.shell_mode = Some(shell.mode);
         self.shell_submenu = Some(shell.submenu);
+        self.shell_video_action = Some(shell.video_action);
+        self.shell_image_action = Some(shell.image_action);
+        self.shell_doc_action = Some(shell.doc_action);
+        self.shell_audio_action = Some(shell.audio_action);
     }
 
     pub fn performance(&self) -> PerformanceSettings {
@@ -556,6 +695,23 @@ impl GlobalDefaults {
         self.eco_on_battery = Some(p.eco_on_battery);
         self.hw_video_sessions = Some(p.hw_video_sessions.clamp(1, 4));
         self.workers = Some(p.workers.unwrap_or(0));
+    }
+
+    pub fn output(&self) -> OutputSettings {
+        let d = OutputSettings::default();
+        OutputSettings {
+            auto_start: self.output_auto_start.unwrap_or(d.auto_start),
+            suffix: self.output_suffix.clone().unwrap_or(d.suffix),
+            folder: self.output_folder.clone().unwrap_or(d.folder),
+            preserve_timestamps: self.output_preserve_timestamps.unwrap_or(d.preserve_timestamps),
+        }
+    }
+
+    pub fn set_output(&mut self, o: OutputSettings) {
+        self.output_auto_start = Some(o.auto_start);
+        self.output_suffix = Some(o.suffix);
+        self.output_folder = Some(o.folder);
+        self.output_preserve_timestamps = Some(o.preserve_timestamps);
     }
 
     /// The document as it will be written, comments and unknown keys included.
@@ -636,16 +792,28 @@ impl GlobalDefaults {
     }
 
     fn write_misc(&self, doc: &mut DocumentMut) {
-        let shell_vals: [(&str, Option<Value>); 2] = [
+        let shell_vals: [(&str, Option<Value>); 6] = [
             (SHELL_MODE, self.shell_mode.map(|m| Value::from(m.as_str()))),
             (SHELL_SUBMENU, self.shell_submenu.map(Value::from)),
+            (SHELL_VIDEO_ACTION, self.shell_video_action.map(|a| Value::from(a.as_str()))),
+            (SHELL_IMAGE_ACTION, self.shell_image_action.map(|a| Value::from(a.as_str()))),
+            (SHELL_DOC_ACTION, self.shell_doc_action.map(|a| Value::from(a.as_str()))),
+            (SHELL_AUDIO_ACTION, self.shell_audio_action.map(|a| Value::from(a.as_str()))),
         ];
         let perf_vals: [(&str, Option<Value>); 3] = [
             ("eco_on_battery", self.eco_on_battery.map(Value::from)),
             ("hw_video_sessions", self.hw_video_sessions.map(|n| Value::from(n as i64))),
             ("workers", self.workers.map(|n| Value::from(n as i64))),
         ];
-        for (section, vals) in [("shell", &shell_vals[..]), ("performance", &perf_vals[..])] {
+        let output_vals: [(&str, Option<Value>); 4] = [
+            ("auto_start", self.output_auto_start.map(Value::from)),
+            ("suffix", self.output_suffix.as_deref().map(Value::from)),
+            ("folder", self.output_folder.as_deref().map(Value::from)),
+            ("preserve_timestamps", self.output_preserve_timestamps.map(Value::from)),
+        ];
+        for (section, vals) in
+            [("shell", &shell_vals[..]), ("performance", &perf_vals[..]), ("output", &output_vals[..])]
+        {
             if vals.iter().all(|(_, v)| v.is_none()) {
                 continue;
             }
@@ -699,6 +867,22 @@ impl GlobalDefaults {
         if let Ok(doc) = text.parse::<DocumentMut>() {
             self.doc = doc;
             self.unparsed = None;
+        }
+    }
+}
+
+fn read_shell_action(
+    v: Option<&Value>,
+    opts: &[ShellAction],
+    slot: &mut Option<ShellAction>,
+    location: String,
+    issues: &mut Vec<ConfigIssue>,
+) {
+    match v.and_then(Value::as_str).and_then(|s| ShellAction::parse_for(opts, s)) {
+        Some(action) => *slot = Some(action),
+        None => {
+            let valid = opts.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ");
+            issues.push(err(location, &format!("expected one of: {valid}")));
         }
     }
 }
@@ -848,9 +1032,33 @@ thing = true
         }
         assert_eq!(shell::MODE.default_value(), ParamValue::Enum(ShellMode::default() as u16));
         assert_eq!(shell::SUBMENU.default_value(), ParamValue::Bool(ShellSettings::default().submenu));
-        let (cfg, issues) = GlobalDefaults::parse("[shell]\nmode = \"Slab\"\nsubmenu = true\n", &schema());
+        for (def, opts) in [
+            (shell::VIDEO_ACTION, &shell::VIDEO_ACTIONS[..]),
+            (shell::IMAGE_ACTION, &shell::IMAGE_ACTIONS[..]),
+            (shell::DOC_ACTION, &shell::DOC_ACTIONS[..]),
+            (shell::AUDIO_ACTION, &shell::AUDIO_ACTIONS[..]),
+        ] {
+            for (index, &action) in opts.iter().enumerate() {
+                assert_eq!(
+                    ShellAction::parse_for(opts, def.option_label(index as u16).unwrap()),
+                    Some(action),
+                    "def={} option {index}",
+                    def.key
+                );
+            }
+        }
+        let (cfg, issues) =
+            GlobalDefaults::parse("[shell]\nmode = \"Slab\"\nsubmenu = true\nvideo_action = \"gif\"\n", &schema());
         assert!(issues.is_empty(), "{issues:?}");
-        assert_eq!(cfg.shell(), ShellSettings { mode: ShellMode::Slab, submenu: true });
+        assert_eq!(
+            cfg.shell(),
+            ShellSettings {
+                mode: ShellMode::Slab,
+                submenu: true,
+                video_action: ShellAction::Gif,
+                ..ShellSettings::default()
+            }
+        );
     }
 
     #[test]
@@ -984,5 +1192,43 @@ thing = true
         for b in [1u64, 999, 1000, 1_500, 2_000_000, 1_234_567, 5_000_000_000_000] {
             assert_eq!(lighter_plugin_sdk::bytesize::parse(&exact_size(b)).unwrap(), Some(b));
         }
+    }
+
+    #[test]
+    fn output_settings_round_trip_and_suffix_validation() {
+        let schema = schema();
+        let (cfg, issues) = GlobalDefaults::parse("", &schema);
+        assert!(issues.is_empty());
+        assert_eq!(cfg.output(), OutputSettings::default());
+        assert!(!cfg.to_toml_string(&schema).contains("[output]"));
+
+        assert_eq!(validate_suffix("").as_deref(), Ok(""));
+        assert_eq!(validate_suffix("_small").as_deref(), Ok("_small"));
+        assert_eq!(normalize_name_pattern("{name}.min").as_deref(), Ok(".min"));
+        assert_eq!(normalize_name_pattern("{name}_small").as_deref(), Ok("_small"));
+        assert_eq!(normalize_name_pattern("{name}").as_deref(), Ok(""));
+        assert_eq!(normalize_name_pattern("small_{name}").as_deref(), Ok("small_{name}"));
+        assert_eq!(display_name_pattern(".min"), "{name}.min");
+        assert_eq!(display_name_pattern(""), "{name}");
+        assert_eq!(display_name_pattern("small_{name}"), "small_{name}");
+        assert!(validate_suffix("../bad").is_err());
+        assert!(validate_suffix("a/b").is_err());
+        assert!(validate_suffix("a:b").is_err());
+        assert!(validate_suffix(&"x".repeat(65)).is_err());
+
+        let (mut cfg, issues) = GlobalDefaults::parse("[output]\nsuffix = \"/bad\"\n", &schema);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(cfg.output(), OutputSettings::default());
+
+        cfg.set_output(OutputSettings {
+            auto_start: false,
+            suffix: String::new(),
+            folder: "compressed".into(),
+            preserve_timestamps: true,
+        });
+        let text = cfg.to_toml_string(&schema);
+        let (back, issues) = GlobalDefaults::parse(&text, &schema);
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(back.output(), cfg.output());
     }
 }

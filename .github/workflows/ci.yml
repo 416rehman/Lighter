@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -22,13 +23,13 @@ defaults:
   run:
     shell: bash
 
-# Bound native builds and concurrent encoders on small hosted runners.
 env:
   CARGO_BUILD_JOBS: '2'
   CMAKE_BUILD_PARALLEL_LEVEL: '2'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
   RUST_TEST_THREADS: '2'
+  LIGHTER_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
 
 jobs:
   lint:
@@ -43,12 +44,7 @@ jobs:
         run: |
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           cargo fmt --all --check
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-          key: ci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}
+      - uses: Swatinem/rust-cache@v2
       - name: Check dependency recipes and per-executable licenses
         run: |
           cargo run --locked -p xtask -- --locked deps plan
@@ -64,7 +60,7 @@ jobs:
 
   web:
     name: Browser settings and downloads
-    runs-on: windows-2025
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,13 +91,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            target/ci-deps
-          key: ci-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'packaging/deps.lock.toml') }}
+          path: target/ci-deps
+          key: ci-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packaging/deps.lock.toml') }}
       - name: Prepare and verify the locked Windows tools
         run: |
           cargo run --locked -p xtask -- --locked fetch-deps --target "$TARGET"
@@ -117,7 +111,6 @@ jobs:
         run: cargo clippy --locked -p lighter-ui -p lighter-cli -p lighter-shell-win --all-targets -- -D warnings
       - name: Build each worker with its own engine features
         run: |
-          # Preserve the independent binaries before workspace tests unify features.
           mkdir -p target/test-workers
           for worker in lighter-worker lighter-worker-gpl; do
             cargo build --locked -p "$worker"
@@ -128,3 +121,685 @@ jobs:
       - name: Test interactive clipboard and drag on an isolated desktop
         if: github.event_name == 'workflow_dispatch' && inputs.interactive
         run: cargo test --locked -p lighter-ui --lib platform::transfer::win::tests -- --ignored --test-threads=1
+
+  package-windows-build:
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    runs-on: ${{ matrix.arch == 'aarch64' && 'windows-11-arm' || 'windows-2025' }}
+    timeout-minutes: 240
+    env:
+      TARGET: ${{ matrix.arch }}-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rel-win-${{ matrix.arch }}
+      - run: |
+          rustup target add "$TARGET"
+          cargo xtask fetch-deps --target "$TARGET"
+          cargo xtask dist --locked --target "$TARGET"
+          cargo xtask audit
+          cargo xtask size-check --target "$TARGET"
+          bash .github/scripts/check-host.sh "$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        with:
+          name: dist-${{ matrix.arch }}
+          path: target/dist
+          compression-level: 0
+          if-no-files-found: error
+
+  package-windows:
+    needs: package-windows-build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
+        with:
+          pattern: dist-*
+          path: target/dist
+          merge-multiple: true
+      - run: |
+          cargo xtask fetch-deps --target x86_64-pc-windows-msvc
+          for dir in target/dist/*-pc-windows-msvc; do
+            target=$(basename "$dir")
+            cargo xtask sign --target "$target"
+            cargo xtask audit --dist "$dir"
+            cargo xtask package-windows --target "$target"
+          done
+          cargo xtask audit
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        with:
+          name: packages-windows
+          path: target/packages/*/windows/*
+          compression-level: 0
+          if-no-files-found: error
+
+  package-macos:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    timeout-minutes: 300
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rel-macos
+      - run: |
+          command -v nasm || brew install nasm
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            rustup target add "$target"
+            cargo xtask fetch-deps --target "$target"
+            cargo xtask dist --locked --target "$target"
+            cargo xtask audit --dist "target/dist/$target"
+            cargo xtask size-check --target "$target"
+            cargo xtask sign --target "$target"
+          done
+          cargo xtask package-macos
+          cargo xtask audit
+          bash .github/scripts/check-host.sh aarch64-apple-darwin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        with:
+          name: packages-macos
+          path: |
+            target/packages/*/macos/*.dmg*
+            target/packages/*/macos/*.tar.xz*
+          compression-level: 0
+          if-no-files-found: error
+
+  package-linux:
+    if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rel-linux-${{ matrix.os }}
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools rpm
+          bash .github/scripts/linux-build.sh
+          bash .github/scripts/check-host.sh "$(uname -m)-unknown-linux-gnu"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        with:
+          name: packages-linux-${{ runner.arch }}
+          path: |
+            target/packages/*/linux/*
+            target/packages/*/oci/*
+          compression-level: 0
+          if-no-files-found: error
+
+  release:
+    needs: [lint, web, windows, package-windows, package-macos, package-linux]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      is_stable: ${{ steps.meta.outputs.is_stable }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: meta
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["workspace"]["package"]["version"])')
+          tag="$GITHUB_REF_NAME"
+          root="target/packages/${version}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "ROOT=$root" >> "$GITHUB_ENV"
+          if [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "is_stable=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_stable=false" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
+        with:
+          pattern: packages-*
+          path: incoming
+      - name: Collect artifacts and build checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p "$ROOT/collected"
+          find incoming -type f -exec cp -t "$ROOT/collected" {} +
+          cargo xtask fetch-deps --sources
+          cargo xtask release --locked --in "$ROOT/collected" --source
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        id: provenance
+        if: "!github.event.repository.private"
+        with:
+          subject-checksums: ${{ env.ROOT }}/release/SHA256SUMS
+      - name: Build offline bundles
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          PUBLIC_RELEASE: ${{ !github.event.repository.private }}
+        run: |
+          args=(--unattested)
+          if [[ "$PUBLIC_RELEASE" == true ]]; then
+            test -s "$BUNDLE"
+            jq -c . "$BUNDLE" > "$RUNNER_TEMP/attestation.jsonl"
+            args=(--attestation "$RUNNER_TEMP/attestation.jsonl")
+          fi
+          cargo xtask release --locked --in "$ROOT/collected" --in "$ROOT/source" --offline-bundles "${args[@]}"
+          (cd "$ROOT/release" && sha256sum -c SHA256SUMS)
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        if: "!github.event.repository.private"
+        with:
+          subject-path: |
+            ${{ env.ROOT }}/release/*-offline-*
+            ${{ env.ROOT }}/release/SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VER: ${{ steps.meta.outputs.version }}
+        run: |
+          flags=(--latest)
+          if [[ "$TAG" == *-* ]]; then flags=(--prerelease --latest=false); fi
+          sed \
+            -e "s|__TAG__|$TAG|g" \
+            -e "s|__VER__|$VER|g" \
+            -e "s|__REPO__|$GITHUB_REPOSITORY|g" \
+            -e "s|__LIGHTER_REPO__|$LIGHTER_REPOSITORY|g" \
+            > "$RUNNER_TEMP/release-notes.md" <<'EOF'
+          See [CHANGELOG.md](__LIGHTER_REPO__/blob/__TAG__/CHANGELOG.md) and the [installation guide](__LIGHTER_REPO__/blob/__TAG__/docs/INSTALL.md) for checksums, system requirements, and removal instructions.
+
+          ### Downloads
+
+          | Platform | Package | Portable / Container |
+          | --- | --- | --- |
+          | Windows x64 / ARM64 | `Lighter-__VER__-x64.msi`, `Lighter-__VER__-arm64.msi` | `Lighter-__VER__-x64-portable.zip`, `Lighter-__VER__-arm64-portable.zip` |
+          | macOS Universal | `Lighter-__VER__-universal.dmg` | `lighter-__VER__-macos-universal.tar.xz` |
+          | Debian / Ubuntu | `lighter-app___VER__-1_amd64.deb`, `lighter-app___VER__-1_arm64.deb` | `Lighter-__VER__-x86_64.AppImage`, `Lighter-__VER__-aarch64.AppImage` |
+          | Fedora / RHEL / openSUSE | `lighter-app-__VER__-1.x86_64.rpm`, `lighter-app-__VER__-1.aarch64.rpm` | `lighter-__VER__-linux-x86_64.tar.xz`, `lighter-__VER__-linux-aarch64.tar.xz` |
+          | OCI Container | `lighter-__VER__-oci-amd64.tar`, `lighter-__VER__-oci-arm64.tar` | Load with `docker load -i` or `podman load -i` |
+
+          Every asset is listed in `SHA256SUMS` with CycloneDX SBOMs (`*.cdx.json`) and corresponding sources (`lighter-__VER__-src.tar.xz`, `lighter-__VER__-third-party-src.tar.xz`).
+          EOF
+          gh release create "$TAG" --verify-tag --draft --title "Lighter $TAG" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"
+          gh release upload "$TAG" "$ROOT/release/"*
+          gh release edit "$TAG" --draft=false "${flags[@]}"
+
+  publish-apt-rpm-pacman:
+    name: Publish APT, DNF & Pacman repositories
+    needs: release
+    if: needs.release.outputs.is_stable == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: gpg_check
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          if [ -n "$APT_GPG_PRIVATE_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "APT/RPM/Pacman publishing skipped: set APT_GPG_PRIVATE_KEY to publish signed Linux repos." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - id: pages
+        if: steps.gpg_check.outputs.enabled == 'true'
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+      - name: Build signed APT, RPM and Pacman repositories
+        if: steps.gpg_check.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+          VERSION: ${{ needs.release.outputs.version }}
+          PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dpkg-dev apt-utils createrepo-c rpm
+
+          mkdir -p pkg site/apt/pool/main/l/lighter-app \
+            site/apt/dists/stable/main/binary-amd64 \
+            site/apt/dists/stable/main/binary-arm64 \
+            site/rpm site/arch/x86_64 site/arch/aarch64
+
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir pkg \
+            -p "lighter-app_*.deb" -p "lighter-app-*.rpm" \
+            -p "lighter-*-linux-x86_64.tar.xz" -p "lighter-*-linux-aarch64.tar.xz"
+
+          GNUPGHOME="$RUNNER_TEMP/gnupg"
+          export GNUPGHOME
+          mkdir -p "$GNUPGHOME"
+          chmod 700 "$GNUPGHOME"
+
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" > "$RUNNER_TEMP/key.asc"
+          if [ -n "$APT_GPG_PASSPHRASE" ]; then
+            printf '%s' "$APT_GPG_PASSPHRASE" > "$RUNNER_TEMP/passphrase"
+            chmod 600 "$RUNNER_TEMP/passphrase"
+            gpg --batch --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/passphrase" --import "$RUNNER_TEMP/key.asc"
+            gpg_sign=(gpg --batch --yes --pinentry-mode loopback --passphrase-file "$RUNNER_TEMP/passphrase")
+          else
+            gpg --batch --import "$RUNNER_TEMP/key.asc"
+            gpg_sign=(gpg --batch --yes)
+          fi
+
+          key_id=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')
+          test -n "$key_id"
+
+          gpg --export "$key_id" > site/apt/lighter.gpg
+          gpg --armor --export "$key_id" > site/rpm/RPM-GPG-KEY-lighter
+
+          cp pkg/*.deb site/apt/pool/main/l/lighter-app/
+          (
+            cd site/apt
+            for arch in amd64 arm64; do
+              dpkg-scanpackages --multiversion --arch "$arch" pool > "dists/stable/main/binary-$arch/Packages"
+              gzip -9 -k -f "dists/stable/main/binary-$arch/Packages"
+            done
+            apt-ftparchive \
+              -o APT::FTPArchive::Release::Origin="Lighter" \
+              -o APT::FTPArchive::Release::Label="Lighter" \
+              -o APT::FTPArchive::Release::Suite="stable" \
+              -o APT::FTPArchive::Release::Codename="stable" \
+              -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
+              -o APT::FTPArchive::Release::Components="main" \
+              release dists/stable > dists/stable/Release
+            "${gpg_sign[@]}" -abs -u "$key_id" -o dists/stable/Release.gpg dists/stable/Release
+            "${gpg_sign[@]}" --clearsign -u "$key_id" -o dists/stable/InRelease dists/stable/Release
+          )
+
+          cp pkg/*.rpm site/rpm/
+          {
+            echo "%_signature gpg"
+            echo "%_gpg_name $key_id"
+            if [ -n "$APT_GPG_PASSPHRASE" ]; then
+              echo "%__gpg_sign_cmd %{__gpg} gpg --batch --no-verbose --no-armor --pinentry-mode loopback --passphrase-file $RUNNER_TEMP/passphrase -u \"%{_gpg_name}\" -sbo %{__signature_filename} %{__plaintext_filename}"
+            else
+              echo "%__gpg_sign_cmd %{__gpg} gpg --batch --no-verbose --no-armor -u \"%{_gpg_name}\" -sbo %{__signature_filename} %{__plaintext_filename}"
+            fi
+          } > "$HOME/.rpmmacros"
+          rpmsign --addsign site/rpm/*.rpm
+          createrepo_c site/rpm
+          "${gpg_sign[@]}" --armor --detach-sign -u "$key_id" \
+            -o site/rpm/repodata/repomd.xml.asc site/rpm/repodata/repomd.xml
+
+          owner_lower=$(printf '%s' "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          repo_name="${GITHUB_REPOSITORY#*/}"
+          base_url="${PAGES_BASE_URL:-https://${owner_lower}.github.io/${repo_name}}"
+          base_url="${base_url%/}"
+          base_url="${base_url#https://}"
+          base_url="https://${base_url#http://}"
+
+          cat > site/rpm/lighter-app.repo <<EOF
+          [lighter-app]
+          name=Lighter
+          baseurl=${base_url}/rpm
+          enabled=1
+          gpgcheck=1
+          repo_gpgcheck=1
+          gpgkey=${base_url}/rpm/RPM-GPG-KEY-lighter
+          EOF
+
+          gpg --armor --export "$key_id" > site/arch/lighter.gpg
+          printf '%s\n' "$key_id" > site/arch/key-fingerprint.txt
+          for arch in x86_64 aarch64; do
+            arch_dir="$RUNNER_TEMP/arch-$arch"
+            rm -rf "$arch_dir"
+            mkdir -p "$arch_dir"
+            cp packaging/arch/PKGBUILD-bin "$arch_dir/PKGBUILD"
+            sed -i "s/^pkgver=.*/pkgver=${VERSION}/" "$arch_dir/PKGBUILD"
+            sed -i "s/^pkgrel=.*/pkgrel=1/" "$arch_dir/PKGBUILD"
+            sed -i "s|^source_x86_64=.*|source_x86_64=('lighter-${VERSION}-linux-x86_64.tar.xz')|" "$arch_dir/PKGBUILD"
+            sed -i "s|^source_aarch64=.*|source_aarch64=('lighter-${VERSION}-linux-aarch64.tar.xz')|" "$arch_dir/PKGBUILD"
+            cp "pkg/lighter-${VERSION}-linux-${arch}.tar.xz" "$arch_dir/"
+            cat > "$arch_dir/build-pkg.sh" <<'ARCHSCRIPT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          useradd -m b
+          chown -R b:b /build
+          cp /etc/makepkg.conf /tmp/makepkg.conf
+          sed -i "s/^CARCH=.*/CARCH=\"${TARGET_ARCH}\"/" /tmp/makepkg.conf
+          su b -c 'cd /build && makepkg --config /tmp/makepkg.conf --nodeps --skipchecksums --ignorearch'
+          ARCHSCRIPT
+            chmod 755 "$arch_dir/build-pkg.sh"
+            chmod 777 "$arch_dir"
+            docker run --rm -e "TARGET_ARCH=${arch}" -v "$arch_dir:/build" -w /build archlinux:base-devel /build/build-pkg.sh
+            cp "$arch_dir"/lighter-app-bin-*.pkg.tar.zst "site/arch/${arch}/"
+            for pkg_file in "site/arch/${arch}"/*.pkg.tar.zst; do
+              "${gpg_sign[@]}" --detach-sign -u "$key_id" -o "${pkg_file}.sig" "$pkg_file"
+            done
+            docker run --rm -v "$PWD/site/arch/${arch}:/repo" archlinux:base-devel \
+              bash -c 'repo-add /repo/lighter.db.tar.gz /repo/*.pkg.tar.zst'
+            "${gpg_sign[@]}" --detach-sign -u "$key_id" -o "site/arch/${arch}/lighter.db.tar.gz.sig" "site/arch/${arch}/lighter.db.tar.gz"
+            "${gpg_sign[@]}" --detach-sign -u "$key_id" -o "site/arch/${arch}/lighter.files.tar.gz.sig" "site/arch/${arch}/lighter.files.tar.gz"
+            rm -f "site/arch/${arch}/lighter.db" "site/arch/${arch}/lighter.files"
+            cp "site/arch/${arch}/lighter.db.tar.gz" "site/arch/${arch}/lighter.db"
+            cp "site/arch/${arch}/lighter.db.tar.gz.sig" "site/arch/${arch}/lighter.db.sig"
+            cp "site/arch/${arch}/lighter.files.tar.gz" "site/arch/${arch}/lighter.files"
+            cp "site/arch/${arch}/lighter.files.tar.gz.sig" "site/arch/${arch}/lighter.files.sig"
+          done
+
+          cat > site/index.html <<EOF
+          <!doctype html>
+          <meta charset="utf-8">
+          <meta http-equiv="refresh" content="0; url=https://github.com/${GITHUB_REPOSITORY}">
+          <title>Lighter Package Repository</title>
+          <p>Package repository for <a href="https://github.com/${GITHUB_REPOSITORY}">Lighter</a>.</p>
+          EOF
+      - if: steps.gpg_check.outputs.enabled == 'true'
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+        with:
+          path: site
+      - id: deployment
+        if: steps.gpg_check.outputs.enabled == 'true'
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+
+  publish-homebrew:
+    needs: release
+    if: needs.release.outputs.is_stable == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: tap_check
+        env:
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          if [ -n "$HOMEBREW_TAP_DEPLOY_KEY" ] || [ -n "$HOMEBREW_TAP_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Homebrew publishing skipped: set HOMEBREW_TAP_DEPLOY_KEY or HOMEBREW_TAP_TOKEN." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Update Homebrew tap cask
+        if: steps.tap_check.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+          VERSION: ${{ needs.release.outputs.version }}
+          HOMEBREW_TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP" -p SHA256SUMS
+          dmg_sha=$(awk -v f="Lighter-$VERSION-universal.dmg" '{name=$2; sub(/^\*/, "", name); if (name==f) {print $1; exit}}' "$RUNNER_TEMP/SHA256SUMS")
+          test -n "$dmg_sha"
+
+          tap_dir="$RUNNER_TEMP/homebrew-tap"
+          if [ -n "$HOMEBREW_TAP_DEPLOY_KEY" ]; then
+            mkdir -p "$HOME/.ssh"
+            chmod 700 "$HOME/.ssh"
+            printf '%s\n' "$HOMEBREW_TAP_DEPLOY_KEY" > "$HOME/.ssh/homebrew_tap_key"
+            chmod 600 "$HOME/.ssh/homebrew_tap_key"
+            ssh-keyscan -H github.com >> "$HOME/.ssh/known_hosts"
+            export GIT_SSH_COMMAND="ssh -i $HOME/.ssh/homebrew_tap_key -o IdentitiesOnly=yes"
+            git clone "git@github.com:${GITHUB_REPOSITORY_OWNER}/homebrew-tap.git" "$tap_dir"
+          else
+            git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/${GITHUB_REPOSITORY_OWNER}/homebrew-tap.git" "$tap_dir"
+          fi
+          mkdir -p "$tap_dir/Casks"
+          cp packaging/homebrew/Casks/lighter.rb "$tap_dir/Casks/lighter.rb"
+          sed -i "s/version \".*\"/version \"${VERSION}\"/" "$tap_dir/Casks/lighter.rb"
+          sed -i "s/sha256 .*/sha256 \"${dmg_sha}\"/" "$tap_dir/Casks/lighter.rb"
+
+          cd "$tap_dir"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Casks/lighter.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "Update lighter to ${VERSION}"
+            git push origin HEAD:main
+          fi
+
+  publish-scoop:
+    needs: release
+    if: needs.release.outputs.is_stable == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Update Scoop manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP" -p SHA256SUMS
+          export VERSION
+          export SUMS_FILE="$RUNNER_TEMP/SHA256SUMS"
+          export REPO="$GITHUB_REPOSITORY"
+          python3 - <<'PY'
+          import json, os, pathlib
+
+          ver = os.environ["VERSION"]
+          repo = os.environ["REPO"]
+          sums = {}
+          for line in pathlib.Path(os.environ["SUMS_FILE"]).read_text(encoding="utf-8").splitlines():
+              parts = line.split(None, 1)
+              if len(parts) == 2:
+                  sums[parts[1].lstrip("*")] = parts[0]
+
+          x64 = f"Lighter-{ver}-x64-portable.zip"
+          arm64 = f"Lighter-{ver}-arm64-portable.zip"
+          path = pathlib.Path("packaging/scoop/lighter.json")
+          data = json.loads(path.read_text(encoding="utf-8"))
+          data["version"] = ver
+          data["architecture"]["64bit"]["url"] = f"https://github.com/{repo}/releases/download/v{ver}/{x64}"
+          data["architecture"]["64bit"]["hash"] = sums[x64]
+          data["architecture"]["arm64"]["url"] = f"https://github.com/{repo}/releases/download/v{ver}/{arm64}"
+          data["architecture"]["arm64"]["hash"] = sums[arm64]
+          path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add packaging/scoop/lighter.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Update Scoop manifest to ${VERSION} [skip ci]"
+            git push origin HEAD:main
+          fi
+
+  publish-winget:
+    needs: release
+    if: needs.release.outputs.is_stable == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - id: winget_check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+        run: |
+          if [ -z "$WINGET_TOKEN" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Winget publishing skipped: set WINGET_TOKEN to submit 416rehman.Lighter to winget-pkgs." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          if gh api "repos/microsoft/winget-pkgs/contents/manifests/4/416rehman/Lighter" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Submit initial manifest PR to winget-pkgs
+        if: steps.winget_check.outputs.enabled == 'true' && steps.winget_check.outputs.exists == 'false'
+        env:
+          RELEASE_GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          TAG: ${{ needs.release.outputs.tag }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER}"
+          branch="416rehman.Lighter-${VERSION}"
+          existing_pr=$(gh pr list --repo microsoft/winget-pkgs --head "${owner}:${branch}" --state open --json url --jq '.[0].url // empty')
+          if [ -n "$existing_pr" ]; then
+            echo "Winget PR already open: $existing_pr" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          sudo apt-get update
+          sudo apt-get install -y msitools
+
+          mkdir -p "$RUNNER_TEMP/msi"
+          GH_TOKEN="$RELEASE_GH_TOKEN" gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/msi" \
+            -p SHA256SUMS -p "Lighter-${VERSION}-x64.msi" -p "Lighter-${VERSION}-arm64.msi"
+
+          x64_sha=$(awk -v f="Lighter-${VERSION}-x64.msi" '{name=$2; sub(/^\*/, "", name); if (name==f) {print toupper($1); exit}}' "$RUNNER_TEMP/msi/SHA256SUMS")
+          arm_sha=$(awk -v f="Lighter-${VERSION}-arm64.msi" '{name=$2; sub(/^\*/, "", name); if (name==f) {print toupper($1); exit}}' "$RUNNER_TEMP/msi/SHA256SUMS")
+          x64_code=$(msiinfo export "$RUNNER_TEMP/msi/Lighter-${VERSION}-x64.msi" Property | awk -F'\t' '$1=="ProductCode" {print $2; exit}' | tr -d '\r')
+          arm_code=$(msiinfo export "$RUNNER_TEMP/msi/Lighter-${VERSION}-arm64.msi" Property | awk -F'\t' '$1=="ProductCode" {print $2; exit}' | tr -d '\r')
+          test -n "$x64_sha" && test -n "$arm_sha" && test -n "$x64_code" && test -n "$arm_code"
+
+          gh repo sync "${owner}/winget-pkgs" --branch master || true
+          pkgs_dir="$RUNNER_TEMP/winget-pkgs"
+          git clone --depth=1 --branch master "https://x-access-token:${WINGET_TOKEN}@github.com/${owner}/winget-pkgs.git" "$pkgs_dir"
+          cd "$pkgs_dir"
+          git checkout -B "$branch"
+
+          manifest_dir="manifests/4/416rehman/Lighter/${VERSION}"
+          mkdir -p "$manifest_dir"
+          export MANIFEST_DIR="$manifest_dir" VERSION TAG REPO="$GITHUB_REPOSITORY" \
+            X64_SHA="$x64_sha" ARM_SHA="$arm_sha" X64_CODE="$x64_code" ARM_CODE="$arm_code"
+
+          python3 - <<'PY'
+          import datetime, os, pathlib
+
+          ver = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          out = pathlib.Path(os.environ["MANIFEST_DIR"])
+          today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+
+          (out / "416rehman.Lighter.yaml").write_text(
+              "# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.9.0.schema.json\n\n"
+              "PackageIdentifier: 416rehman.Lighter\n"
+              f"PackageVersion: {ver}\n"
+              "DefaultLocale: en-US\n"
+              "ManifestType: version\n"
+              "ManifestVersion: 1.9.0\n",
+              encoding="utf-8",
+          )
+
+          (out / "416rehman.Lighter.locale.en-US.yaml").write_text(
+              "# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json\n\n"
+              "PackageIdentifier: 416rehman.Lighter\n"
+              f"PackageVersion: {ver}\n"
+              "PackageLocale: en-US\n"
+              "Publisher: The Lighter Authors\n"
+              f"PublisherUrl: https://github.com/{repo}\n"
+              f"PublisherSupportUrl: https://github.com/{repo}/issues\n"
+              "PackageName: Lighter\n"
+              f"PackageUrl: https://github.com/{repo}\n"
+              "License: MIT OR Apache-2.0\n"
+              f"LicenseUrl: https://github.com/{repo}/blob/{tag}/LICENSE-APACHE\n"
+              "ShortDescription: Lightweight offline compression, format conversion, trimming, and PDF page tools for 136 file types.\n"
+              "Tags:\n"
+              "- compression\n"
+              "- image-compression\n"
+              "- video-compression\n"
+              "- pdf\n"
+              "- converter\n"
+              "ManifestType: defaultLocale\n"
+              "ManifestVersion: 1.9.0\n",
+              encoding="utf-8",
+          )
+
+          def installer_entry(arch, scope, url, sha, code):
+              lines = [
+                  f"- Architecture: {arch}",
+                  f"  Scope: {scope}",
+                  f"  InstallerUrl: {url}",
+                  f"  InstallerSha256: {sha}",
+              ]
+              if scope == "machine":
+                  lines.extend(["  InstallerSwitches:", "    Custom: ALLUSERS=1"])
+              lines.extend([
+                  f"  ProductCode: '{code}'",
+                  "  AppsAndFeaturesEntries:",
+                  "  - DisplayName: Lighter",
+                  "    Publisher: The Lighter Authors",
+                  f"    DisplayVersion: {ver}",
+                  f"    ProductCode: '{code}'",
+                  "    UpgradeCode: '{5FFBB46D-C30A-4AA0-87B6-5C54556033DE}'",
+              ])
+              return "\n".join(lines)
+
+          x64_url = f"https://github.com/{repo}/releases/download/{tag}/Lighter-{ver}-x64.msi"
+          arm_url = f"https://github.com/{repo}/releases/download/{tag}/Lighter-{ver}-arm64.msi"
+          installers = "\n".join([
+              installer_entry("x64", "user", x64_url, os.environ["X64_SHA"], os.environ["X64_CODE"]),
+              installer_entry("x64", "machine", x64_url, os.environ["X64_SHA"], os.environ["X64_CODE"]),
+              installer_entry("arm64", "user", arm_url, os.environ["ARM_SHA"], os.environ["ARM_CODE"]),
+              installer_entry("arm64", "machine", arm_url, os.environ["ARM_SHA"], os.environ["ARM_CODE"]),
+          ])
+
+          (out / "416rehman.Lighter.installer.yaml").write_text(
+              "# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json\n\n"
+              "PackageIdentifier: 416rehman.Lighter\n"
+              f"PackageVersion: {ver}\n"
+              "InstallerLocale: en-US\n"
+              "MinimumOSVersion: 10.0.17763.0\n"
+              "InstallerType: wix\n"
+              "UpgradeBehavior: install\n"
+              "Commands:\n"
+              "- lighter\n"
+              f"ReleaseDate: {today}\n"
+              "Installers:\n"
+              f"{installers}\n"
+              "ManifestType: installer\n"
+              "ManifestVersion: 1.9.0\n",
+              encoding="utf-8",
+          )
+          PY
+
+          git config user.name "${owner}"
+          git config user.email "${owner}@users.noreply.github.com"
+          git add "$manifest_dir"
+          git commit -m "New package: 416rehman.Lighter version ${VERSION}"
+          git push --force origin "$branch"
+          pr_url=$(gh pr create --repo microsoft/winget-pkgs --base master --head "${owner}:${branch}" \
+            --title "New package: 416rehman.Lighter version ${VERSION}" \
+            --body "Initial Winget package submission for [Lighter ${VERSION}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}).")
+          echo "Opened initial Winget PR: $pr_url" >> "$GITHUB_STEP_SUMMARY"
+      - name: Update existing manifest in winget-pkgs
+        if: steps.winget_check.outputs.enabled == 'true' && steps.winget_check.outputs.exists == 'true'
+        uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+        with:
+          identifier: 416rehman.Lighter
+          installers-regex: '^Lighter-.*-(x64|arm64)\.msi$'
+          release-tag: ${{ needs.release.outputs.tag }}
+          token: ${{ secrets.WINGET_TOKEN }}

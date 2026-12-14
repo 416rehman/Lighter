@@ -86,6 +86,11 @@ pub mod color {
     pub const ACTIVE_FRONTIER: Rgba = Rgba::hex(0xFAFAFA);
     pub const MATTE_FILL: Rgba = Rgba::hex(0x1C1C1E);
     pub const BLACK: Rgba = Rgba::hex(0x000000);
+    pub const HOVER_FILL: Rgba = PRIMARY_INK.with_alpha(0.08);
+    pub const PRESS_FILL: Rgba = PRIMARY_INK.with_alpha(0.14);
+    pub const DANGER_INK: Rgba = Rgba::hex(0xFF6B6B);
+    pub const DANGER_FILL: Rgba = Rgba::hex(0xEF4444).with_alpha(0.18);
+    pub const DANGER_PRESS_FILL: Rgba = Rgba::hex(0xEF4444).with_alpha(0.28);
 }
 
 /// Opacity of non-selected groups/tiles while the compartment is open.

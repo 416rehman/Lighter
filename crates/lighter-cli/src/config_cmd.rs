@@ -2,11 +2,14 @@
 //! same schema as the flags.
 //!
 //! Keys are written the way flags are: `intensity`, `images.format`, `png.level` (or
-//! `codec.png.level`), plus `shell.mode`, `shell.submenu` and `performance.*`.
+//! `codec.png.level`), plus `shell.*`, `output.*` and `performance.*`.
 
 use clap::ArgMatches;
 use lighter_core::cascade::{Scope, Tier};
-use lighter_core::config::{ConfigScope, PerformanceSettings, ShellMode, ShellSettings, find_def};
+use lighter_core::config::{
+    ConfigScope, OutputSettings, PerformanceSettings, ShellAction, ShellMode, ShellSettings, find_def,
+    normalize_name_pattern,
+};
 use lighter_core::session::Engine;
 use lighter_plugin_sdk::common::shell;
 use lighter_plugin_sdk::{ParamDef, ParamKind, ParamValue, bytesize};
@@ -16,6 +19,8 @@ use crate::Exit;
 use crate::console::{Stream, Style, stdout_is_terminal};
 use crate::engine::Loaded;
 
+const SHELL_KEYS: &str = "mode, submenu, video-action, image-action, doc-action, audio-action";
+const OUTPUT_KEYS: &str = "auto-start, name, suffix, folder, preserve-timestamps";
 const PERFORMANCE_KEYS: &str = "eco-on-battery, hw-video-sessions, workers";
 
 /// A setting named on the command line.
@@ -24,6 +29,14 @@ enum Key {
     Param { scope: Scope, config_scope: ConfigScope, def: ParamDef },
     ShellMode,
     ShellSubmenu,
+    ShellVideoAction,
+    ShellImageAction,
+    ShellDocAction,
+    ShellAudioAction,
+    OutputAutoStart,
+    OutputSuffix,
+    OutputFolder,
+    OutputPreserveTimestamps,
     EcoOnBattery,
     HwVideoSessions,
     Workers,
@@ -35,10 +48,19 @@ fn parse_key(text: &str, schema: &SchemaDoc, registry: &Registry) -> Result<Key,
     match normalized.as_str() {
         "shell.mode" => return Ok(Key::ShellMode),
         "shell.submenu" => return Ok(Key::ShellSubmenu),
+        "shell.video_action" => return Ok(Key::ShellVideoAction),
+        "shell.image_action" => return Ok(Key::ShellImageAction),
+        "shell.doc_action" => return Ok(Key::ShellDocAction),
+        "shell.audio_action" => return Ok(Key::ShellAudioAction),
+        "output.auto_start" => return Ok(Key::OutputAutoStart),
+        "output.name" | "output.suffix" => return Ok(Key::OutputSuffix),
+        "output.folder" => return Ok(Key::OutputFolder),
+        "output.preserve_timestamps" => return Ok(Key::OutputPreserveTimestamps),
         "performance.eco_on_battery" => return Ok(Key::EcoOnBattery),
         "performance.hw_video_sessions" => return Ok(Key::HwVideoSessions),
         "performance.workers" => return Ok(Key::Workers),
-        s if s.starts_with("shell.") => return Err(format!("unknown setting {text}; shell has mode and submenu")),
+        s if s.starts_with("shell.") => return Err(format!("unknown setting {text}; shell has {SHELL_KEYS}")),
+        s if s.starts_with("output.") => return Err(format!("unknown setting {text}; output has {OUTPUT_KEYS}")),
         s if s.starts_with("performance.") => {
             return Err(format!("unknown setting {text}; performance has {PERFORMANCE_KEYS}"));
         }
@@ -185,6 +207,16 @@ fn get(engine: &Engine, schema: &SchemaDoc, key: &str, style: &Style) -> Result<
         }
         Key::ShellMode => format!("shell.mode = {}", engine.shell_settings().mode.as_str()),
         Key::ShellSubmenu => format!("shell.submenu = {}", on_off(engine.shell_settings().submenu)),
+        Key::ShellVideoAction => format!("shell.video-action = {}", engine.shell_settings().video_action.as_str()),
+        Key::ShellImageAction => format!("shell.image-action = {}", engine.shell_settings().image_action.as_str()),
+        Key::ShellDocAction => format!("shell.doc-action = {}", engine.shell_settings().doc_action.as_str()),
+        Key::ShellAudioAction => format!("shell.audio-action = {}", engine.shell_settings().audio_action.as_str()),
+        Key::OutputAutoStart => format!("output.auto-start = {}", on_off(engine.output_settings().auto_start)),
+        Key::OutputSuffix => format!("output.suffix = {:?}", engine.output_settings().suffix),
+        Key::OutputFolder => format!("output.folder = {:?}", engine.output_settings().folder),
+        Key::OutputPreserveTimestamps => {
+            format!("output.preserve-timestamps = {}", on_off(engine.output_settings().preserve_timestamps))
+        }
         Key::EcoOnBattery => format!("performance.eco-on-battery = {}", on_off(engine.performance().eco_on_battery)),
         Key::HwVideoSessions => format!("performance.hw-video-sessions = {}", engine.performance().hw_video_sessions),
         Key::Workers => format!("performance.workers = {}", workers_text(engine.performance().workers)),
@@ -212,6 +244,32 @@ fn list(engine: &Engine, schema: &SchemaDoc, style: &Style) -> Result<(), String
     if shell_now.submenu != shell_default.submenu {
         lines.push(format!("shell.submenu = {}", on_off(shell_now.submenu)));
     }
+    if shell_now.video_action != shell_default.video_action {
+        lines.push(format!("shell.video-action = {}", shell_now.video_action.as_str()));
+    }
+    if shell_now.image_action != shell_default.image_action {
+        lines.push(format!("shell.image-action = {}", shell_now.image_action.as_str()));
+    }
+    if shell_now.doc_action != shell_default.doc_action {
+        lines.push(format!("shell.doc-action = {}", shell_now.doc_action.as_str()));
+    }
+    if shell_now.audio_action != shell_default.audio_action {
+        lines.push(format!("shell.audio-action = {}", shell_now.audio_action.as_str()));
+    }
+    let out = engine.output_settings();
+    let out_default = OutputSettings::default();
+    if out.auto_start != out_default.auto_start {
+        lines.push(format!("output.auto-start = {}", on_off(out.auto_start)));
+    }
+    if out.suffix != out_default.suffix {
+        lines.push(format!("output.suffix = {:?}", out.suffix));
+    }
+    if out.folder != out_default.folder {
+        lines.push(format!("output.folder = {:?}", out.folder));
+    }
+    if out.preserve_timestamps != out_default.preserve_timestamps {
+        lines.push(format!("output.preserve-timestamps = {}", on_off(out.preserve_timestamps)));
+    }
     let perf = engine.performance();
     let perf_default = PerformanceSettings::default();
     if perf.eco_on_battery != perf_default.eco_on_battery {
@@ -234,6 +292,13 @@ fn list(engine: &Engine, schema: &SchemaDoc, style: &Style) -> Result<(), String
         }
     }
     Ok(())
+}
+
+fn parse_shell_action(opts: &[ShellAction], value: &str) -> Result<ShellAction, String> {
+    ShellAction::parse_for(opts, value).ok_or_else(|| {
+        let valid = opts.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", ");
+        format!("expected one of: {valid}, not {value:?}")
+    })
 }
 
 fn parse_bool(def: &ParamDef, value: &str) -> Result<bool, String> {
@@ -260,6 +325,62 @@ fn set(engine: &Engine, schema: &SchemaDoc, key: &str, value: &str) -> Result<()
             let submenu = parse_bool(&shell::SUBMENU, value)?;
             engine.set_shell_settings(ShellSettings { submenu, ..engine.shell_settings() });
             format!("shell.submenu = {}", on_off(submenu))
+        }
+        Key::ShellVideoAction => {
+            let video_action = parse_shell_action(&shell::VIDEO_ACTIONS, value)?;
+            engine.set_shell_settings(ShellSettings { video_action, ..engine.shell_settings() });
+            format!("shell.video-action = {}", video_action.as_str())
+        }
+        Key::ShellImageAction => {
+            let image_action = parse_shell_action(&shell::IMAGE_ACTIONS, value)?;
+            engine.set_shell_settings(ShellSettings { image_action, ..engine.shell_settings() });
+            format!("shell.image-action = {}", image_action.as_str())
+        }
+        Key::ShellDocAction => {
+            let doc_action = parse_shell_action(&shell::DOC_ACTIONS, value)?;
+            engine.set_shell_settings(ShellSettings { doc_action, ..engine.shell_settings() });
+            format!("shell.doc-action = {}", doc_action.as_str())
+        }
+        Key::ShellAudioAction => {
+            let audio_action = parse_shell_action(&shell::AUDIO_ACTIONS, value)?;
+            engine.set_shell_settings(ShellSettings { audio_action, ..engine.shell_settings() });
+            format!("shell.audio-action = {}", audio_action.as_str())
+        }
+        Key::OutputAutoStart => {
+            let def = ParamDef::new("auto_start", "AUTO START", ParamKind::Bool { default: true });
+            let auto_start = parse_bool(&def, value)?;
+            engine
+                .set_output_settings(OutputSettings { auto_start, ..engine.output_settings() })
+                .map_err(|e| e.to_string())?;
+            format!("output.auto-start = {}", on_off(auto_start))
+        }
+        Key::OutputSuffix => {
+            let suffix = normalize_name_pattern(value)?;
+            engine
+                .set_output_settings(OutputSettings { suffix: suffix.clone(), ..engine.output_settings() })
+                .map_err(|e| e.to_string())?;
+            format!("output.suffix = {suffix:?}")
+        }
+        Key::OutputFolder => {
+            let folder = value.trim().to_owned();
+            engine
+                .set_output_settings(OutputSettings { folder: folder.clone(), ..engine.output_settings() })
+                .map_err(|e| e.to_string())?;
+            format!("output.folder = {folder:?}")
+        }
+        Key::OutputPreserveTimestamps => {
+            let preserve_timestamps = match value.trim().to_ascii_lowercase().as_str() {
+                "original" => true,
+                "new" => false,
+                _ => {
+                    let def = ParamDef::new("preserve_timestamps", "FILE DATES", ParamKind::Bool { default: false });
+                    parse_bool(&def, value)?
+                }
+            };
+            engine
+                .set_output_settings(OutputSettings { preserve_timestamps, ..engine.output_settings() })
+                .map_err(|e| e.to_string())?;
+            format!("output.preserve-timestamps = {}", on_off(preserve_timestamps))
         }
         Key::EcoOnBattery => {
             let def = ParamDef::new("eco_on_battery", "ECO", ParamKind::Bool { default: true });
@@ -307,6 +428,50 @@ fn reset(engine: &Engine, schema: &SchemaDoc, key: &str, style: &Style) -> Resul
         }
         Key::ShellSubmenu => engine
             .set_shell_settings(ShellSettings { submenu: ShellSettings::default().submenu, ..engine.shell_settings() }),
+        Key::ShellVideoAction => {
+            engine.set_shell_settings(ShellSettings { video_action: ShellAction::default(), ..engine.shell_settings() })
+        }
+        Key::ShellImageAction => {
+            engine.set_shell_settings(ShellSettings { image_action: ShellAction::default(), ..engine.shell_settings() })
+        }
+        Key::ShellDocAction => {
+            engine.set_shell_settings(ShellSettings { doc_action: ShellAction::default(), ..engine.shell_settings() })
+        }
+        Key::ShellAudioAction => {
+            engine.set_shell_settings(ShellSettings { audio_action: ShellAction::default(), ..engine.shell_settings() })
+        }
+        Key::OutputAutoStart => {
+            engine
+                .set_output_settings(OutputSettings {
+                    auto_start: OutputSettings::default().auto_start,
+                    ..engine.output_settings()
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        Key::OutputSuffix => {
+            engine
+                .set_output_settings(OutputSettings {
+                    suffix: OutputSettings::default().suffix,
+                    ..engine.output_settings()
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        Key::OutputFolder => {
+            engine
+                .set_output_settings(OutputSettings {
+                    folder: OutputSettings::default().folder,
+                    ..engine.output_settings()
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        Key::OutputPreserveTimestamps => {
+            engine
+                .set_output_settings(OutputSettings {
+                    preserve_timestamps: OutputSettings::default().preserve_timestamps,
+                    ..engine.output_settings()
+                })
+                .map_err(|e| e.to_string())?;
+        }
         Key::EcoOnBattery => engine.set_performance(PerformanceSettings {
             eco_on_battery: PerformanceSettings::default().eco_on_battery,
             ..engine.performance()
@@ -330,6 +495,7 @@ fn reset_all(engine: &Engine) -> Result<(), String> {
         engine.reset_global(Scope::Codec(c.index), None);
     }
     engine.set_shell_settings(ShellSettings::default());
+    engine.set_output_settings(OutputSettings::default()).map_err(|e| e.to_string())?;
     engine.set_performance(PerformanceSettings::default());
     engine.save_global().map_err(|e| e.to_string())?;
     println!("Every setting is back to its default");

@@ -9,7 +9,9 @@ use lighter_plugin_sdk::CodecError;
 use super::{Ctx, Produced, file_len, over_target};
 use crate::{ffmpeg, gate, plan};
 
-const MAX_DURATION_US: u64 = 30_000_000;
+const MAX_DURATION_US: u64 = 600_000_000;
+const MAX_GIF_FRAMES_BALANCED: u64 = 600;
+const MAX_GIF_FRAMES_AGGRESSIVE: u64 = 375;
 
 /// GIF records delays in hundredths of a second. Distribute whole frames across the
 /// requested interval and give the last frame its own delay to avoid drift at the loop.
@@ -25,10 +27,12 @@ impl Timing {
             return Err(CodecError::Unsupported("GIF export needs a known video duration.".into()));
         };
         if us > MAX_DURATION_US {
-            return Err(CodecError::LimitExceeded("Use Trim to select 30 seconds or less for a GIF.".into()));
+            return Err(CodecError::LimitExceeded("Use Trim to select 10 minutes or less for a GIF.".into()));
         }
         let ticks = (us + 5000) / 10_000;
-        let max_frames = ticks / if aggressive { 8 } else { 5 }; // 12.5 or 20 fps
+        let step = if aggressive { 8 } else { 5 }; // 12.5 or 20 fps up to 30 s
+        let cap = if aggressive { MAX_GIF_FRAMES_AGGRESSIVE } else { MAX_GIF_FRAMES_BALANCED };
+        let max_frames = (ticks / step).min(cap);
         if max_frames < 2 {
             return Err(CodecError::Unsupported("Select a longer clip for an animated GIF.".into()));
         }
@@ -49,9 +53,6 @@ fn fit((w, h): (u32, u32), edge: u32) -> (u32, u32) {
 
 impl Ctx<'_> {
     pub(super) fn animated_gif(&self) -> Result<Produced, CodecError> {
-        if self.settings.lossless() {
-            return Err(CodecError::Unsupported("GIF reduces colors. Choose Balanced or Aggressive.".into()));
-        }
         let (index, video) = self
             .info
             .primary_video()
@@ -65,7 +66,14 @@ impl Ctx<'_> {
         let aggressive = self.settings.thorough();
         let timing = Timing::new(self.info.duration_us, video.fps(), aggressive)?;
         let original = video.display_size();
-        let mut size = fit(original, if aggressive { 480 } else { 640 });
+        let edge = if self.settings.lossless() {
+            960
+        } else if aggressive {
+            480
+        } else {
+            640
+        };
+        let mut size = fit(original, edge);
         let palette = self.scratch.join("lighter-gif-palette.png");
         let path = self.output_path("gif");
         let _cpu = gate::software().acquire(self.job)?;
@@ -166,7 +174,9 @@ mod tests {
         assert_eq!((compact.frames, compact.last_delay()), (375, 8));
         let slow = Timing::new(Some(1_000_000), Some(6.0), false).unwrap();
         assert_eq!((slow.frames, slow.last_delay()), (6, 17));
-        assert!(Timing::new(Some(30_000_001), None, false).is_err());
+        let capped = Timing::new(Some(60_000_000), None, false).unwrap();
+        assert_eq!(capped.frames, MAX_GIF_FRAMES_BALANCED);
+        assert!(Timing::new(Some(600_000_001), None, false).is_err());
         assert!(Timing::new(None, None, false).is_err());
     }
 }

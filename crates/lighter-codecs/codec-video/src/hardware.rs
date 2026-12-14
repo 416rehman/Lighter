@@ -414,9 +414,6 @@ impl HwEncoder {
     pub(crate) fn options(&self, ten_bit: bool, rate: Rate, gop: u32) -> Vec<(&'static str, String)> {
         let mut o: Vec<(&'static str, String)> = vec![("c", self.name())];
         let family = self.family;
-        let qp_scale = |crf: u8| if family == Family::Av1 { av1_crf(crf).min(51) } else { crf };
-        // Constant-QP modes take AV1's 0-255 quantizer index rather than a 0-51 QP.
-        let qindex = |crf: u8| if family == Family::Av1 { av1_qindex(crf) } else { u32::from(crf) };
         let bitrate = |o: &mut Vec<(&'static str, String)>, average: u64, max: u64, buffer: u64| {
             o.push(("b", average.to_string()));
             o.push(("maxrate", max.to_string()));
@@ -427,12 +424,12 @@ impl HwEncoder {
                 match self.variant {
                     0 => {
                         o.extend([
-                            ("preset", "p6".into()),
+                            ("preset", "p7".into()),
                             ("tune", "hq".into()),
                             ("spatial-aq", "1".into()),
                             ("temporal-aq", "1".into()),
                             ("rc-lookahead", "32".into()),
-                            ("multipass", if matches!(rate, Rate::Quality(_)) { "qres" } else { "fullres" }.into()),
+                            ("multipass", "fullres".into()),
                         ]);
                         if family != Family::Av1 {
                             o.push(("b_ref_mode", "middle".into()));
@@ -448,7 +445,9 @@ impl HwEncoder {
                 }
                 o.push(("rc", "vbr".into()));
                 match rate {
-                    Rate::Quality(crf) => o.extend([("cq", qp_scale(crf).to_string()), ("b", "0".into())]),
+                    Rate::Quality(crf) => {
+                        o.extend([("cq", hw_qp(self.vendor, family, crf).to_string()), ("b", "0".into())])
+                    }
                     Rate::Bitrate { average, max, buffer } => bitrate(&mut o, average, max, buffer),
                 }
                 match (family, ten_bit) {
@@ -461,8 +460,8 @@ impl HwEncoder {
                 o.push(("preset", if self.variant == 0 { "slower" } else { "medium" }.into()));
                 match (rate, self.variant) {
                     // ICQ; older iGPUs lack it for some codecs and get constant QP instead.
-                    (Rate::Quality(crf), 0) => o.push(("global_quality", qp_scale(crf).to_string())),
-                    (Rate::Quality(crf), _) => o.push(("q", qindex(crf).to_string())),
+                    (Rate::Quality(crf), 0) => o.push(("global_quality", hw_qp(self.vendor, family, crf).to_string())),
+                    (Rate::Quality(crf), _) => o.push(("q", hw_qindex(self.vendor, family, crf).to_string())),
                     (Rate::Bitrate { average, max, buffer }, _) => bitrate(&mut o, average, max, buffer),
                 }
                 if family == Family::Hevc && ten_bit {
@@ -477,10 +476,13 @@ impl HwEncoder {
                 match (rate, self.variant) {
                     (Rate::Quality(crf), 0 | 1) => {
                         // AMF's QVBR level runs 1-51 with higher meaning better.
-                        o.extend([("rc", "qvbr".into()), ("qvbr_quality_level", (52 - crf.min(51)).to_string())]);
+                        o.extend([
+                            ("rc", "qvbr".into()),
+                            ("qvbr_quality_level", (52 - hw_qp(self.vendor, family, crf)).to_string()),
+                        ]);
                     }
                     (Rate::Quality(crf), _) => {
-                        let q = qindex(crf).to_string();
+                        let q = hw_qindex(self.vendor, family, crf).to_string();
                         o.extend([("rc", "cqp".into()), ("qp_i", q.clone()), ("qp_p", q)]);
                     }
                     (Rate::Bitrate { average, max, buffer }, _) => {
@@ -510,7 +512,10 @@ impl HwEncoder {
                 match (rate, self.variant) {
                     (Rate::Quality(crf), variant) => {
                         let mode = if variant == 0 { "ICQ" } else { "CQP" };
-                        o.extend([("rc_mode", mode.into()), ("global_quality", qindex(crf).to_string())]);
+                        o.extend([
+                            ("rc_mode", mode.into()),
+                            ("global_quality", hw_qindex(self.vendor, family, crf).to_string()),
+                        ]);
                     }
                     (Rate::Bitrate { average, max, buffer }, _) => {
                         o.push(("rc_mode", "VBR".into()));
@@ -538,13 +543,38 @@ impl HwEncoder {
     }
 }
 
-fn av1_qindex(crf: u8) -> u32 {
-    (u32::from(av1_crf(crf)) * 4).min(255)
+/// Hardware QP/CQ mapped from an H.265 CRF so hardware encodes match software compression ratios.
+fn hw_qp(vendor: Vendor, family: Family, crf: u8) -> u8 {
+    let base = match family {
+        Family::Av1 => av1_crf(crf),
+        Family::Hevc | Family::H264 => crf,
+    };
+    let offset = match (vendor, family) {
+        (Vendor::Nvenc, Family::Hevc) => 8,
+        (Vendor::Nvenc, Family::Av1) => 6,
+        (Vendor::Nvenc, Family::H264) => 4,
+        (Vendor::Amf, Family::Hevc) => 5,
+        (Vendor::Amf, Family::Av1) => 4,
+        (Vendor::Amf, Family::H264) => 3,
+        (Vendor::Qsv | Vendor::Vaapi, Family::Hevc | Family::Av1) => 4,
+        (Vendor::Qsv | Vendor::Vaapi, Family::H264) => 3,
+        _ => 0,
+    };
+    base.saturating_add(offset).min(51)
+}
+
+/// Constant-QP modes take AV1's 0-255 quantizer index rather than a 0-51 QP.
+fn hw_qindex(vendor: Vendor, family: Family, crf: u8) -> u32 {
+    if family == Family::Av1 {
+        (u32::from(hw_qp(vendor, family, crf)) * 4).min(255)
+    } else {
+        u32::from(hw_qp(vendor, family, crf))
+    }
 }
 
 /// 0-100 quality scale (VideoToolbox, Media Foundation) for an H.265 CRF.
 fn percent_quality(crf: u8) -> u8 {
-    (108i32 - 2 * i32::from(crf)).clamp(1, 100) as u8
+    (98i32 - 2 * i32::from(crf)).clamp(1, 100) as u8
 }
 
 /// Detection result per (family, 10-bit), each behind its own lock so a slow self-test for one
@@ -1051,7 +1081,9 @@ mod tests {
         let o = nv.options(true, Rate::Quality(24), 150);
         let get = |k: &str| o.iter().find(|(key, _)| *key == k).map(|(_, v)| v.as_str());
         assert_eq!(get("c"), Some("hevc_nvenc"));
-        assert_eq!(get("cq"), Some("24"));
+        assert_eq!(get("preset"), Some("p7"));
+        assert_eq!(get("multipass"), Some("fullres"));
+        assert_eq!(get("cq"), Some("32"));
         assert_eq!(get("b"), Some("0"));
         assert_eq!(get("profile"), Some("main10"));
         assert_eq!(get("g"), Some("150"));
@@ -1059,18 +1091,18 @@ mod tests {
 
         let amf = HwEncoder { vendor: Vendor::Amf, family: Family::Hevc, variant: 0, device: None };
         let o = amf.options(false, Rate::Quality(24), 60);
-        assert!(o.contains(&("qvbr_quality_level", "28".into())));
+        assert!(o.contains(&("qvbr_quality_level", "23".into())));
         let o = amf.options(false, Rate::Bitrate { average: 1_000_000, max: 1_500_000, buffer: 2_000_000 }, 60);
         assert!(o.contains(&("rc", "vbr_peak".into())) && o.contains(&("maxrate", "1500000".into())));
         let amf_av1 = HwEncoder { vendor: Vendor::Amf, family: Family::Av1, variant: 2, device: None };
         let o = amf_av1.options(false, Rate::Quality(24), 60);
-        assert!(o.contains(&("rc", "cqp".into())) && o.contains(&("qp_i", "124".into())));
+        assert!(o.contains(&("rc", "cqp".into())) && o.contains(&("qp_i", "140".into())));
 
         let qsv = HwEncoder { vendor: Vendor::Qsv, family: Family::Hevc, variant: 0, device: None };
-        assert!(qsv.options(false, Rate::Quality(24), 60).contains(&("global_quality", "24".into())));
+        assert!(qsv.options(false, Rate::Quality(24), 60).contains(&("global_quality", "28".into())));
         let qsv = HwEncoder { variant: 1, ..qsv };
         let o = qsv.options(false, Rate::Quality(24), 60);
-        assert!(o.contains(&("q", "24".into())) && !o.iter().any(|(k, _)| *k == "global_quality"));
+        assert!(o.contains(&("q", "28".into())) && !o.iter().any(|(k, _)| *k == "global_quality"));
 
         let vaapi = HwEncoder {
             vendor: Vendor::Vaapi,
@@ -1079,13 +1111,13 @@ mod tests {
             device: Some("/dev/dri/renderD128".into()),
         };
         let o = vaapi.options(false, Rate::Quality(24), 60);
-        assert!(o.contains(&("rc_mode", "ICQ".into())) && o.contains(&("global_quality", "124".into())));
+        assert!(o.contains(&("rc_mode", "ICQ".into())) && o.contains(&("global_quality", "140".into())));
         let cqp = HwEncoder { variant: 1, ..vaapi.clone() };
         let o = cqp.options(false, Rate::Quality(24), 60);
-        assert!(o.contains(&("rc_mode", "CQP".into())) && o.contains(&("global_quality", "124".into())));
+        assert!(o.contains(&("rc_mode", "CQP".into())) && o.contains(&("global_quality", "140".into())));
         assert_eq!(vaapi.input_args().len(), 2);
         assert_eq!(vaapi.upload_filter(), Some("hwupload"));
-        assert_eq!(percent_quality(24), 60);
-        assert_eq!(percent_quality(40), 28);
+        assert_eq!(percent_quality(24), 50);
+        assert_eq!(percent_quality(40), 18);
     }
 }

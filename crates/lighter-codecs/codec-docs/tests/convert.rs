@@ -221,9 +221,21 @@ fn invalid_encrypted_and_cancelled_documents_leave_no_outputs() {
         return;
     };
     let plain = convert(&TestHost, &NullSink, &input, &input.with_extension("pdf")).unwrap();
-    let locked = dir.path().join("protected.pdf");
+    let perm_only = dir.path().join("perm.pdf");
     let status =
-        Command::new(qpdf).args(["--encrypt", "", "owner", "256", "--"]).arg(&plain).arg(&locked).status().unwrap();
+        Command::new(&qpdf).args(["--encrypt", "", "owner", "256", "--"]).arg(&plain).arg(&perm_only).status().unwrap();
+    assert!(status.success());
+    let perm_out = dir.path().join("perm.docx");
+    assert!(convert(&TestHost, &NullSink, &perm_only, &perm_out).is_ok());
+    assert!(perm_out.exists());
+
+    let locked = dir.path().join("protected.pdf");
+    let status = Command::new(qpdf)
+        .args(["--encrypt", "user-secret", "owner", "256", "--"])
+        .arg(&plain)
+        .arg(&locked)
+        .status()
+        .unwrap();
     assert!(status.success());
     assert!(matches!(convert(&TestHost, &NullSink, &locked, &output), Err(CodecError::Unsupported(_))));
     assert!(!output.exists());

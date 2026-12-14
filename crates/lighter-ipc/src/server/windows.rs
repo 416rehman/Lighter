@@ -420,6 +420,7 @@ mod tests {
                 let result = Connection::connect(&target, &options)?.request(&Request::Open {
                     mode: None,
                     source: Source::Cli,
+                    action: None,
                     paths,
                 });
                 Ok::<_, ClientError>((result, start.elapsed()))

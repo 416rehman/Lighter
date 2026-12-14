@@ -186,6 +186,18 @@ impl ProgressSink for EmbeddedSink<'_> {
     fn is_cancelled(&self) -> bool {
         self.0.is_cancelled()
     }
+
+    fn is_paused(&self) -> bool {
+        self.0.is_paused()
+    }
+
+    fn pause_epoch(&self) -> u64 {
+        self.0.pause_epoch()
+    }
+
+    fn wait_if_paused(&self) {
+        self.0.wait_if_paused();
+    }
 }
 
 /// Keys the container's configuration may not pass on: the container decides size and placement,

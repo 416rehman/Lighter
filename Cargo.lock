@@ -1138,6 +1138,7 @@ name = "codec-docs"
 version = "1.0.0"
 dependencies = [
  "brotli 8.0.4",
+ "codec-images",
  "flate2",
  "jpeg-encoder",
  "lighter-plugin-sdk",
@@ -1151,6 +1152,7 @@ dependencies = [
  "tracing",
  "ttf-parser",
  "weezl 0.2.1",
+ "windows",
  "zip",
  "zopfli",
  "zune-jpeg",
@@ -5037,7 +5039,6 @@ dependencies = [
  "av1-grain",
  "bitstream-io",
  "built",
- "cc",
  "cfg-if",
  "interpolate_name",
  "itertools",
@@ -5045,7 +5046,6 @@ dependencies = [
  "libfuzzer-sys",
  "log",
  "maybe-rayon",
- "nasm-rs",
  "new_debug_unreachable",
  "noop_proc_macro",
  "num-derive",

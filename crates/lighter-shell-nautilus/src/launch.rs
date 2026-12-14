@@ -47,9 +47,14 @@ fn is_executable(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
-/// `--from-list <list> --mode <mode>`, the contract every shell integration uses.
-pub(crate) fn arguments(list: &Path, mode: Mode) -> [OsString; 4] {
-    ["--from-list".into(), list.as_os_str().to_owned(), "--mode".into(), mode.as_str().into()]
+/// `--from-list <list> --mode <mode>` (plus `--shell-action <action>` when set).
+pub(crate) fn arguments(list: &Path, mode: Mode, action: Option<&str>) -> Vec<OsString> {
+    let mut args = vec!["--from-list".into(), list.as_os_str().to_owned(), "--mode".into(), mode.as_str().into()];
+    if let Some(slug) = action {
+        args.push("--shell-action".into());
+        args.push(slug.into());
+    }
+    args
 }
 
 /// Starts `program` with `args`, detached: stdin, stdout and stderr on `/dev/null`, working
@@ -219,9 +224,20 @@ mod tests {
     fn arguments_follow_the_shell_contract() {
         let list = Path::new("/tmp/lighter-batch-0.list");
         for mode in Mode::ALL {
-            let args = arguments(list, mode);
+            let args = arguments(list, mode, None);
             assert_eq!(args, [OsString::from("--from-list"), list.into(), "--mode".into(), mode.as_str().into()]);
         }
+        assert_eq!(
+            arguments(list, Mode::Instant, Some("gif")),
+            [
+                OsString::from("--from-list"),
+                list.into(),
+                "--mode".into(),
+                "instant".into(),
+                "--shell-action".into(),
+                "gif".into()
+            ]
+        );
     }
 
     fn wait_for(path: &Path) -> String {

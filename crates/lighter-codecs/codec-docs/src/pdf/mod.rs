@@ -13,6 +13,7 @@ mod lexer;
 mod metadata;
 pub mod pages;
 mod qpdf;
+pub mod render;
 mod streams;
 mod writer;
 
@@ -195,11 +196,8 @@ pub(crate) fn compress(
             CodecError::EngineUnavailable("encrypted PDFs need the bundled qpdf".into())
         });
     }
-    if metadata::is_signed(&doc) {
-        return Err(CodecError::Unsupported(
-            "this PDF is digitally signed; any change would invalidate the signature".into(),
-        ));
-    }
+    let was_signed = metadata::is_signed(&doc);
+    metadata::strip_signature_locks(&mut doc);
     let pages = analyze::pages(&doc);
     if pages.is_empty() {
         return Err(CodecError::Corrupt("the PDF has no readable pages".into()));
@@ -301,6 +299,9 @@ pub(crate) fn compress(
         && out.len() as u64 > t
     {
         notes.push("target not reachable".to_owned());
+    }
+    if was_signed {
+        notes.push("Digital signature removed during optimization".to_owned());
     }
     sink.progress(100);
     let mut meta = OutputMeta::bytes(out, extension);

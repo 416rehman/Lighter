@@ -16,13 +16,23 @@ pub enum ResultAction {
     OpenOriginal,
     RevealOriginal,
     CopyOriginalPath,
+    Rerun,
+    Remove,
 }
 
 impl ResultAction {
     pub const RESULT: [Self; 3] = [Self::Open, Self::Reveal, Self::CopyPath];
     pub const ORIGINAL: [Self; 3] = [Self::OpenOriginal, Self::RevealOriginal, Self::CopyOriginalPath];
-    pub const ALL: [Self; 6] =
-        [Self::Open, Self::Reveal, Self::CopyPath, Self::OpenOriginal, Self::RevealOriginal, Self::CopyOriginalPath];
+    pub const ALL: [Self; 8] = [
+        Self::Open,
+        Self::Reveal,
+        Self::CopyPath,
+        Self::OpenOriginal,
+        Self::RevealOriginal,
+        Self::CopyOriginalPath,
+        Self::Rerun,
+        Self::Remove,
+    ];
 
     pub fn original(self) -> bool {
         Self::ORIGINAL.contains(&self)
@@ -36,6 +46,8 @@ impl ResultAction {
             Self::RevealOriginal => "Show original in folder",
             Self::CopyPath => "Copy path",
             Self::CopyOriginalPath => "Copy original path",
+            Self::Rerun => "Run again",
+            Self::Remove => "Remove from list",
         }
     }
 }
@@ -126,6 +138,19 @@ impl Ui {
     }
 
     pub(super) fn result_action(&mut self, file: FileIndex, action: ResultAction) {
+        match action {
+            ResultAction::Rerun => {
+                let result = self.backend.rerun(&[file]);
+                self.report(result);
+                self.redraw = true;
+                return;
+            }
+            ResultAction::Remove => {
+                self.remove_files(&[file]);
+                return;
+            }
+            _ => {}
+        }
         // Resolve again on activation: undo, removal or a rerun may have invalidated the
         // path since the last frame. Do not reveal a source as a failed job's result.
         let original = action.original();
@@ -149,6 +174,7 @@ impl Ui {
                 self.copy_feedback = Some("Path copied");
                 UiAction::CopyText(text.to_owned())
             }
+            ResultAction::Rerun | ResultAction::Remove => return,
         });
     }
 }

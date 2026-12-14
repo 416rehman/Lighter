@@ -83,13 +83,20 @@ fn every_request_kind_round_trips() {
         Request::Open {
             mode: Some(Mode::Instant),
             source: Source::Shell,
+            action: None,
             paths: vec![abs("Zoë/日本.png"), abs("tmp/😀 x.jpg")],
         },
-        Request::Open { mode: None, source: Source::Cli, paths: vec![abs("a")] },
-        Request::OpenList { mode: Some(Mode::Slab), source: Source::Uri, list: abs("list.list") },
+        Request::Open { mode: None, source: Source::Cli, action: None, paths: vec![abs("a")] },
+        Request::Open {
+            mode: Some(Mode::Instant),
+            source: Source::Shell,
+            action: Some("gif".into()),
+            paths: vec![abs("clip.mp4")],
+        },
+        Request::OpenList { mode: Some(Mode::Slab), source: Source::Uri, action: None, list: abs("list.list") },
         Request::Focus,
     ];
-    let expected = [2, 1, 7, 0];
+    let expected = [2, 1, 1, 7, 0];
     for (request, accepted) in requests.iter().zip(expected) {
         assert_eq!(send(&t.endpoint, request).unwrap(), Ack { accepted });
         assert_eq!(&log.recv_timeout(Duration::from_secs(5)).unwrap(), request);
@@ -125,7 +132,7 @@ fn twenty_thousand_long_paths_in_one_message() {
         .collect();
     let total_chars: usize = paths.iter().map(|p| p.to_str().unwrap().chars().count() + 1).sum();
     assert!(total_chars > 32_767 * 100);
-    let request = Request::Open { mode: Some(Mode::Aggressive), source: Source::Shell, paths };
+    let request = Request::Open { mode: Some(Mode::Aggressive), source: Source::Shell, action: None, paths };
     let start = Instant::now();
     assert_eq!(send(&t.endpoint, &request).unwrap(), Ack { accepted: 20_000 });
     let elapsed = start.elapsed();
@@ -144,7 +151,7 @@ fn concurrent_clients_are_all_served() {
             thread::spawn(move || {
                 for r in 0..8 {
                     let paths: Vec<PathBuf> = (0..=r).map(|i| abs(&format!("c{c}/r{r}/{i}"))).collect();
-                    let request = Request::Open { mode: None, source: Source::Cli, paths };
+                    let request = Request::Open { mode: None, source: Source::Cli, action: None, paths };
                     let options = ClientOptions { connect_timeout: Duration::from_secs(5), ..ClientOptions::default() };
                     let ack = Connection::connect(&endpoint, &options).unwrap().request(&request).unwrap();
                     assert_eq!(ack.accepted, r as u64 + 1);
@@ -191,7 +198,7 @@ fn claim_or_forward_picks_one_instance_and_forwards_the_rest() {
     let rt = runtime();
     let t = test_endpoint("claim");
     let _guard = rt.enter();
-    let open = |name: &str| Request::Open { mode: None, source: Source::Cli, paths: vec![abs(name)] };
+    let open = |name: &str| Request::Open { mode: None, source: Source::Cli, action: None, paths: vec![abs(name)] };
     let options = ClientOptions::default();
     let Claim::Instance(mut instance) = IpcServer::claim_or_forward(&t.endpoint, &open("first"), &options).unwrap()
     else {
@@ -315,7 +322,7 @@ fn malformed_and_oversize_frames_are_rejected_without_killing_the_server() {
         drop(s);
     });
     // The server is still healthy for regular clients.
-    let request = Request::Open { mode: None, source: Source::Cli, paths: vec![abs("still/alive")] };
+    let request = Request::Open { mode: None, source: Source::Cli, action: None, paths: vec![abs("still/alive")] };
     assert_eq!(send(&t.endpoint, &request).unwrap(), Ack { accepted: 1 });
 }
 
@@ -346,12 +353,12 @@ fn reply_timeout_and_unanswered_requests() {
     // Answering after the client gave up is harmless.
     hold_rx.recv_timeout(Duration::from_secs(5)).unwrap().ack(0);
 
-    let open = Request::Open { mode: None, source: Source::Cli, paths: vec![abs("x")] };
+    let open = Request::Open { mode: None, source: Source::Cli, action: None, paths: vec![abs("x")] };
     match send(&t.endpoint, &open) {
         Err(ClientError::Rejected(message)) => assert_eq!(message, "disk is read-only"),
         other => panic!("{other:?}"),
     }
-    let list = Request::OpenList { mode: None, source: Source::Cli, list: abs("x.list") };
+    let list = Request::OpenList { mode: None, source: Source::Cli, action: None, list: abs("x.list") };
     match send(&t.endpoint, &list) {
         Err(e @ ClientError::Rejected(_)) => {
             assert!(e.to_string().contains("without handling"), "{e}");
@@ -367,10 +374,16 @@ fn relative_paths_arrive_absolute() {
     let rt = runtime();
     let t = test_endpoint("relative");
     let log = serve(&rt, &t.endpoint, ack_by_count);
-    let request = Request::Open { mode: None, source: Source::Cli, paths: vec![PathBuf::from("photos").join("a.png")] };
+    let request = Request::Open {
+        mode: None,
+        source: Source::Cli,
+        action: None,
+        paths: vec![PathBuf::from("photos").join("a.png")],
+    };
     assert_eq!(send(&t.endpoint, &request).unwrap(), Ack { accepted: 1 });
     let cwd = std::env::current_dir().unwrap();
-    let expected = Request::Open { mode: None, source: Source::Cli, paths: vec![cwd.join("photos").join("a.png")] };
+    let expected =
+        Request::Open { mode: None, source: Source::Cli, action: None, paths: vec![cwd.join("photos").join("a.png")] };
     assert_eq!(log.recv_timeout(Duration::from_secs(5)).unwrap(), expected);
 }
 
@@ -383,7 +396,12 @@ fn requests_pending_when_the_instance_stops_are_refused_not_lost() {
     let options = ClientOptions { io_timeout: Duration::from_secs(5), ..ClientOptions::default() };
     let mut connection = Connection::connect(&t.endpoint, &options).unwrap();
     let sender = thread::spawn(move || {
-        connection.request(&Request::Open { mode: None, source: Source::Shell, paths: vec![abs("late.png")] })
+        connection.request(&Request::Open {
+            mode: None,
+            source: Source::Shell,
+            action: None,
+            paths: vec![abs("late.png")],
+        })
     });
     thread::sleep(Duration::from_millis(300));
     drop(server);
@@ -421,7 +439,7 @@ fn claim_or_forward_takes_over_from_a_stopping_instance() {
     let endpoint = t.endpoint.clone();
     let newcomer = thread::spawn(move || {
         let _guard = handle.enter();
-        let request = Request::Open { mode: None, source: Source::Shell, paths: vec![abs("new.png")] };
+        let request = Request::Open { mode: None, source: Source::Shell, action: None, paths: vec![abs("new.png")] };
         let options = ClientOptions { io_timeout: Duration::from_secs(5), ..ClientOptions::default() };
         IpcServer::claim_or_forward(&endpoint, &request, &options)
     });
@@ -462,7 +480,8 @@ fn shell_handoff_through_a_list_file() {
     let dir = tempfile::tempdir().unwrap();
     let paths: Vec<PathBuf> = (0..12_000).map(|i| abs(&format!("home/zoë/Bilder/Größe {i} — ファイル.jpg"))).collect();
     let list = list_file::write_in(dir.path(), &paths).unwrap();
-    let request = Request::OpenList { mode: Some(Mode::Instant), source: Source::Shell, list: list.clone() };
+    let request =
+        Request::OpenList { mode: Some(Mode::Instant), source: Source::Shell, action: None, list: list.clone() };
     assert_eq!(send(&t.endpoint, &request).unwrap(), Ack { accepted: 12_000 });
     assert_eq!(paths_rx.recv_timeout(Duration::from_secs(5)).unwrap(), paths);
     assert!(!list.exists());
@@ -546,7 +565,7 @@ mod unix {
         let _held = accepted.join().unwrap().unwrap();
         let paths: Vec<PathBuf> = (0..100_000).map(|i| PathBuf::from(format!("/never/read/{i:0>150}"))).collect();
         let start = Instant::now();
-        let result = connection.request(&Request::Open { mode: None, source: Source::Cli, paths });
+        let result = connection.request(&Request::Open { mode: None, source: Source::Cli, action: None, paths });
         assert!(matches!(result, Err(ClientError::Timeout(Phase::Send))), "{result:?}");
         assert!(start.elapsed() < Duration::from_secs(3));
     }

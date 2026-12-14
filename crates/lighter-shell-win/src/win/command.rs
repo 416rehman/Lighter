@@ -20,7 +20,8 @@ use windows_core::{BOOL, GUID, HRESULT, IUnknown, Interface, PWSTR, Ref, impleme
 use super::module::{self, Live};
 use super::wide::{co_task_string, wide};
 use super::{dispatch, selection, settings_file, system};
-use crate::settings::ShellMode;
+use crate::SelectionGroup;
+use crate::settings::{ShellAction, ShellMode};
 
 pub(crate) const CLSID: GUID = GUID::from_u128(0x6B9B7B00_4C19_4E5A_9F1D_1A9E0F4C1A11);
 pub(crate) const TEST_CLSID: GUID = GUID::from_u128(0x6B9B7B00_4C19_4E5A_9F1D_1A9E0F4C1AFE);
@@ -112,13 +113,32 @@ impl Command {
 impl IExplorerCommand_Impl for Command_Impl {
     fn GetTitle(&self, items: Ref<IShellItemArray>) -> windows_core::Result<PWSTR> {
         guard(|| {
-            let submenu = self.submenu();
-            let kind = if self.kind == Kind::Root && !submenu && selection::text_menu(items.as_ref()) {
-                Kind::Entry(ShellMode::Slab)
+            let settings = settings_file::load(self.profile);
+            let submenu = self.kind == Kind::Root && settings.submenu;
+            let title = if self.kind == Kind::Root && !submenu {
+                if selection::text_menu(items.as_ref()) {
+                    Kind::Entry(ShellMode::Slab).title(false)
+                } else {
+                    let group = selection::selection_group(items.as_ref());
+                    let action = settings.action_for(group);
+                    if action == ShellAction::Default {
+                        self.kind.title(false)
+                    } else {
+                        action.menu_title(group == Some(SelectionGroup::Audio))
+                    }
+                }
+            } else if self.kind == Kind::Entry(ShellMode::Instant) {
+                let group = selection::selection_group(items.as_ref());
+                let action = settings.action_for(group);
+                if matches!(action, ShellAction::Default | ShellAction::Aggressive | ShellAction::Open) {
+                    self.kind.title(true)
+                } else {
+                    action.menu_title(group == Some(SelectionGroup::Audio))
+                }
             } else {
-                self.kind
+                self.kind.title(submenu)
             };
-            co_task_string(&wide(kind.title(submenu)))
+            co_task_string(&wide(title))
         })
     }
 
@@ -157,16 +177,27 @@ impl IExplorerCommand_Impl for Command_Impl {
     fn Invoke(&self, items: Ref<IShellItemArray>, _bind: Ref<IBindCtx>) -> windows_core::Result<()> {
         guard(|| {
             let Some(items) = items.as_ref() else { return Ok(()) };
-            let (paths, text_only) = selection::collect(items)?;
+            let (paths, text_only, group) = selection::collect(items)?;
             if paths.is_empty() {
                 return Ok(());
             }
-            let mode = match self.kind {
-                _ if text_only => ShellMode::Slab,
-                Kind::Root => settings_file::load(self.profile).mode,
-                Kind::Entry(mode) => mode,
+            let (mode, action) = if text_only {
+                (ShellMode::Slab, None)
+            } else {
+                match self.kind {
+                    Kind::Root => settings_file::load(self.profile).resolve_action(group),
+                    Kind::Entry(ShellMode::Instant) => {
+                        let action = settings_file::load(self.profile).action_for(group);
+                        if matches!(action, ShellAction::Default | ShellAction::Aggressive | ShellAction::Open) {
+                            (ShellMode::Instant, None)
+                        } else {
+                            (ShellMode::Instant, Some(action.as_str()))
+                        }
+                    }
+                    Kind::Entry(mode) => (mode, None),
+                }
             };
-            dispatch::send(self.profile, mode, paths)
+            dispatch::send(self.profile, mode, action, paths)
         })
     }
 

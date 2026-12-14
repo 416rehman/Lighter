@@ -17,7 +17,7 @@ pub(super) fn read(bytes: &[u8], sink: &dyn ProgressSink) -> Result<String, Code
     let options = LoadOptions { max_decompressed_size: Some(STREAM_LIMIT), ..Default::default() };
     let doc = Document::load_mem_with_options(bytes, options)
         .map_err(|e| CodecError::Corrupt(format!("Cannot read this PDF ({e})")))?;
-    if doc.is_encrypted() || doc.was_encrypted() || doc.trailer.has(b"Encrypt") {
+    if doc.is_encrypted() {
         return Err(CodecError::Unsupported("Unlock the PDF before converting it".into()));
     }
     let pages = doc.page_iter().take(MAX_PAGES + 1).count();

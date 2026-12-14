@@ -29,6 +29,7 @@ mod limits;
 #[cfg_attr(not(feature = "engine-native"), allow(dead_code))]
 mod meta;
 mod orient;
+mod pdf_export;
 mod preview;
 #[cfg_attr(not(feature = "engine-native"), allow(dead_code))]
 mod raster;
@@ -52,12 +53,12 @@ pub const GPL_ENGINES: bool = cfg!(feature = "engine-gpl");
 pub const FORMAT: ParamDef = ParamDef::new(
     "format",
     "FORMAT",
-    ParamKind::Enum { options: &["Auto", "Keep", "WebP", "AVIF", "JXL", "JPEG", "PNG", "GIF"], default_idx: 0 },
+    ParamKind::Enum { options: &["Auto", "Keep", "WebP", "AVIF", "JXL", "JPEG", "PNG", "GIF", "PDF"], default_idx: 0 },
 )
 .with_help(
     "Auto keeps each format except BMP to PNG and HEIC to AVIF. Keep preserves the format. \
      Choosing a different format can increase size. JPEG replaces transparency with white. \
-     GIF uses up to 256 colors per frame and on/off transparency. PNG and GIF can also rasterize SVG.",
+     GIF uses up to 256 colors per frame and on/off transparency. PNG, GIF and PDF can also convert vector SVG.",
 );
 
 /// Raster geometry is opt-in. The same definitions drive the CLI, desktop, and web controls.
@@ -120,6 +121,7 @@ pub(crate) enum FormatChoice {
     Jpeg,
     Png,
     Gif,
+    Pdf,
 }
 
 impl FormatChoice {
@@ -136,6 +138,7 @@ impl FormatChoice {
             5 => FormatChoice::Jpeg,
             6 => FormatChoice::Png,
             7 => FormatChoice::Gif,
+            8 => FormatChoice::Pdf,
             _ => FormatChoice::Auto,
         }
     }
@@ -150,6 +153,7 @@ impl FormatChoice {
             FormatChoice::Jpeg => 5,
             FormatChoice::Png => 6,
             FormatChoice::Gif => 7,
+            FormatChoice::Pdf => 8,
         }
     }
 }
@@ -229,6 +233,7 @@ impl ImageFormat {
             FormatChoice::Jpeg => ImageFormat::Jpeg,
             FormatChoice::Png => ImageFormat::Png,
             FormatChoice::Gif => ImageFormat::Gif,
+            FormatChoice::Pdf => self,
         }
     }
 }
@@ -246,14 +251,14 @@ mod tests {
         assert_eq!(images.display_name, "Images");
         assert_eq!(images.tint, [0.16, 0.17, 0.19]);
         assert_eq!(images.schema[0].key, "format");
-        assert_eq!(FORMAT.option_slugs(), ["auto", "keep", "webp", "avif", "jxl", "jpeg", "png", "gif"]);
+        assert_eq!(FORMAT.option_slugs(), ["auto", "keep", "webp", "avif", "jxl", "jpeg", "png", "gif", "pdf"]);
     }
 
     #[test]
     fn format_choice_resolves_targets() {
         let cfg = |i| ResolvedConfig::new().with("format", ParamValue::Enum(i));
         assert_eq!(FormatChoice::from_config(&ResolvedConfig::new()), FormatChoice::Auto);
-        for i in 0..8 {
+        for i in 0..9 {
             assert_eq!(FormatChoice::from_config(&cfg(i)).option_index(), i);
         }
         assert_eq!(ImageFormat::Bmp.target(FormatChoice::Auto), ImageFormat::Png);

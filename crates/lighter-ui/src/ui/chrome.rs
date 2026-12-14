@@ -57,11 +57,20 @@ pub enum Hit {
     Resize(ResizeDir),
     Control(Control),
     Gear,
+    GroupToggle,
+    RemoveSelected,
     Batch(RunAction),
     /// The top strip (moves the window).
     DragStrip,
     Content,
     Outside,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum ToolbarItem {
+    Batch(RunAction),
+    RemoveSelected,
+    GroupToggle,
 }
 
 /// What a strip double-click does (the OS setting, read on the settings thread).
@@ -85,15 +94,25 @@ pub struct HitParams {
     /// Gap between the dots: 8, springing to 16 in touch posture.
     pub gap: f32,
     pub batch: Option<RunState>,
+    pub has_selection: bool,
+    pub can_group_tiles: bool,
+    pub grouped_tiles: bool,
 }
 
 impl HitParams {
     /// Mouse posture in a normal window.
-    pub const MOUSE: HitParams =
-        HitParams { mode: WindowMode::Normal, touch: false, gap: geometry::CONTROL_DOT_GAP, batch: None };
+    pub const MOUSE: HitParams = HitParams {
+        mode: WindowMode::Normal,
+        touch: false,
+        gap: geometry::CONTROL_DOT_GAP,
+        batch: None,
+        has_selection: false,
+        can_group_tiles: false,
+        grouped_tiles: false,
+    };
 
     pub fn new(mode: WindowMode, touch: bool, gap: f32) -> HitParams {
-        HitParams { mode, touch, gap, batch: None }
+        HitParams { mode, touch, gap, batch: None, has_selection: false, can_group_tiles: false, grouped_tiles: false }
     }
 
     fn pitch(self) -> f32 {
@@ -230,20 +249,57 @@ fn resize_hit(p: Point, size: (f32, f32), band: f32) -> Option<ResizeDir> {
 }
 
 /// Always on the settings side of the title bar, outside the OS controls.
-pub(crate) fn batch_targets(size: (f32, f32), params: HitParams) -> impl Iterator<Item = (RunAction, Rect)> {
+pub(crate) fn toolbar_targets(size: (f32, f32), params: HitParams) -> Vec<(ToolbarItem, Rect)> {
     let gear = gear_target(size.0, params.touch);
     let buttons = control_target(Control::Close, size.0, params)
         .union(control_target(Control::Zoom, size.0, params))
         .union(control_target(Control::Minimize, size.0, params));
-    let actions = super::run::actions(params.batch);
+    let mut items = Vec::with_capacity(5);
+    let mut emitted_remove = false;
+    for &a in super::run::actions(params.batch) {
+        if a == RunAction::Clear && params.has_selection {
+            items.push(ToolbarItem::RemoveSelected);
+            emitted_remove = true;
+        } else {
+            items.push(ToolbarItem::Batch(a));
+        }
+    }
+    if params.has_selection && !emitted_remove {
+        items.push(ToolbarItem::RemoveSelected);
+    }
+    if params.can_group_tiles {
+        items.push(ToolbarItem::GroupToggle);
+    }
     let pitch = if params.touch { geometry::TOUCH_TARGET } else { 31. };
     let space = if cfg!(windows) { buttons.x - gear.right() } else { gear.x - buttons.right() };
-    let fits = shows_controls(size) && space >= actions.len() as f32 * pitch + 8.;
-    actions.iter().copied().take(if fits { actions.len() } else { 0 }).enumerate().map(move |(i, a)| {
-        let dx = i as f32 * pitch;
-        let x = if cfg!(windows) { gear.right() + dx } else { gear.x - dx - pitch };
-        (a, Rect::new(x, 0., pitch, params.strip_height()))
+    if !shows_controls(size) || space < items.len() as f32 * pitch + 8. {
+        return Vec::new();
+    }
+    items
+        .into_iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let dx = i as f32 * pitch;
+            let x = if cfg!(windows) { gear.right() + dx } else { gear.x - dx - pitch };
+            (item, Rect::new(x, 0., pitch, params.strip_height()))
+        })
+        .collect()
+}
+
+/// Active batch controls (excludes `RemoveSelected` when a selection takes Clear's slot).
+pub(crate) fn batch_targets(size: (f32, f32), params: HitParams) -> impl Iterator<Item = (RunAction, Rect)> {
+    toolbar_targets(size, params).into_iter().filter_map(|(item, r)| match item {
+        ToolbarItem::Batch(a) => Some((a, r)),
+        _ => None,
     })
+}
+
+pub(crate) fn remove_selected_target(size: (f32, f32), params: HitParams) -> Option<Rect> {
+    toolbar_targets(size, params).into_iter().find_map(|(item, r)| (item == ToolbarItem::RemoveSelected).then_some(r))
+}
+
+pub(crate) fn group_toggle_target(size: (f32, f32), params: HitParams) -> Option<Rect> {
+    toolbar_targets(size, params).into_iter().find_map(|(item, r)| (item == ToolbarItem::GroupToggle).then_some(r))
 }
 
 fn control_hit(p: Point, size: (f32, f32), params: HitParams) -> Option<Hit> {
@@ -256,8 +312,12 @@ fn control_hit(p: Point, size: (f32, f32), params: HitParams) -> Option<Hit> {
     if gear_target(size.0, params.touch).contains(p) {
         return Some(Hit::Gear);
     }
-    if p.y < params.strip_height() && params.batch.is_some() {
-        return batch_targets(size, params).find(|(_, r)| r.contains(p)).map(|(a, _)| Hit::Batch(a));
+    if p.y < params.strip_height() {
+        return toolbar_targets(size, params).into_iter().find(|(_, r)| r.contains(p)).map(|(item, _)| match item {
+            ToolbarItem::Batch(a) => Hit::Batch(a),
+            ToolbarItem::RemoveSelected => Hit::RemoveSelected,
+            ToolbarItem::GroupToggle => Hit::GroupToggle,
+        });
     }
     None
 }
@@ -331,7 +391,7 @@ pub fn nc_code(hit: Hit, mode: WindowMode) -> u32 {
         Hit::Control(Control::Minimize) => nc::HTMINBUTTON,
         Hit::Control(Control::Zoom) => nc::HTMAXBUTTON,
         Hit::DragStrip => nc::HTCAPTION,
-        Hit::Gear | Hit::Batch(_) | Hit::Content => nc::HTCLIENT,
+        Hit::Gear | Hit::GroupToggle | Hit::RemoveSelected | Hit::Batch(_) | Hit::Content => nc::HTCLIENT,
         Hit::Outside => nc::HTNOWHERE,
     }
 }
@@ -352,6 +412,7 @@ pub struct Chrome {
     hovered: Option<Control>,
     cluster_hover: Fade,
     gear_hover: Fade,
+    gear_pressed: bool,
     gear_open: Spring,
     rim: Fade,
     /// The dot gap, 8 → 16 in touch posture on the structure spring.
@@ -371,6 +432,7 @@ impl Chrome {
             hovered: None,
             cluster_hover: Fade::with_durations(0.0, duration::HOVER, duration::HOVER),
             gear_hover: Fade::with_durations(0.0, duration::HOVER, duration::HOVER),
+            gear_pressed: false,
             gear_open: Spring::new(SpringParams::STRUCTURE, 0.0).with_precision(0.05),
             rim: Fade::with_durations(0.0, duration::HOVER, duration::FADE_IN),
             gap: Spring::new(SpringParams::STRUCTURE, geometry::CONTROL_DOT_GAP).with_precision(0.01),
@@ -389,6 +451,10 @@ impl Chrome {
 
     pub fn set_pressed(&mut self, control: Option<Control>) {
         self.pressed = control;
+    }
+
+    pub fn set_gear_pressed(&mut self, pressed: bool) {
+        self.gear_pressed = pressed;
     }
 
     pub fn pressed(&self) -> Option<Control> {
@@ -534,9 +600,16 @@ impl Chrome {
         let base = rest + (hot - rest) * gear_hover;
         let alpha = base + (opacity::GEAR_OPEN - base) * open;
         if shows_controls(size) {
+            let center = gear_target(size.0, params.touch).center();
+            let bg = Rect::new(center.x - 14.0, center.y - 14.0, 28.0, 28.0);
+            if self.gear_pressed {
+                scene.rect(Layer::Chrome, bg, color::PRESS_FILL, 6.0);
+            } else if gear_hover > 0.0 {
+                scene.rect(Layer::Chrome, bg, color::HOVER_FILL.fade(gear_hover), 6.0);
+            }
             scene.gear(
                 Layer::Chrome,
-                gear_target(size.0, params.touch).center(),
+                center,
                 if cfg!(windows) { 16.0 } else { geometry::GEAR_SIZE },
                 self.gear_open.value(),
                 color::PRIMARY_INK.fade(alpha),

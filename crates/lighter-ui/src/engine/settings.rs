@@ -2,7 +2,9 @@
 //! [`Setting`]s, and the `[shell]` and `[performance]` tables as parameters.
 
 use lighter_core::cascade::{self, Lookup, Target, Tier, View};
-use lighter_core::config::{PerformanceSettings, ShellMode, ShellSettings};
+use lighter_core::config::{
+    OutputSettings, PerformanceSettings, ShellAction, ShellMode, ShellSettings, display_name_pattern,
+};
 use lighter_core::files::FileId;
 use lighter_core::session::{Engine, Session};
 use lighter_plugin_sdk::common::shell;
@@ -31,12 +33,29 @@ pub(crate) const CONTEXT_MENU: ParamDef =
     ParamDef::new("context_menu", "CONTEXT MENU", ParamKind::Bool { default: false })
         .with_help("Adds or removes Make Lighter in your file manager's right-click menu.");
 
+pub(crate) const AUTO_START: ParamDef = ParamDef::new("auto_start", "AUTO START", ParamKind::Bool { default: true })
+    .with_help("Starts compressing files automatically as soon as you drop or add them.");
+pub(crate) const FILE_NAME: ParamDef =
+    ParamDef::new("suffix", "FILE NAME", ParamKind::ByteSize { default: None }).with_help(
+        "Pattern for saved copies beside originals. Use {name} for the original name and {date} for today's date (for example {name}.min or small_{name}).",
+    );
+pub(crate) const FOLDER: ParamDef = ParamDef::new("folder", "FOLDER", ParamKind::ByteSize { default: None }).with_help(
+    "Optional folder where copies are saved instead of beside each original. Clear to save beside originals.",
+);
+pub(crate) const FILE_DATES: ParamDef = ParamDef::new(
+    "preserve_timestamps",
+    "FILE DATES",
+    ParamKind::Enum { options: &["New", "Original"], default_idx: 0 },
+)
+.with_help("Uses the current time on new outputs, or keeps the original file's modified and created dates.");
+
 /// A UI scope resolved against the session: where values are read and written.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Resolved {
     Global(cascade::Scope),
     Session(cascade::Scope),
     File { file: FileId, group: u8, codec: Option<u16> },
+    Output,
     Shell,
     Performance,
 }
@@ -53,6 +72,7 @@ impl Resolved {
             Scope::Global { group: Some(g) } => {
                 (usize::from(*g) < catalog.groups.len()).then_some(Resolved::Global(cascade::Scope::Group(*g)))?
             }
+            Scope::Output => Resolved::Output,
             Scope::Shell => Resolved::Shell,
             Scope::Performance => Resolved::Performance,
             Scope::SessionAll => Resolved::Session(cascade::Scope::All),
@@ -64,6 +84,7 @@ impl Resolved {
                 let (file, group, codec) = file(*i)?;
                 Resolved::File { file, group, codec }
             }
+            Scope::Selection { .. } => return None,
         })
     }
 
@@ -82,13 +103,14 @@ impl Resolved {
             Resolved::File { group, codec, .. } => {
                 Some(codec.map_or(cascade::Scope::Group(group), cascade::Scope::Codec))
             }
-            Resolved::Shell | Resolved::Performance => None,
+            Resolved::Output | Resolved::Shell | Resolved::Performance => None,
         }
     }
 
     /// The parameter `key` of this scope.
     pub fn def(self, engine: &Engine, key: &str) -> Option<ParamDef> {
         match self {
+            Resolved::Output => output_defs().into_iter().find(|d| d.key == key),
             Resolved::Shell => (key == CONTEXT_MENU.key)
                 .then_some(CONTEXT_MENU)
                 .or_else(|| shell::SHELL.iter().find(|d| d.key == key).copied()),
@@ -122,6 +144,7 @@ pub(crate) fn rows(
             Some(session) => session.lookup_all(View::File { file, group, codec }).into_iter().map(setting).collect(),
             None => Vec::new(),
         },
+        Resolved::Output => output_rows(engine.output_settings()),
         Resolved::Shell => shell_rows(engine.shell_settings(), context_menu),
         Resolved::Performance => performance_rows(engine.performance()),
     }
@@ -150,18 +173,72 @@ fn origin(tier: Tier) -> Origin {
 }
 
 pub(super) fn setting(l: Lookup) -> Setting {
-    Setting { def: l.def, value: l.value, origin: origin(l.origin.tier), explicit: l.explicit }
+    Setting {
+        def: l.def,
+        value: l.value,
+        origin: origin(l.origin.tier),
+        explicit: l.explicit,
+        mixed: false,
+        display_override: None,
+    }
 }
 
 fn inherited(l: Lookup) -> Setting {
     Setting { explicit: false, ..setting(l) }
 }
 
-/// A `[shell]` or `[performance]` row: explicit when it differs from the built-in default
+/// A `[shell]`, `[output]` or `[performance]` row: explicit when it differs from the built-in default
 /// (the Global tier holds it then).
 fn table_row(def: ParamDef, value: ParamValue) -> Setting {
     let explicit = value != def.default_value();
-    Setting { def, value, origin: if explicit { Origin::Global } else { Origin::Default }, explicit }
+    Setting {
+        def,
+        value,
+        origin: if explicit { Origin::Global } else { Origin::Default },
+        explicit,
+        mixed: false,
+        display_override: None,
+    }
+}
+
+pub(crate) fn output_defs() -> [ParamDef; 4] {
+    [AUTO_START, FILE_NAME, FOLDER, FILE_DATES]
+}
+
+fn output_rows(o: OutputSettings) -> Vec<Setting> {
+    let default = OutputSettings::default();
+    let suffix_explicit = o.suffix != default.suffix;
+    let folder_explicit = !o.folder.is_empty();
+    let folder_display = if o.folder.is_empty() { "Beside original".to_owned() } else { o.folder };
+    vec![
+        table_row(AUTO_START, ParamValue::Bool(o.auto_start)),
+        Setting {
+            def: FILE_NAME,
+            value: ParamValue::ByteSize(None),
+            origin: if suffix_explicit { Origin::Global } else { Origin::Default },
+            explicit: suffix_explicit,
+            mixed: false,
+            display_override: Some(display_name_pattern(&o.suffix)),
+        },
+        Setting {
+            def: FOLDER,
+            value: ParamValue::ByteSize(None),
+            origin: if folder_explicit { Origin::Global } else { Origin::Default },
+            explicit: folder_explicit,
+            mixed: false,
+            display_override: Some(folder_display),
+        },
+        table_row(FILE_DATES, ParamValue::Enum(u16::from(o.preserve_timestamps))),
+    ]
+}
+
+pub(crate) fn with_output(mut o: OutputSettings, key: &str, value: ParamValue) -> Option<OutputSettings> {
+    match (key, value) {
+        (k, ParamValue::Bool(b)) if k == AUTO_START.key => o.auto_start = b,
+        (k, ParamValue::Enum(i)) if k == FILE_DATES.key => o.preserve_timestamps = i == 1,
+        _ => return None,
+    }
+    Some(o)
 }
 
 fn shell_rows(s: ShellSettings, context_menu: Option<bool>) -> Vec<Setting> {
@@ -169,17 +246,23 @@ fn shell_rows(s: ShellSettings, context_menu: Option<bool>) -> Vec<Setting> {
         ShellMode::Instant => 0,
         ShellMode::Slab => 1,
     };
-    let mut rows = Vec::with_capacity(3);
+    let mut rows = Vec::with_capacity(7);
     if let Some(installed) = context_menu {
         rows.push(Setting {
             def: CONTEXT_MENU,
             value: ParamValue::Bool(installed),
             origin: Origin::Default,
             explicit: false,
+            mixed: false,
+            display_override: None,
         });
     }
     rows.push(table_row(shell::MODE, ParamValue::Enum(mode)));
     rows.push(table_row(shell::SUBMENU, ParamValue::Bool(s.submenu)));
+    rows.push(table_row(shell::VIDEO_ACTION, ParamValue::Enum(s.video_action.enum_index_for(&shell::VIDEO_ACTIONS))));
+    rows.push(table_row(shell::IMAGE_ACTION, ParamValue::Enum(s.image_action.enum_index_for(&shell::IMAGE_ACTIONS))));
+    rows.push(table_row(shell::DOC_ACTION, ParamValue::Enum(s.doc_action.enum_index_for(&shell::DOC_ACTIONS))));
+    rows.push(table_row(shell::AUDIO_ACTION, ParamValue::Enum(s.audio_action.enum_index_for(&shell::AUDIO_ACTIONS))));
     rows
 }
 
@@ -214,6 +297,18 @@ pub(crate) fn with_shell(mut s: ShellSettings, key: &str, value: ParamValue) -> 
             s.mode = if i == 1 { ShellMode::Slab } else { ShellMode::Instant };
         }
         (k, ParamValue::Bool(b)) if k == shell::SUBMENU.key => s.submenu = b,
+        (k, ParamValue::Enum(i)) if k == shell::VIDEO_ACTION.key => {
+            s.video_action = ShellAction::from_enum_index(&shell::VIDEO_ACTIONS, i);
+        }
+        (k, ParamValue::Enum(i)) if k == shell::IMAGE_ACTION.key => {
+            s.image_action = ShellAction::from_enum_index(&shell::IMAGE_ACTIONS, i);
+        }
+        (k, ParamValue::Enum(i)) if k == shell::DOC_ACTION.key => {
+            s.doc_action = ShellAction::from_enum_index(&shell::DOC_ACTIONS, i);
+        }
+        (k, ParamValue::Enum(i)) if k == shell::AUDIO_ACTION.key => {
+            s.audio_action = ShellAction::from_enum_index(&shell::AUDIO_ACTIONS, i);
+        }
         _ => return None,
     }
     Some(s)
@@ -240,16 +335,23 @@ mod tests {
 
     #[test]
     fn shell_and_performance_rows_round_trip() {
-        let s = ShellSettings { mode: ShellMode::Slab, submenu: true };
+        let s = ShellSettings {
+            mode: ShellMode::Slab,
+            submenu: true,
+            video_action: ShellAction::Gif,
+            image_action: ShellAction::Webp,
+            doc_action: ShellAction::PdfPng,
+            audio_action: ShellAction::Mp3,
+        };
         let rows = shell_rows(s, None);
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 6);
         assert!(rows.iter().all(|r| r.explicit));
         let back = rows.iter().try_fold(ShellSettings::default(), |acc, r| with_shell(acc, r.def.key, r.value));
         assert_eq!(back, Some(s));
         assert!(shell_rows(ShellSettings::default(), None).iter().all(|r| !r.explicit && r.origin == Origin::Default));
 
         let with_menu = shell_rows(s, Some(true));
-        assert_eq!(with_menu.len(), 3);
+        assert_eq!(with_menu.len(), 7);
         assert_eq!(with_menu[0].def.key, CONTEXT_MENU.key);
         assert_eq!(with_menu[0].value, ParamValue::Bool(true));
         assert!(!with_menu[0].explicit);
@@ -263,5 +365,18 @@ mod tests {
         let auto = with_performance(p, WORKERS_KEY, ParamValue::Number(0.0)).unwrap();
         assert_eq!(auto.workers, None);
         assert_eq!(with_shell(s, "mode", ParamValue::Bool(true)), None, "wrong kind");
+
+        let o = OutputSettings::default();
+        let o_rows = output_rows(o.clone());
+        assert_eq!(o_rows.len(), 4);
+        assert_eq!(o_rows[1].display_override.as_deref(), Some("{name}.min"));
+        assert_eq!(o_rows[2].display_override.as_deref(), Some("Beside original"));
+        let updated = with_output(
+            with_output(o, AUTO_START.key, ParamValue::Bool(false)).unwrap(),
+            FILE_DATES.key,
+            ParamValue::Enum(1),
+        )
+        .unwrap();
+        assert!(!updated.auto_start && updated.preserve_timestamps);
     }
 }

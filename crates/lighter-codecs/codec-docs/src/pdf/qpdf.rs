@@ -56,13 +56,26 @@ pub(crate) enum Protection {
     Password,
 }
 
-pub(crate) fn protection(input: &Path, sink: &dyn ProgressSink) -> Result<Protection, CodecError> {
-    let out = run(vec!["--requires-password".into(), arg(input)], &[input], None, sink)?;
-    Ok(match out.exit_code {
+fn classify_protection(exit_code: i32) -> Protection {
+    match exit_code {
         0 => Protection::Password,
         3 => Protection::Encrypted,
         _ => Protection::None,
-    })
+    }
+}
+
+pub(crate) fn protection(input: &Path, sink: &dyn ProgressSink) -> Result<Protection, CodecError> {
+    let out = run(vec!["--requires-password".into(), arg(input)], &[input], None, sink)?;
+    Ok(classify_protection(out.exit_code))
+}
+
+pub(crate) fn protection_with(
+    host: &dyn HostServices,
+    input: &Path,
+    sink: &dyn ProgressSink,
+) -> Result<Protection, CodecError> {
+    let out = run_with(host, vec!["--requires-password".into(), arg(input)], &[input], None, sink)?;
+    Ok(classify_protection(out.exit_code))
 }
 
 /// Repairs, decrypts and drops unused resources, leaving stream data untouched. `false` when

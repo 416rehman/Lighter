@@ -250,6 +250,7 @@ enum Kind {
 
 struct Shared {
     opts: DiscoveryOptions,
+    output_pattern: String,
     counters: Counters,
     errors: Mutex<(Vec<WalkError>, u64)>,
     cancel: Arc<AtomicBool>,
@@ -340,7 +341,7 @@ impl Shared {
                 return Kind::Skip;
             }
         }
-        if output::is_output_name(name) {
+        if output::is_output_name_with_pattern(name, &self.output_pattern) {
             bump(&self.counters.outputs);
             return Kind::Skip;
         }
@@ -504,9 +505,22 @@ pub fn walk(
     cancel: Arc<AtomicBool>,
     sink: &mut dyn WalkSink,
 ) -> DiscoveryReport {
+    walk_with_pattern(pool, roots, opts, ".min", cancel, sink)
+}
+
+/// Like [`walk`], ignoring files matching `output_pattern` in walked directories.
+pub fn walk_with_pattern(
+    pool: &rayon::ThreadPool,
+    roots: &[PathBuf],
+    opts: DiscoveryOptions,
+    output_pattern: &str,
+    cancel: Arc<AtomicBool>,
+    sink: &mut dyn WalkSink,
+) -> DiscoveryReport {
     let start = Instant::now();
     let shared = Arc::new(Shared {
         opts,
+        output_pattern: output_pattern.to_owned(),
         counters: Counters::default(),
         errors: Mutex::new((Vec::new(), 0)),
         cancel: Arc::clone(&cancel),

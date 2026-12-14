@@ -113,6 +113,12 @@ fn run_codec_unchecked(
     if sink.is_cancelled() {
         return Err(CodecError::Cancelled);
     }
+    if sink.is_paused() {
+        sink.wait_if_paused();
+        if sink.is_cancelled() {
+            return Err(CodecError::Cancelled);
+        }
+    }
     let plugin = &codec.plugin;
     match plugin.sandbox_host() {
         host @ (SandboxHost::Worker | SandboxHost::WorkerGpl) => {
@@ -151,7 +157,7 @@ fn measure(meta: &OutputMeta) -> Result<u64, CodecError> {
 
 /// A worker cannot unilaterally relax the smaller-output rule. The user must have
 /// enabled an edit in the matching built-in codec, and the codec must have applied it.
-fn edit_requested(group: &str, codec: &str, config: &ResolvedConfig) -> bool {
+fn edit_requested(group: &str, codec: &str, config: &ResolvedConfig, format_changed: bool) -> bool {
     let trimmed = || {
         ["trim_start", "trim_end"]
             .iter()
@@ -161,16 +167,16 @@ fn edit_requested(group: &str, codec: &str, config: &ResolvedConfig) -> bool {
     match group {
         "images" => {
             matches!(config.get("resize"), Some(ParamValue::Enum(1..=3)))
-                || matches!(format, Some(ParamValue::Enum(2..=7)))
+                || (format_changed && matches!(format, Some(ParamValue::Enum(2..=8))))
                 || (codec == "gif" && trimmed())
         }
-        "audio" => trimmed() || matches!(format, Some(ParamValue::Enum(2..=6))),
+        "audio" => trimmed() || (format_changed && matches!(format, Some(ParamValue::Enum(2..=6)))),
         "video" => {
             trimmed()
-                || matches!(config.get("video_format"), Some(ParamValue::Enum(1..=9)))
+                || (format_changed && matches!(config.get("video_format"), Some(ParamValue::Enum(1..=9))))
                 || matches!(config.get("audio"), Some(ParamValue::Enum(4)))
         }
-        "misc" => matches!(format, Some(ParamValue::Enum(2..=4))),
+        "misc" => format_changed && matches!(format, Some(ParamValue::Enum(2..=4))),
         _ => false,
     }
 }
@@ -240,11 +246,6 @@ pub fn compress(
         discard(output);
         return Err(CodecError::Other(format!("the {} encoder produced an empty file", plugin.display_name())));
     }
-    let edited = output.transformed && !codec.external && edit_requested(plugin.group_id(), plugin.id(), config);
-    if len >= in_len && !edited {
-        discard(output);
-        return Ok(None);
-    }
     let extension = output.extension.trim_start_matches('.').to_ascii_lowercase();
     if !extension.is_empty() && !valid_extension(&extension) {
         discard(output);
@@ -252,6 +253,13 @@ pub fn compress(
             "the {} encoder reported an invalid file extension",
             plugin.display_name()
         )));
+    }
+    let format_changed = crate::output::format_changed(&input.extension(), &extension);
+    let edited =
+        output.transformed && !codec.external && edit_requested(plugin.group_id(), plugin.id(), config, format_changed);
+    if len >= in_len && !edited {
+        discard(output);
+        return Ok(None);
     }
     Ok(Some(Compressed { output, len, extension }))
 }
@@ -263,7 +271,8 @@ mod tests {
     #[test]
     fn edits_are_opt_in_and_specific_to_the_codec_group() {
         let off = ResolvedConfig::new().with("resize", ParamValue::Enum(0)).with("trim_start", ParamValue::Number(0.0));
-        let requested = |group, config: &ResolvedConfig| edit_requested(group, "", config);
+        let requested = |group, config: &ResolvedConfig| edit_requested(group, "", config, true);
+        let same_format = |group, config: &ResolvedConfig| edit_requested(group, "", config, false);
         assert!(!requested("images", &off));
         assert!(!requested("audio", &off));
         let crop = off.clone().with("resize", ParamValue::Enum(3));
@@ -271,12 +280,13 @@ mod tests {
         assert!(!requested("video", &crop));
         let trim = off.with("trim_end", ParamValue::Number(1.0));
         assert!(requested("audio", &trim) && requested("video", &trim));
-        assert!(edit_requested("images", "gif", &trim));
-        assert!(!edit_requested("images", "png", &trim));
-        for (group, last) in [("images", 7), ("audio", 6), ("misc", 4)] {
+        assert!(edit_requested("images", "gif", &trim, true));
+        assert!(!edit_requested("images", "png", &trim, true));
+        for (group, last) in [("images", 8), ("audio", 6), ("misc", 4)] {
             for choice in 0..=last + 1 {
                 let config = ResolvedConfig::new().with("format", ParamValue::Enum(choice));
                 assert_eq!(requested(group, &config), (2..=last).contains(&choice));
+                assert!(!same_format(group, &config));
                 assert!(!requested("video", &config));
             }
         }
@@ -285,6 +295,62 @@ mod tests {
             assert!(requested("video", &config));
             assert!(!requested("audio", &config));
         }
+        let same_mp4 = ResolvedConfig::new().with("video_format", ParamValue::Enum(1));
+        assert!(!same_format("video", &same_mp4));
+    }
+
+    #[test]
+    fn same_format_output_never_exceeds_input_size() {
+        use lighter_plugin_sdk::{CodecPlugin, ParamDef, SandboxHost};
+        use tempfile::tempdir;
+
+        #[derive(Debug)]
+        struct BloatingStub;
+
+        impl CodecPlugin for BloatingStub {
+            fn id(&self) -> &'static str {
+                "png"
+            }
+            fn group_id(&self) -> &'static str {
+                "images"
+            }
+            fn sniff(&self, _: &[u8]) -> u8 {
+                100
+            }
+            fn config_schema(&self) -> &'static [ParamDef] {
+                &[]
+            }
+            fn compress(
+                &self,
+                input: &InputSource,
+                _: &ResolvedConfig,
+                _: &dyn ProgressSink,
+            ) -> Result<OutputMeta, CodecError> {
+                let mut meta = OutputMeta::bytes(vec![0u8; input.len() as usize + 64], "png");
+                meta.transformed = true;
+                Ok(meta)
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let src_path = dir.path().join("photo.png");
+        std::fs::write(&src_path, [1u8; 32]).unwrap();
+        let input = InputSource::from_path(&src_path, dir.path()).unwrap();
+        let registry = Arc::new(Registry::builtin());
+        let tools = Arc::new(ToolLocator::discover());
+        let scratch = Arc::new(ScratchRoot::create(dir.path()).unwrap());
+        let services = Services {
+            workers: Arc::new(WorkerPool::new(Arc::clone(&tools), 1)),
+            registry,
+            tools,
+            scratch,
+            hw: HwSemaphore::new(1),
+        };
+        let codec = CodecInfo { index: 0, group: 0, plugin: Arc::new(BloatingStub), external: false };
+        assert_eq!(codec.plugin.sandbox_host(), SandboxHost::InProcess);
+        let cfg = ResolvedConfig::new().with("format", ParamValue::Enum(6));
+        let sink = lighter_plugin_sdk::NullSink;
+        assert!(compress(&services, &codec, &input, &cfg, &sink).unwrap().is_none());
     }
 
     #[test]

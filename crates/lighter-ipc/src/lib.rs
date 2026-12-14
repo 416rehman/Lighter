@@ -12,7 +12,7 @@
 //! ```no_run
 //! use lighter_ipc::{ClientOptions, Mode, Request, Source};
 //!
-//! let request = Request::Open { mode: Some(Mode::Instant), source: Source::Shell, paths: vec!["C:\\a.png".into()] };
+//! let request = Request::Open { mode: Some(Mode::Instant), source: Source::Shell, action: None, paths: vec!["C:\\a.png".into()] };
 //! match lighter_ipc::send(&request, &ClientOptions::default()) {
 //!     Ok(ack) => println!("queued {}", ack.accepted),
 //!     // None running, or it is exiting and refused the request unseen.

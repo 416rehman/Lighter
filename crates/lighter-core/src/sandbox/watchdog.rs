@@ -49,6 +49,9 @@ pub(crate) struct Watchdog<'a> {
     sink: &'a dyn ProgressSink,
     start: Instant,
     last_activity_ms: AtomicU64,
+    paused_ms: AtomicU64,
+    suspended: AtomicBool,
+    paused_since: Mutex<Option<Instant>>,
     wall: Option<Duration>,
     stall: Duration,
     /// 0 when uncapped.
@@ -67,6 +70,9 @@ impl<'a> Watchdog<'a> {
             sink,
             start: Instant::now(),
             last_activity_ms: AtomicU64::new(0),
+            paused_ms: AtomicU64::new(0),
+            suspended: AtomicBool::new(false),
+            paused_since: Mutex::new(None),
             wall,
             stall: stall.max(TICK),
             memory_limit: 0,
@@ -87,7 +93,53 @@ impl<'a> Watchdog<'a> {
 
     /// Records that the process did something (sent a frame, wrote output, read input).
     pub fn touch(&self) {
-        self.last_activity_ms.store(self.elapsed_ms(), Ordering::Relaxed);
+        self.last_activity_ms.store(self.active_elapsed_ms(), Ordering::Relaxed);
+    }
+
+    /// Suspends or resumes `process` to follow `sink.is_paused()`, excluding paused time from
+    /// wall and stall clocks. Cancellation always resumes/kills cleanly.
+    pub fn sync_pause(&self, process: ProcessRef) {
+        if self.sink.is_cancelled() {
+            if self.suspended.swap(false, Ordering::AcqRel) {
+                let mut slot = self.paused_since.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(since) = slot.take() {
+                    self.paused_ms.fetch_add(since.elapsed().as_millis() as u64, Ordering::Relaxed);
+                }
+            }
+            return;
+        }
+        let want_paused = self.sink.is_paused();
+        let was_paused = self.suspended.load(Ordering::Acquire);
+        if want_paused && !was_paused {
+            let mut slot = self.paused_since.lock().unwrap_or_else(|e| e.into_inner());
+            if slot.is_none() {
+                *slot = Some(Instant::now());
+            }
+            self.suspended.store(true, Ordering::Release);
+            drop(slot);
+            process.suspend();
+        } else if !want_paused && was_paused {
+            let mut slot = self.paused_since.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(since) = slot.take() {
+                self.paused_ms.fetch_add(since.elapsed().as_millis() as u64, Ordering::Relaxed);
+            }
+            self.suspended.store(false, Ordering::Release);
+            drop(slot);
+            self.touch();
+            process.resume();
+        }
+    }
+
+    /// Guarantees a child is not left suspended if the scoped work ends unexpectedly.
+    pub fn ensure_resumed(&self, process: ProcessRef) {
+        if self.suspended.swap(false, Ordering::AcqRel) {
+            let mut slot = self.paused_since.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(since) = slot.take() {
+                self.paused_ms.fetch_add(since.elapsed().as_millis() as u64, Ordering::Relaxed);
+            }
+            drop(slot);
+            process.resume();
+        }
     }
 
     /// Checks every condition once; kills the process and records the reason when one holds.
@@ -130,12 +182,17 @@ impl<'a> Watchdog<'a> {
     }
 
     fn evaluate(&self, over_memory: impl FnOnce() -> bool) -> Option<Fired> {
-        let now_ms = self.elapsed_ms();
         if self.sink.is_cancelled() {
-            Some(Fired::Cancelled)
-        } else if over_memory() {
-            Some(Fired::Memory(self.memory_limit))
-        } else if let Some(wall) = self.wall.filter(|wall| now_ms >= wall.as_millis() as u64) {
+            return Some(Fired::Cancelled);
+        }
+        if over_memory() {
+            return Some(Fired::Memory(self.memory_limit));
+        }
+        if self.suspended.load(Ordering::Acquire) || self.sink.is_paused() {
+            return None;
+        }
+        let now_ms = self.active_elapsed_ms();
+        if let Some(wall) = self.wall.filter(|wall| now_ms >= wall.as_millis() as u64) {
             Some(Fired::WallTimeout(wall))
         } else if now_ms.saturating_sub(self.last_activity_ms.load(Ordering::Relaxed)) >= self.stall.as_millis() as u64
         {
@@ -156,8 +213,10 @@ impl<'a> Watchdog<'a> {
         loop {
             thread::park_timeout(TICK);
             if self.done.load(Ordering::Acquire) {
+                self.ensure_resumed(process);
                 return;
             }
+            self.sync_pause(process);
             self.check(process);
             if process.has_exited() {
                 let since = *exited_at.get_or_insert_with(Instant::now);
@@ -177,8 +236,14 @@ impl<'a> Watchdog<'a> {
         *self.fired.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn elapsed_ms(&self) -> u64 {
-        self.start.elapsed().as_millis() as u64
+    fn active_elapsed_ms(&self) -> u64 {
+        let total = self.start.elapsed().as_millis() as u64;
+        let current_pause = self
+            .paused_since
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map_or(0, |since| since.elapsed().as_millis() as u64);
+        total.saturating_sub(self.paused_ms.load(Ordering::Relaxed).saturating_add(current_pause))
     }
 }
 
@@ -189,18 +254,20 @@ pub(crate) fn guarded<T>(watchdog: &Watchdog<'_>, process: ProcessRef, work: imp
             .name("lighter-sandbox-watchdog".into())
             .spawn_scoped(scope, || watchdog.guard(process))?;
         // Stops the guard even when `work` unwinds; the scope would otherwise wait for it forever.
-        let _stop = StopOnDrop { watchdog, guard: guard.thread() };
+        let _stop = StopOnDrop { watchdog, process, guard: guard.thread() };
         Ok(work())
     })
 }
 
 struct StopOnDrop<'a, 'b> {
     watchdog: &'a Watchdog<'b>,
+    process: ProcessRef,
     guard: &'a thread::Thread,
 }
 
 impl Drop for StopOnDrop<'_, '_> {
     fn drop(&mut self) {
+        self.watchdog.ensure_resumed(self.process);
         self.watchdog.stop();
         self.guard.unpark();
     }
@@ -264,5 +331,30 @@ mod tests {
         watchdog.record(Fired::Cancelled);
         watchdog.record(Fired::Memory(1));
         assert_eq!(watchdog.fired(), Some(Fired::Cancelled));
+    }
+
+    struct PauseFlag {
+        cancelled: AtomicBool,
+        paused: AtomicBool,
+    }
+
+    impl ProgressSink for PauseFlag {
+        fn progress(&self, _: u8) {}
+        fn is_cancelled(&self) -> bool {
+            self.cancelled.load(Ordering::Relaxed)
+        }
+        fn is_paused(&self) -> bool {
+            self.paused.load(Ordering::Relaxed)
+        }
+    }
+
+    #[test]
+    fn paused_time_does_not_trigger_stall_or_wall_timeout() {
+        let sink = PauseFlag { cancelled: AtomicBool::new(false), paused: AtomicBool::new(true) };
+        let watchdog = Watchdog::new(&sink, Some(Duration::from_millis(60)), Duration::from_millis(50));
+        thread::sleep(Duration::from_millis(90));
+        assert_eq!(watchdog.evaluate(|| false), None);
+        sink.cancelled.store(true, Ordering::Relaxed);
+        assert_eq!(watchdog.evaluate(|| false), Some(Fired::Cancelled));
     }
 }

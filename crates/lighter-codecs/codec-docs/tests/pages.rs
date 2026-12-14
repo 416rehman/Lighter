@@ -6,7 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use codec_docs::pdf::pages::{Source, combine, page_count, selected_count, split};
+use codec_docs::pdf::pages::{Source, combine, page_count, selected_count, split, write_images_pdf};
+use codec_docs::pdf::render::{ImageFormat, pdf_to_images};
 use common::{TestHost, qpdf_exe};
 use lighter_plugin_sdk::{CodecError, NullSink, ProgressSink};
 use lopdf::{Document, Object, dictionary};
@@ -112,9 +113,23 @@ fn encrypted_damaged_and_cancelled_inputs_never_publish() {
     let Some(qpdf) = qpdf_exe() else { return };
     let dir = tempfile::tempdir().unwrap();
     let plain = pdf(dir.path(), "book.pdf", &[100]);
-    let locked = dir.path().join("protected.pdf");
+    let perm_dir = tempfile::tempdir().unwrap();
+    let perm_only = perm_dir.path().join("perm.pdf");
     let status =
-        Command::new(qpdf).args(["--encrypt", "", "owner", "256", "--"]).arg(&plain).arg(&locked).status().unwrap();
+        Command::new(&qpdf).args(["--encrypt", "", "owner", "256", "--"]).arg(&plain).arg(&perm_only).status().unwrap();
+    assert!(status.success());
+    assert_eq!(page_count(&TestHost, &NullSink, &perm_only).unwrap(), 1);
+    let split_out = split(&TestHost, &NullSink, &perm_only, &[]).unwrap();
+    assert_eq!(split_out.len(), 1);
+    assert!(split_out[0].exists());
+
+    let locked = dir.path().join("protected.pdf");
+    let status = Command::new(qpdf)
+        .args(["--encrypt", "user-secret", "owner", "256", "--"])
+        .arg(&plain)
+        .arg(&locked)
+        .status()
+        .unwrap();
     assert!(status.success());
     assert!(matches!(page_count(&TestHost, &NullSink, &locked), Err(CodecError::Unsupported(_))));
     assert!(split(&TestHost, &NullSink, &locked, &[]).is_err());
@@ -130,4 +145,70 @@ fn encrypted_damaged_and_cancelled_inputs_never_publish() {
     }
     assert!(matches!(split(&TestHost, &Cancel, &plain, &[]), Err(CodecError::Cancelled)));
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
+}
+
+#[test]
+fn write_images_pdf_and_pdf_to_images_round_trip() {
+    let dir = tempfile::tempdir().unwrap();
+    let png_path = dir.path().join("alpha.png");
+    let mut png_bytes = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut png_bytes, 64, 48);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let rgba: Vec<u8> =
+            (0..(64 * 48)).flat_map(|i| [(i % 255) as u8, 120, 40, if i < 64 { 128 } else { 255 }]).collect();
+        enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+    }
+    fs::write(&png_path, png_bytes).unwrap();
+
+    let jpg_path = dir.path().join("photo.jpg");
+    let mut jpg_bytes = Vec::new();
+    {
+        let enc = jpeg_encoder::Encoder::new(&mut jpg_bytes, 90);
+        let rgb: Vec<u8> = (0..(80 * 60)).flat_map(|i| [40, (i % 200) as u8, 180]).collect();
+        enc.encode(&rgb, 80, 60, jpeg_encoder::ColorType::Rgb).unwrap();
+    }
+    fs::write(&jpg_path, jpg_bytes).unwrap();
+
+    let pdf_path = dir.path().join("combined.pdf");
+    let out_pdf = write_images_pdf(&[png_path, jpg_path], &pdf_path, &NullSink).unwrap();
+    assert_eq!(out_pdf, pdf_path);
+    let doc = Document::load(&out_pdf).unwrap();
+    assert_eq!(doc.get_pages().len(), 2);
+    if qpdf_exe().is_some() {
+        assert_eq!(page_count(&TestHost, &NullSink, &out_pdf).unwrap(), 2);
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        let png_dir = dir.path().join("out-png");
+        let pngs = pdf_to_images(&TestHost, &NullSink, &out_pdf, &png_dir, ImageFormat::Png, 150).unwrap();
+        assert_eq!(pngs.len(), 2);
+        for p in &pngs {
+            let bytes = fs::read(p).unwrap();
+            assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"), "{} not PNG", p.display());
+        }
+
+        let jpg_dir = dir.path().join("out-jpg");
+        let jpgs = pdf_to_images(&TestHost, &NullSink, &out_pdf, &jpg_dir, ImageFormat::Jpeg, 150).unwrap();
+        assert_eq!(jpgs.len(), 2);
+        for p in &jpgs {
+            let bytes = fs::read(p).unwrap();
+            assert!(bytes.starts_with(&[0xFF, 0xD8, 0xFF]), "{} not JPEG", p.display());
+        }
+
+        if let Some(qpdf) = qpdf_exe() {
+            let locked = dir.path().join("user-locked.pdf");
+            let status = Command::new(&qpdf)
+                .args(["--encrypt", "user-pw", "owner-pw", "256", "--"])
+                .arg(&out_pdf)
+                .arg(&locked)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            let err = pdf_to_images(&TestHost, &NullSink, &locked, dir.path(), ImageFormat::Png, 150).unwrap_err();
+            assert!(matches!(err, CodecError::Unsupported(_)), "{err:?}");
+        }
+    }
 }

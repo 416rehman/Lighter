@@ -80,7 +80,7 @@ pub fn open(paths: Vec<PathBuf>, source: Source) -> Result<(), String> {
     let request = if paths.is_empty() {
         Request::Focus
     } else {
-        Request::Open { mode: Some(Mode::Slab), source, paths: paths.clone() }
+        Request::Open { mode: Some(Mode::Slab), source, action: None, paths: paths.clone() }
     };
     if forward(&request)?.is_some() {
         return Ok(());
@@ -124,7 +124,7 @@ pub fn launch(paths: &[PathBuf], handoff: Handoff) -> Result<(), String> {
     if fits {
         return Ok(());
     }
-    let request = Request::Open { mode: Some(Mode::Slab), source: Source::Cli, paths: paths.to_vec() };
+    let request = Request::Open { mode: Some(Mode::Slab), source: Source::Cli, action: None, paths: paths.to_vec() };
     let deadline = Instant::now() + APP_START_TIMEOUT;
     loop {
         match forward(&request) {

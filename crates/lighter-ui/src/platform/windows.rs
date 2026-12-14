@@ -765,7 +765,7 @@ impl NcHook {
         s.mode.store(mode_code(params.mode), Ordering::Relaxed);
         s.touch.store(params.touch, Ordering::Relaxed);
         s.gap.store(params.gap.to_bits(), Ordering::Relaxed);
-        s.batch_buttons.store(chrome::batch_targets(size, params).count() as u8, Ordering::Relaxed);
+        s.batch_buttons.store(chrome::toolbar_targets(size, params).len() as u8, Ordering::Relaxed);
     }
 
     /// The pointer is over this window's non-client parts (strip, edges, dots): winit's

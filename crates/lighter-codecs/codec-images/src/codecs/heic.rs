@@ -161,6 +161,14 @@ fn convert(
             "JPEG replaces transparency with white. Choose Beside to keep the transparent original.".into(),
         ));
     }
+    if FormatChoice::from_config(config) == FormatChoice::Pdf {
+        let pdf = crate::pdf_export::encode_rgba(img)?;
+        let (w, h) = img.dimensions();
+        let mut meta = OutputMeta::bytes(pdf, "pdf").with_dimensions(w, h);
+        meta.transformed = true;
+        sink.progress(100);
+        return Ok(Some(meta));
+    }
     let png = intermediate_png(&pic, config.metadata())?;
     sink.progress(45);
     let choice = match target {

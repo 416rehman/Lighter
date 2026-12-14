@@ -4,13 +4,13 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use codec_video::MP4;
+use codec_video::{MOV, MP4};
 use common::{Config, Gpu};
 use lighter_plugin_sdk::{CodecError, NullSink, ParamValue};
 
 /// A deliberately tiny source. User-requested edits must survive even when they grow the file.
-fn source(tools: &Path, dir: &Path, with_audio: bool) -> PathBuf {
-    let out = dir.join("clip.mp4");
+fn source_named(tools: &Path, dir: &Path, name: &str, with_audio: bool) -> PathBuf {
+    let out = dir.join(name);
     let mut args = vec!["-f", "lavfi", "-i", "color=c=blue:size=320x240:rate=24:duration=2"];
     if with_audio {
         args.extend([
@@ -37,6 +37,10 @@ fn source(tools: &Path, dir: &Path, with_audio: bool) -> PathBuf {
     out
 }
 
+fn source(tools: &Path, dir: &Path, with_audio: bool) -> PathBuf {
+    source_named(tools, dir, "clip.mp4", with_audio)
+}
+
 fn convert(index: u16) -> Config {
     Config::new().set("__threads", ParamValue::Number(1.)).set("video_format", ParamValue::Enum(index))
 }
@@ -45,16 +49,17 @@ fn convert(index: u16) -> Config {
 fn explicit_video_formats_choose_compatible_encoders_and_keep_all_soundtracks() {
     let Some(tools) = common::setup(Gpu::Real) else { return };
     let dir = common::fixtures();
-    let src = source(&tools, dir.path(), true);
-    for (format, extension, container, video, audio) in [
-        (1, "mp4", "mp4", "hevc", "aac"),
-        (2, "mov", "mov", "hevc", "aac"),
-        (3, "mkv", "matroska", "hevc", "aac"),
-        (4, "webm", "webm", "av1", "opus"),
-        (5, "avi", "avi", "h264", "mp3"),
+    let mp4_src = source(&tools, dir.path(), true);
+    let mov_src = source_named(&tools, dir.path(), "clip.mov", true);
+    for (codec, src, format, extension, container, video, audio) in [
+        (&MOV, &mov_src, 1, "mp4", "mp4", "hevc", "aac"),
+        (&MP4, &mp4_src, 2, "mov", "mov", "hevc", "aac"),
+        (&MP4, &mp4_src, 3, "mkv", "matroska", "hevc", "aac"),
+        (&MP4, &mp4_src, 4, "webm", "webm", "av1", "opus"),
+        (&MP4, &mp4_src, 5, "avi", "avi", "h264", "mp3"),
     ] {
         let config = convert(format);
-        let (_scratch, result) = common::compress(&MP4, &src, &config, &NullSink);
+        let (_scratch, result) = common::compress(codec, src, &config, &NullSink);
         let meta = result.unwrap_or_else(|e| panic!("{extension}: {e}"));
         assert!(meta.transformed);
         assert_eq!(meta.extension, extension);
@@ -66,6 +71,42 @@ fn explicit_video_formats_choose_compatible_encoders_and_keep_all_soundtracks() 
         assert_eq!(tracks.len(), 2, "{extension}");
         assert!(tracks.iter().all(|s| s["codec_name"] == audio), "{extension}: {tracks:?}");
         assert!((common::duration(&after) - 2.0).abs() < 0.15, "{extension}");
+    }
+}
+
+#[test]
+fn same_format_selection_never_exceeds_input_size() {
+    let Some(tools) = common::setup(Gpu::Real) else { return };
+    let dir = common::fixtures();
+    let src = dir.path().join("already-tiny.mp4");
+    common::make(
+        &tools,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:size=160x120:rate=10:duration=2",
+            "-c:v",
+            "libx265",
+            "-crf",
+            "34",
+            "-threads",
+            "1",
+        ],
+        &src,
+    );
+    let in_len = std::fs::metadata(&src).unwrap().len();
+    for format in [0, 1] {
+        let (_scratch, result) = common::compress(&MP4, &src, &convert(format), &NullSink);
+        match result {
+            Err(CodecError::AlreadyOptimal(_)) => {}
+            Ok(meta) => {
+                assert!(!meta.transformed);
+                let out_len = std::fs::metadata(common::output_path(&meta)).unwrap().len();
+                assert!(out_len < in_len, "format {format}: {out_len} >= {in_len}");
+            }
+            Err(other) => panic!("format {format}: unexpected error {other:?}"),
+        }
     }
 }
 
@@ -238,14 +279,15 @@ fn gif_rejects_destructive_edits_and_requires_trim_for_long_sources() {
         &src,
     );
     let original = std::fs::read(&src).unwrap();
-    for (config, message) in [
-        (convert(9).set("output", ParamValue::Enum(1)), "Beside"),
-        (convert(9).intensity(0), "Balanced"),
-        (convert(9), "30 seconds"),
-    ] {
+    let (_scratch, result) = common::compress(&MP4, &src, &convert(9).set("output", ParamValue::Enum(1)), &NullSink);
+    let error = result.unwrap_err();
+    assert!(error.to_string().contains("Beside"), "{error}");
+
+    for config in [convert(9).intensity(0), convert(9)] {
         let (_scratch, result) = common::compress(&MP4, &src, &config, &NullSink);
-        let error = result.unwrap_err();
-        assert!(error.to_string().contains(message), "{error}");
+        let meta = result.unwrap_or_else(|e| panic!("GIF should convert without trim/intensity restriction: {e}"));
+        assert_eq!(meta.extension, "gif");
+        assert!(std::fs::read(common::output_path(&meta)).unwrap().starts_with(b"GIF89a"));
     }
     let config = convert(9).set("trim_start", ParamValue::Number(30.0));
     let cancel = common::Recorder::cancelling_at(30);

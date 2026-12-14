@@ -25,6 +25,7 @@ pub(crate) enum Command {
     CancelAll,
     CancelFiles(Vec<FileId>),
     Run(RunAction, Option<FileId>),
+    Rerun(Vec<FileId>),
     Remove(Vec<u32>),
     Save,
     RevealSettings,
@@ -249,6 +250,10 @@ fn on_session(shared: &Arc<Shared>, session: &Session, command: Command) {
                     session.cancel();
                 }
             }
+            shared.bump();
+        }
+        Command::Rerun(ids) => {
+            session.rerun(&ids);
             shared.bump();
         }
         Command::Remove(cores) => {

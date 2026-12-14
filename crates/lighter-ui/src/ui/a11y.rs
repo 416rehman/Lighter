@@ -23,6 +23,8 @@ pub const SLAB: NodeId = NodeId(6);
 pub const STATUS: NodeId = NodeId(7);
 pub const PROGRESS: NodeId = NodeId(8);
 pub const COMPARTMENT: NodeId = NodeId(9);
+pub const GROUP_TOGGLE: NodeId = NodeId(10);
+pub const REMOVE_SELECTED: NodeId = NodeId(11);
 const BAND_BASE: u64 = 0x100;
 const BATCH_BASE: u64 = 0x10;
 const FILE_RUN_BASE: u64 = 0x30;
@@ -33,6 +35,7 @@ const PANEL_BASE: u64 = 0x2_0000;
 const RESET: u64 = 1;
 const APPLY: u64 = 2;
 const DISCARD: u64 = 9;
+const COMBINE_PDF: u64 = 10;
 const INPUT: u64 = 3;
 const TABS: u64 = 4;
 const MORE: u64 = 5;
@@ -93,6 +96,7 @@ fn panel_node(id: NodeId) -> Option<PanelNode> {
     let off = id.0.checked_sub(PANEL_BASE)?;
     Some(match off {
         RESET => PanelNode::Stop(Stop::Reset, Some(Target::Reset)),
+        COMBINE_PDF => PanelNode::Stop(Stop::CombinePdf, Some(Target::CombinePdf)),
         COPY_ERROR => PanelNode::Stop(Stop::CopyError, Some(Target::CopyError)),
         RESULT_MORE => PanelNode::Stop(Stop::ResultMore, Some(Target::ResultMore)),
         PLAY_TRIM => PanelNode::Stop(Stop::PlayTrim, Some(Target::PlayTrim)),
@@ -160,11 +164,14 @@ impl Ui {
         match self.focus {
             Some(Focus::Control(c)) => CONTROLS[chrome::Control::ALL.iter().position(|&x| x == c).unwrap_or(0)],
             Some(Focus::Gear) => GEAR,
+            Some(Focus::GroupToggle) => GROUP_TOGGLE,
+            Some(Focus::RemoveSelected) => REMOVE_SELECTED,
             Some(Focus::Batch(a)) => NodeId(BATCH_BASE + a as u64),
             Some(Focus::Slab) => SLAB,
             Some(Focus::Tile(i)) if i < self.tiles.len() => tile_id(i),
             Some(Focus::Panel(stop)) => match stop {
                 Stop::Reset => panel_id(RESET),
+                Stop::CombinePdf => panel_id(COMBINE_PDF),
                 Stop::Apply => panel_id(APPLY),
                 Stop::Discard => panel_id(DISCARD),
                 Stop::Input => panel_id(INPUT),
@@ -283,20 +290,24 @@ impl Ui {
             error.add_action(Action::Focus);
             push(nodes, panel_id(COPY_ERROR), error);
         }
-        let file = matches!(self.panel.scope(), Some(Scope::File(_)));
+        let categorized = matches!(self.panel.scope(), Some(Scope::File(_) | Scope::Selection { .. }));
         let mut menu_items = Vec::new();
         let primary = self.panel.result().or_else(|| self.panel.original()).map(|result| result.actions());
         for result in [self.panel.result(), self.panel.original()].into_iter().flatten() {
             let mut label = Node::new(Role::Label);
             label.set_value(format!("{}, {}, {}", result.heading, result.name, result.size));
             push(nodes, panel_id(if result.original { ORIGINAL_NAME } else { RESULT_NAME }), label);
-            for action in result.actions() {
+        }
+        if primary.is_some() {
+            for action in ResultAction::ALL {
                 let Some(rect) = self.panel.stop_rect(Stop::Result(action)) else { continue };
                 let in_menu = self.panel.more_open()
                     && !primary.is_some_and(|[open, reveal, _]| action == open || action == reveal);
                 let mut button = Node::new(if in_menu { Role::MenuItem } else { Role::Button });
                 button.set_label(action.label());
-                button.set_description(result.name.clone());
+                if let Some(res) = if action.original() { self.panel.original() } else { self.panel.result() } {
+                    button.set_description(res.name.clone());
+                }
                 button.set_bounds(at(rect));
                 button.add_action(Action::Click);
                 button.add_action(Action::Focus);
@@ -325,7 +336,7 @@ impl Ui {
             menu.set_children(menu_items);
             push(nodes, panel_id(RESULT_MENU), menu);
         }
-        if file {
+        if categorized || self.panel.is_global() {
             let mut ids = Vec::new();
             for tab in FileTab::ALL {
                 let Some(rect) = self.panel.stop_rect(Stop::FileTab(tab)) else { continue };
@@ -345,6 +356,8 @@ impl Ui {
                 list.set_children(ids);
                 push(nodes, panel_id(FILE_TABS), list);
             }
+        }
+        if matches!(self.panel.scope(), Some(Scope::File(_))) {
             let play = if self.panel.playing_trim() { "Pause trim preview" } else { "Play trim preview" };
             let info = self.panel.document_status();
             if !info.is_empty() {
@@ -380,7 +393,7 @@ impl Ui {
                 push(nodes, panel_id(id), button);
             }
         }
-        if !self.panel.is_global() {
+        if self.panel.stop_rect(Stop::Reset).is_some() {
             let mut reset = Node::new(Role::Button);
             reset.set_label(self.panel.reset_label());
             reset.set_description(self.panel.reset_help());
@@ -391,6 +404,8 @@ impl Ui {
             reset.add_action(Action::Click);
             reset.add_action(Action::Focus);
             push(nodes, panel_id(RESET), reset);
+        }
+        if !self.panel.is_global() {
             for a in run::ALL {
                 if let Some(r) = self.panel.stop_rect(Stop::Run(a)) {
                     let mut button = Node::new(Role::Button);
@@ -402,6 +417,14 @@ impl Ui {
                 }
             }
         }
+        if let Some(rect) = self.panel.stop_rect(Stop::CombinePdf) {
+            let mut button = Node::new(Role::Button);
+            button.set_label("Combine to PDF");
+            button.set_bounds(at(rect));
+            button.add_action(Action::Click);
+            button.add_action(Action::Focus);
+            push(nodes, panel_id(COMBINE_PDF), button);
+        }
         if let Some(count) = self.panel.pending() {
             let label = apply_label(count);
             for (id, stop, label) in
@@ -409,8 +432,8 @@ impl Ui {
             {
                 let Some(rect) = self.panel.stop_rect(stop) else { continue };
                 let mut node = Node::new(Role::Button);
-                if file && stop == Stop::Apply {
-                    node.set_label(if self.panel.file_tab() == FileTab::Convert { "Convert" } else { "Recompress" });
+                if categorized && stop == Stop::Apply {
+                    node.set_label("Apply");
                     node.set_description(label);
                 } else {
                     node.set_label(label);
@@ -420,6 +443,15 @@ impl Ui {
                 node.add_action(Action::Focus);
                 push(nodes, panel_id(id), node);
             }
+        } else if let Some(rerun) = self.panel.rerun_label()
+            && let Some(rect) = self.panel.stop_rect(Stop::Apply)
+        {
+            let mut node = Node::new(Role::Button);
+            node.set_label(rerun);
+            node.set_bounds(at(rect));
+            node.add_action(Action::Click);
+            node.add_action(Action::Focus);
+            push(nodes, panel_id(APPLY), node);
         }
         if let Some(status) = self.panel.status() {
             // A label's text is its value: screen readers name it from there.
@@ -478,10 +510,10 @@ impl Ui {
         for (p, row) in self.panel.rows().iter().enumerate() {
             // A file keeps all of its settings while switching tabs. Expose only the visible
             // ones, including the numeric start and end fields for the trim handles.
-            if file && self.panel.stop_rect(Stop::Param(p)).is_none() {
+            if (categorized || self.panel.is_global()) && self.panel.stop_rect(Stop::Param(p)).is_none() {
                 continue;
             }
-            let shown = row.def.display(row.value);
+            let shown = super::panel::controls::row_display(row);
             if !self.panel.available(p) {
                 let mut node = Node::new(Role::Label);
                 node.set_label(row.def.label);
@@ -577,6 +609,7 @@ impl Ui {
         let files = format_file_count(t.files);
         match self.batch {
             Some(crate::backend::RunState::Paused) => return format!("Paused. {files}"),
+            Some(crate::backend::RunState::Ready) => return format!("Ready. {files}"),
             Some(crate::backend::RunState::Stopped) => return format!("Stopped. {files}"),
             _ => {}
         }
@@ -637,6 +670,25 @@ impl Ui {
             button.add_action(Action::Focus);
             nodes.push((id, button));
             children.push(id);
+        }
+        if let Some(r) = chrome::remove_selected_target(self.size, self.hit_params()) {
+            let mut button = Node::new(Role::Button);
+            button.set_label("Remove selected files");
+            button.set_bounds(self.ak_rect(r));
+            button.add_action(Action::Click);
+            button.add_action(Action::Focus);
+            nodes.push((REMOVE_SELECTED, button));
+            children.push(REMOVE_SELECTED);
+        }
+        if let Some(r) = chrome::group_toggle_target(self.size, self.hit_params()) {
+            let mut button = Node::new(Role::Button);
+            button.set_label("Group files by type");
+            button.set_toggled(if self.grouped_tiles { Toggled::True } else { Toggled::False });
+            button.set_bounds(self.ak_rect(r));
+            button.add_action(Action::Click);
+            button.add_action(Action::Focus);
+            nodes.push((GROUP_TOGGLE, button));
+            children.push(GROUP_TOGGLE);
         }
 
         let slab_rect = self.ak_rect(self.content_rect());
@@ -849,6 +901,10 @@ impl Ui {
             Some(Focus::Control(chrome::Control::ALL[i]))
         } else if target == GEAR {
             Some(Focus::Gear)
+        } else if target == REMOVE_SELECTED && chrome::remove_selected_target(self.size, self.hit_params()).is_some() {
+            Some(Focus::RemoveSelected)
+        } else if target == GROUP_TOGGLE && chrome::group_toggle_target(self.size, self.hit_params()).is_some() {
+            Some(Focus::GroupToggle)
         } else if let Some((action, _)) =
             chrome::batch_targets(self.size, self.hit_params()).find(|(a, _)| target == NodeId(BATCH_BASE + *a as u64))
         {
@@ -923,7 +979,7 @@ mod tests {
             assert_eq!(find(FILE_TAB_BASE + tab as u64).is_some(), visible);
         }
         let apply = find(APPLY).unwrap();
-        assert_eq!(apply.label(), Some("Recompress"));
+        assert_eq!(apply.label(), Some("Apply"));
         assert_eq!(apply.description(), Some("Apply all changes to 2 files"));
         let click = |offset| ActionRequest {
             action: Action::Click,
