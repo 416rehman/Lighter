@@ -707,7 +707,7 @@ mod host {
             request
         };
 
-        check("default menu: one Make Lighter entry that sends the local items, instant", || {
+        check("default menu: one Make Lighter entry that opens the app with local items", || {
             let items = host.menu_items(&selection);
             assert_eq!(items.len(), 1);
             assert_eq!((items[0].name.as_str(), items[0].label.as_str()), ("Lighter::MakeLighter", "Make Lighter"));
@@ -716,28 +716,23 @@ mod host {
             let request = receive(&mut server);
             assert_eq!(
                 request,
-                Request::Open {
-                    mode: Some(Mode::Instant),
-                    source: Source::Shell,
-                    action: None,
-                    paths: expected.clone(),
-                }
+                Request::Open { mode: Some(Mode::Slab), source: Source::Shell, action: None, paths: expected.clone() }
             );
             wait_for_log("items handed to the running instance");
             host.release(items);
             host.assert_files_released("single entry");
         });
 
-        check("shell mode = slab: Make Lighter opens the slab", || {
-            set_config(&dirs, "[shell]\nmode = \"slab\"\n");
+        check("shell mode = background: Make Lighter compresses silently", || {
+            set_config(&dirs, "[shell]\nmode = \"background\"\n");
             let items = host.menu_items(&local);
             assert_eq!(items.len(), 1);
             assert_eq!(items[0].label, "Make Lighter");
             activate(&items[0]);
             let Request::Open { mode, .. } = receive(&mut server) else { panic!("expected open") };
-            assert_eq!(mode, Some(Mode::Slab));
+            assert_eq!(mode, Some(Mode::Instant));
             host.release(items);
-            host.assert_files_released("slab mode");
+            host.assert_files_released("background mode");
         });
 
         check("submenu = true: Lighter ▸ three entries, each with its mode", || {
@@ -771,7 +766,7 @@ mod host {
             let (head, listed) = text.split_once("---\n").expect("report separator");
             let head: Vec<&str> = head.lines().collect();
             assert_eq!(head.len(), 5, "{head:?}");
-            assert_eq!((head[0], head[2], head[3]), ("--from-list", "--mode", "instant"));
+            assert_eq!((head[0], head[2], head[3]), ("--from-list", "--mode", "slab"));
             let list = PathBuf::from(head[1]);
             assert_eq!(list.parent(), Some(dirs.tmp.as_path()));
             assert!(lighter_ipc::list_file::is_batch_file(&list));

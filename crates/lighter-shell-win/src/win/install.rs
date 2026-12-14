@@ -1015,9 +1015,9 @@ impl fmt::Display for ShellStatus {
             f,
             "Click     {} \u{00B7} submenu {}",
             match self.settings.mode {
-                crate::ShellMode::Instant => "Instant",
+                crate::ShellMode::Instant => "Background",
                 crate::ShellMode::Aggressive => "Aggressive",
-                crate::ShellMode::Slab => "Slab",
+                crate::ShellMode::Slab => "App",
             },
             if self.settings.submenu { "on" } else { "off" }
         )?;

@@ -105,19 +105,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_one_make_lighter_entry_that_optimizes_in_the_background() {
+    fn default_is_one_make_lighter_entry_that_opens_the_app() {
         let Layout::Single(entry) = layout(ShellSettings::default(), None) else { panic!("expected one entry") };
         assert_eq!(entry.label, "Make Lighter");
-        assert_eq!(entry.mode, Mode::Instant);
+        assert_eq!(entry.mode, Mode::Slab);
         assert_eq!(entry.action, None);
     }
 
     #[test]
-    fn slab_mode_keeps_the_title_and_opens_the_slab() {
-        let settings = ShellSettings { mode: ShellMode::Slab, submenu: false, ..ShellSettings::default() };
+    fn background_mode_keeps_the_title_and_optimizes_silently() {
+        let settings = ShellSettings { mode: ShellMode::Instant, submenu: false, ..ShellSettings::default() };
         let Layout::Single(entry) = layout(settings, None) else { panic!("expected one entry") };
         assert_eq!(entry.label, "Make Lighter");
-        assert_eq!(entry.mode, Mode::Slab);
+        assert_eq!(entry.mode, Mode::Instant);
         assert_eq!(entry.action, None);
     }
 

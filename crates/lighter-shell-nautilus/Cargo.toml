@@ -27,7 +27,7 @@ harness = false
 # The `[shell]` config parser and the inline-message size estimate the Explorer handler uses, so
 # both file managers read the same settings and split large selections the same way. The crate's
 # Windows parts are behind cfg(windows); on Linux it is std, miniz_oxide and thiserror.
-lighter-shell-win = { path = "../lighter-shell-win", version = "1.0.0" }
+lighter-shell-win = { path = "../lighter-shell-win", version = "1.0.1" }
 # Synchronous client, wire format and list files only (the workspace entry leaves the `server`
 # feature off): no tokio or serde inside Nautilus.
 lighter-ipc.workspace = true

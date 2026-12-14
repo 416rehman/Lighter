@@ -67,6 +67,8 @@ const ECHO_SLOP: f32 = 1.0;
 const SCRUB_LABEL_REACH: f32 = 120.0;
 /// Consecutive presses of one kind that switch the posture.
 const POSTURE_VOTES: i8 = 3;
+/// Height of the per-group chip bar above grouped tiles.
+const GROUP_BAR_H: f32 = 30.0;
 
 /// Side effects the window layer performs.
 #[derive(Clone, Debug, PartialEq)]
@@ -851,8 +853,18 @@ impl Ui {
             .unwrap_or(0)
     }
 
+    fn group_label(&self, group: u8) -> String {
+        match self.groups.iter().find(|g| g.group == group).map(|g| g.name.as_str()).filter(|s| !s.is_empty()) {
+            Some(name) => {
+                let mut chars = name.chars();
+                chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default()
+            }
+            None => group_display_name(group).to_owned(),
+        }
+    }
+
     fn reorder_tiles(&mut self) {
-        if self.grouped_tiles && self.can_group_tiles() {
+        if self.grouped_tiles && self.groups.len() >= 2 {
             let order: Vec<(FileIndex, u8)> = self.tiles.iter().map(|t| (t.index, self.tile_group(t.index))).collect();
             self.tiles.sort_by_key(|t| {
                 let g = order.iter().find(|(id, _)| *id == t.index).map_or(0, |x| x.1);
@@ -877,6 +889,9 @@ impl Ui {
         self.hover_left = None;
         self.hovered_group_chip = None;
         self.laid_out_for = None;
+        if let Some(p) = self.pointer {
+            self.hit = self.hit_test_at(p);
+        }
         self.redraw = true;
         self.a11y_dirty = true;
     }
@@ -891,10 +906,14 @@ impl Ui {
     pub fn confirm_clear_batch(&mut self) {
         self.selected.clear();
         self.selection_anchor = None;
+        self.grouped_tiles = false;
         let result = self.backend.run_action(RunAction::Clear, None);
         if result.is_ok() {
             self.file_tip = None;
             self.press = None;
+        }
+        if let Some(p) = self.pointer {
+            self.hit = self.hit_test_at(p);
         }
         self.report(result);
         self.redraw = true;
@@ -904,6 +923,10 @@ impl Ui {
     pub(super) fn remove_files(&mut self, files: &[FileIndex]) {
         if files.is_empty() {
             return;
+        }
+        let unique_removed = files.iter().collect::<BTreeSet<_>>().len();
+        if unique_removed >= self.file_count() {
+            self.grouped_tiles = false;
         }
         for &i in files {
             self.selected.remove(&i);
@@ -926,6 +949,9 @@ impl Ui {
             _ => {}
         }
         let result = self.backend.remove(files);
+        if let Some(p) = self.pointer {
+            self.hit = self.hit_test_at(p);
+        }
         self.report(result);
         self.redraw = true;
         self.a11y_dirty = true;
@@ -951,8 +977,8 @@ impl Ui {
         if group_files.is_empty() {
             return;
         }
+        let all_selected = group_files.iter().all(|id| self.selected.contains(id));
         if self.mods.command() {
-            let all_selected = group_files.iter().all(|id| self.selected.contains(id));
             if all_selected {
                 for id in &group_files {
                     self.selected.remove(id);
@@ -961,6 +987,9 @@ impl Ui {
                 self.selected.extend(group_files.iter().copied());
             }
             self.selection_anchor = self.selected.iter().next().copied();
+        } else if all_selected && self.selected.len() == group_files.len() {
+            self.selected.clear();
+            self.selection_anchor = None;
         } else {
             self.selected = group_files.iter().copied().collect();
             self.selection_anchor = self.selected.iter().next().copied();
@@ -976,6 +1005,9 @@ impl Ui {
                 let open_group = (!self.mods.command()).then_some(group);
                 self.open_scope(Scope::Selection { files, group: open_group });
             }
+        }
+        if let Some(p) = self.pointer {
+            self.hit = self.hit_test_at(p);
         }
         self.redraw = true;
         self.a11y_dirty = true;
@@ -1888,6 +1920,8 @@ impl Ui {
         self.selection_anchor = None;
         if matches!(self.focus, Some(Focus::Panel(_))) {
             self.focus = self.focus_visible.then_some(Focus::Gear);
+        } else if !self.focus_visible && matches!(self.focus, Some(Focus::Tile(_))) {
+            self.focus = None;
         }
         self.a11y_dirty = true;
     }
@@ -2751,7 +2785,6 @@ impl Ui {
         self.band_pips.clear();
         self.selected.clear();
         self.selection_anchor = None;
-        self.grouped_tiles = false;
         self.group_bar.clear();
         self.hovered_group_chip = None;
         self.focus = None;
@@ -2789,7 +2822,7 @@ impl Ui {
         let slab = self.content_rect();
         let slab_px = slab.to_px(self.scale);
         let grouped =
-            self.grouped_tiles && self.can_group_tiles() && !mosaic_regime && next.is_per_file() && slab.h > 70.0;
+            self.grouped_tiles && self.groups.len() >= 2 && !mosaic_regime && next.is_per_file() && slab.h > 70.0;
         let group_chip_key = if grouped {
             self.groups.iter().fold(0u64, |acc, g| acc.wrapping_mul(31).wrapping_add(u64::from(g.group) ^ g.files))
         } else {
@@ -2818,7 +2851,7 @@ impl Ui {
         self.group_bar.clear();
         let mut tile_slab = slab;
         if grouped {
-            const GROUP_BAR_H: f32 = 30.0;
+            self.reorder_tiles();
             tile_slab.y += GROUP_BAR_H;
             tile_slab.h = (tile_slab.h - GROUP_BAR_H).max(0.0);
             let style = typo::LABEL.scaled(self.text_scale);
@@ -2828,7 +2861,7 @@ impl Ui {
                 if count == 0 {
                     continue;
                 }
-                let text = format!("{} \u{b7} {count}", group_display_name(g.group));
+                let text = format!("{} \u{b7} {count}", self.group_label(g.group));
                 let w = (self.text.measure(&text, &style) + 18.0).round();
                 if x + w > slab.right() - 12.0 && !self.group_bar.is_empty() {
                     break;
@@ -3227,6 +3260,15 @@ impl Ui {
             tiles::build_tiles(&mut self.departing, &mut frame);
         }
         if !self.tiles.is_empty() {
+            let grouped_bar = !self.group_bar.is_empty();
+            let tile_slab = if grouped_bar {
+                Rect::new(slab.x, slab.y + GROUP_BAR_H, slab.w, (slab.h - GROUP_BAR_H).max(0.0))
+            } else {
+                slab
+            };
+            if grouped_bar {
+                scene.push_clip(tile_slab);
+            }
             let mut frame = tiles::TileFrame {
                 scene: &mut *scene,
                 text: &mut self.text,
@@ -3235,7 +3277,7 @@ impl Ui {
                 now,
                 reduced,
                 tier: self.tier,
-                area: slab,
+                area: tile_slab,
                 hovered: self.hovered_tile,
                 focused: focused_tile,
                 labels: &labels,
@@ -3251,16 +3293,31 @@ impl Ui {
             if let Some(r) = tiles::build_tiles(&mut self.tiles, &mut frame) {
                 focus_rect = Some(r);
             }
-            if !self.group_bar.is_empty() {
-                let chip_style = typo::LABEL.scaled(self.text_scale);
+            if grouped_bar {
                 let px = scene.hairline_px();
-                if let Some(first) = self.group_bar.first() {
-                    let bar_bottom = first.1.bottom() + 4.0;
-                    scene.hline(Layer::Content, slab.x, slab.right(), bar_bottom, color::HAIRLINE_3, px);
+                let sep = color::PRIMARY_INK.fade(0.32 * dim);
+                let sep_w = px * 2.0;
+                for pair in self.tiles.windows(2) {
+                    if self.tile_group(pair[0].index) != self.tile_group(pair[1].index) {
+                        let prev = pair[0].current_rect();
+                        let next = pair[1].current_rect();
+                        if (prev.y - next.y).abs() < 4.0 {
+                            let x = (prev.right() + next.x) * 0.5;
+                            scene.vline(Layer::Overlay, x, next.y + 4.0, next.bottom() - 4.0, sep, sep_w);
+                        } else {
+                            let y = (prev.bottom() + next.y) * 0.5;
+                            scene.hline(Layer::Overlay, tile_slab.x + 8.0, tile_slab.right() - 8.0, y, sep, sep_w);
+                        }
+                    }
                 }
+                scene.pop_clip();
+                let bar = Rect::new(slab.x, slab.y, slab.w, GROUP_BAR_H);
+                scene.rect(Layer::Content, bar, color::CANVAS_BASE, 0.0);
+                scene.hline(Layer::Content, slab.x, slab.right(), bar.bottom(), color::HAIRLINE_3, px);
+                let chip_style = typo::LABEL.scaled(self.text_scale);
                 for &(g, rect) in &self.group_bar {
                     let count = self.group_tile_count(g);
-                    let text = format!("{} \u{b7} {count}", group_display_name(g));
+                    let text = format!("{} \u{b7} {count}", self.group_label(g));
                     let selected = self.is_group_selected(g);
                     let hovered = self.hovered_group_chip == Some(g);
                     let fill = if selected {
@@ -3278,21 +3335,6 @@ impl Ui {
                     let tx = rect.x + ((rect.w - tw) * 0.5).max(6.0);
                     let ty = rect.center().y + chip_style.size * 0.36;
                     self.text.draw(scene, Layer::Content, &text, &chip_style, ink, Point::new(tx, ty));
-                }
-                let sep = color::PRIMARY_INK.fade(0.22 * dim);
-                let sep_w = px * 1.5;
-                for pair in self.tiles.windows(2) {
-                    if self.tile_group(pair[0].index) != self.tile_group(pair[1].index) {
-                        let prev = pair[0].current_rect();
-                        let next = pair[1].current_rect();
-                        if (prev.y - next.y).abs() < 4.0 {
-                            let x = (prev.right() + next.x) * 0.5;
-                            scene.vline(Layer::Content, x, next.y + 4.0, next.bottom() - 4.0, sep, sep_w);
-                        } else {
-                            let y = (prev.bottom() + next.y) * 0.5;
-                            scene.hline(Layer::Content, slab.x + 8.0, slab.right() - 8.0, y, sep, sep_w);
-                        }
-                    }
                 }
             }
         }
@@ -4039,5 +4081,272 @@ mod tests {
         click(&mut ui, docs_chip);
         ui.update(1.4);
         assert_eq!(ui.selected_files(), vec![2, 3]);
+        click(&mut ui, docs_chip);
+        ui.update(1.5);
+        assert!(ui.selected_files().is_empty());
+        assert!(!ui.panel.is_open());
+    }
+
+    #[derive(Clone)]
+    struct MockSessionBackend(std::rc::Rc<std::cell::RefCell<MockSessionState>>);
+
+    struct MockSessionState {
+        store: panel::tests::Store,
+        items: Vec<(u8, String)>,
+        run: Option<RunState>,
+        commands: Vec<(RunAction, Option<FileIndex>)>,
+        removed: Vec<Vec<FileIndex>>,
+        clear_pending: bool,
+        announce_pending: bool,
+        touch_after_renumber: bool,
+    }
+
+    impl MockSessionState {
+        fn new(items: Vec<(u8, String)>, run: Option<RunState>) -> std::rc::Rc<std::cell::RefCell<Self>> {
+            let store = panel::tests::Store::new(items.len() as u32, 0);
+            std::rc::Rc::new(std::cell::RefCell::new(MockSessionState {
+                store,
+                items,
+                run,
+                commands: Vec::new(),
+                removed: Vec::new(),
+                clear_pending: false,
+                announce_pending: true,
+                touch_after_renumber: false,
+            }))
+        }
+    }
+
+    impl Backend for MockSessionBackend {
+        fn connect(&mut self, _waker: Waker) {}
+        fn status(&self) -> BackendStatus {
+            BackendStatus::Connected
+        }
+        fn submit(&mut self, _submission: Submission) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn poll(&mut self, events: &mut Vec<BackendEvent>) {
+            let mut s = self.0.borrow_mut();
+            if std::mem::take(&mut s.clear_pending) {
+                events.push(BackendEvent::SessionCleared);
+                return;
+            }
+            if std::mem::take(&mut s.announce_pending) && !s.items.is_empty() {
+                let count = s.items.len() as u32;
+                events.push(BackendEvent::FilesAdded { first: 0, count });
+                events.push(BackendEvent::GroupsChanged);
+                if std::mem::take(&mut s.touch_after_renumber) {
+                    for i in 0..count {
+                        events.push(BackendEvent::FileUpdated(i));
+                        events.push(BackendEvent::SurfaceReady(i));
+                    }
+                }
+            }
+        }
+        fn drain_cells(&mut self, mirror: &mut CellMirror) {
+            let s = self.0.borrow();
+            if s.clear_pending {
+                return;
+            }
+            if mirror.len() != s.items.len() {
+                let cells: Vec<u32> = s
+                    .items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (g, _))| {
+                        crate::cells::Cell::pack(*g, crate::cells::CellState::Done, false, 50, (i * 19 % 251) as u8, 0)
+                            .0
+                    })
+                    .collect();
+                mirror.replace(&cells);
+            }
+        }
+        fn file(&self, index: FileIndex) -> Option<crate::backend::FileInfo> {
+            let s = self.0.borrow();
+            let (group, name) = s.items.get(index as usize)?;
+            Some(crate::backend::FileInfo {
+                name: name.clone(),
+                path: None,
+                group: *group,
+                kind: if *group == 0 {
+                    crate::backend::SurfaceKind::Image
+                } else {
+                    crate::backend::SurfaceKind::Document
+                },
+                bytes_in: 1_000_000,
+                bytes_out: Some(450_000),
+                page_aspect: None,
+                ssim: None,
+                error: None,
+            })
+        }
+        fn surface(&self, _index: FileIndex) -> Option<SurfaceData> {
+            None
+        }
+        fn groups(&self) -> Vec<GroupSummary> {
+            let s = self.0.borrow();
+            let mut counts = std::collections::BTreeMap::<u8, u64>::new();
+            for (g, _) in &s.items {
+                *counts.entry(*g).or_default() += 1;
+            }
+            counts
+                .into_iter()
+                .map(|(group, files)| GroupSummary {
+                    group,
+                    name: group_display_name(group).to_owned(),
+                    files,
+                    bytes_in: files * 1_000_000,
+                    bytes_out: files * 450_000,
+                    finished: files,
+                })
+                .collect()
+        }
+        fn totals(&self) -> Totals {
+            let files = self.0.borrow().items.len() as u64;
+            Totals { files, finished: files, ..Totals::default() }
+        }
+        fn value(&self, scope: &Scope, key: &str) -> Option<(crate::backend::ParamValue, crate::backend::Origin)> {
+            self.0.borrow().store.value(scope, key)
+        }
+        fn set_override(
+            &mut self,
+            scope: Scope,
+            key: &str,
+            value: crate::backend::ParamValue,
+        ) -> Result<(), BackendError> {
+            self.0.borrow_mut().store.set_override(scope, key, value)
+        }
+        fn reset(&mut self, scope: Scope) -> Result<(), BackendError> {
+            self.0.borrow_mut().store.reset(scope)
+        }
+        fn apply(&mut self, scope: Scope) -> Result<(), BackendError> {
+            self.0.borrow_mut().store.apply(scope)
+        }
+        fn undo(&mut self) -> Result<(), BackendError> {
+            Err(BackendError::NothingToUndo)
+        }
+        fn redo(&mut self) -> Result<(), BackendError> {
+            Err(BackendError::NothingToRedo)
+        }
+        fn cancel(&mut self, _target: crate::backend::CancelTarget) -> Result<(), BackendError> {
+            Ok(())
+        }
+        fn run_state(&self, _file: Option<FileIndex>) -> Option<RunState> {
+            self.0.borrow().run
+        }
+        fn run_action(&mut self, action: RunAction, file: Option<FileIndex>) -> Result<(), BackendError> {
+            let mut s = self.0.borrow_mut();
+            s.commands.push((action, file));
+            if action == RunAction::Stop && file.is_none() {
+                s.run = Some(RunState::Stopped);
+            } else if action == RunAction::Clear && file.is_none() {
+                s.items.clear();
+                s.run = None;
+                s.clear_pending = true;
+                s.announce_pending = false;
+            }
+            Ok(())
+        }
+        fn remove(&mut self, files: &[FileIndex]) -> Result<(), BackendError> {
+            let mut s = self.0.borrow_mut();
+            s.removed.push(files.to_vec());
+            let remove_set: std::collections::BTreeSet<FileIndex> = files.iter().copied().collect();
+            let mut idx = 0u32;
+            s.items.retain(|_| {
+                let keep = !remove_set.contains(&idx);
+                idx += 1;
+                keep
+            });
+            s.clear_pending = true;
+            s.announce_pending = !s.items.is_empty();
+            s.touch_after_renumber = true;
+            Ok(())
+        }
+        fn global_tabs(&self) -> Vec<crate::backend::GlobalTab> {
+            self.0.borrow().store.global_tabs()
+        }
+        fn settings(&self, scope: &Scope) -> Vec<crate::backend::Setting> {
+            self.0.borrow().store.settings(scope)
+        }
+        fn has_overrides(&self, scope: &Scope) -> bool {
+            self.0.borrow().store.has_overrides(scope)
+        }
+        fn pending_apply(&self, scope: &Scope) -> u64 {
+            self.0.borrow().store.pending_apply(scope)
+        }
+        fn codecs(&self) -> Vec<crate::backend::CodecSummary> {
+            Vec::new()
+        }
+        fn file_names(&self, first: FileIndex, count: u32) -> Vec<String> {
+            let s = self.0.borrow();
+            let end = (first + count).min(s.items.len() as u32);
+            (first..end).map(|i| s.items[i as usize].1.clone()).collect()
+        }
+        fn codec_members(&self, _codec: &str, _first: FileIndex, _count: u32) -> Vec<FileIndex> {
+            Vec::new()
+        }
+        fn about(&self) -> crate::backend::About {
+            self.0.borrow().store.about()
+        }
+    }
+
+    #[test]
+    fn running_toolbar_stop_remove_and_grouping_survive_single_file_removal() {
+        let items = vec![
+            (0, "a.png".into()),
+            (1, "b.pdf".into()),
+            (0, "c.png".into()),
+            (1, "d.pdf".into()),
+            (0, "e.png".into()),
+        ];
+        let state = MockSessionState::new(items, Some(RunState::Running));
+        let mut ui = Ui::new(
+            Box::new(MockSessionBackend(state.clone())),
+            TextSystem::new(),
+            UiOptions::default(),
+            Waker::new(|| {}),
+            0.0,
+        );
+        ui.set_size((920.0, 336.0), 1.0);
+        for k in 0..10 {
+            ui.update(f64::from(k) / 60.0);
+        }
+
+        let first_tile = ui.tiles[0].current_rect().center();
+        click(&mut ui, first_tile);
+        ui.update(0.3);
+        let targets = chrome::toolbar_targets(ui.size(), ui.hit_params());
+        assert!(targets.iter().any(|(item, _)| *item == chrome::ToolbarItem::Batch(RunAction::Stop)));
+        assert!(targets.iter().any(|(item, _)| *item == chrome::ToolbarItem::RemoveSelected));
+
+        let toggle = chrome::group_toggle_target(ui.size(), ui.hit_params()).unwrap().center();
+        click(&mut ui, toggle);
+        ui.update(0.4);
+        assert!(ui.grouped_tiles_active());
+        assert_eq!(ui.group_chips().len(), 2);
+        let tile_groups: Vec<u8> = ui.tiles.iter().map(|t| ui.tile_group(t.index)).collect();
+        assert_eq!(tile_groups, vec![0, 0, 0, 1, 1]);
+
+        let remove_btn = chrome::remove_selected_target(ui.size(), ui.hit_params()).unwrap().center();
+        click(&mut ui, remove_btn);
+        assert!(!ui.take_actions().iter().any(|a| matches!(a, UiAction::ConfirmClearBatch { .. })));
+        assert_eq!(state.borrow().removed, vec![vec![0]]);
+
+        ui.update(0.5);
+        ui.update(0.6);
+        assert!(ui.grouped_tiles_active(), "grouping stays on after removing one file");
+        assert_eq!(ui.group_chips().len(), 2);
+        let tile_groups_after: Vec<u8> = ui.tiles.iter().map(|t| ui.tile_group(t.index)).collect();
+        assert_eq!(tile_groups_after, vec![0, 0, 1, 1]);
+
+        let stop_btn =
+            chrome::batch_targets(ui.size(), ui.hit_params()).find(|(a, _)| *a == RunAction::Stop).unwrap().1.center();
+        click(&mut ui, stop_btn);
+        assert_eq!(state.borrow().commands, vec![(RunAction::Stop, None)]);
+
+        ui.confirm_clear_batch();
+        ui.update(0.7);
+        assert!(!ui.grouped_tiles_active(), "explicit clear resets grouping");
+        assert!(!ui.grouped_tiles);
     }
 }

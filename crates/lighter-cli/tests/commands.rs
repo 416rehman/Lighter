@@ -27,7 +27,8 @@ fn config_set_get_reset_and_path() {
         ("images.format", "WebP", "images.format = webp"),
         ("png.level", "3", "png.level = 3"),
         ("max-size", "2MB", "max-size = 2MB"),
-        ("shell.mode", "slab", "shell.mode = slab"),
+        ("shell.mode", "slab", "shell.mode = app"),
+        ("shell.mode", "background", "shell.mode = background"),
         ("shell.submenu", "on", "shell.submenu = on"),
         ("shell.video-action", "gif", "shell.video-action = gif"),
         ("output.auto-start", "off", "output.auto-start = off"),
@@ -51,7 +52,8 @@ fn config_set_get_reset_and_path() {
     let default = env.run(&["config", "get", "metadata"]);
     assert_eq!(stdout(&default).trim(), "metadata = strip  (default)");
     let listed = stdout(&env.run(&["config", "get"]));
-    for line in ["intensity = aggressive", "images.format = webp", "shell.mode = slab", "performance.workers = 2"] {
+    for line in ["intensity = aggressive", "images.format = webp", "shell.mode = background", "performance.workers = 2"]
+    {
         assert!(listed.contains(line), "{line} in {listed}");
     }
     let toml = std::fs::read_to_string(env.config_dir().join("config.toml")).unwrap();

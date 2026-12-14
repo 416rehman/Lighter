@@ -271,6 +271,10 @@ impl Pipe {
         }
         self.pending = Vec::new();
         self.events.retain(|e| matches!(e, BackendEvent::Notice(_) | BackendEvent::Unsupported(_)));
+        if !self.ui_to_core.is_empty() {
+            self.events.push(BackendEvent::GroupsChanged);
+            self.touch_tiles(true);
+        }
         self.resync = true;
         self.clear = true;
         self.announced = 0;
@@ -506,7 +510,12 @@ mod tests {
         assert_eq!(first.events, vec![BackendEvent::SessionCleared]);
         assert!(first.again);
         let second = p.drain(&mut mirror, None, 4);
-        assert_eq!(second.events, vec![BackendEvent::FilesAdded { first: 0, count: 2 }]);
+        assert_eq!(second.events.first(), Some(&BackendEvent::FilesAdded { first: 0, count: 2 }));
+        assert!(second.events.contains(&BackendEvent::GroupsChanged));
+        assert!(second.events.contains(&BackendEvent::FileUpdated(0)));
+        assert!(second.events.contains(&BackendEvent::SurfaceReady(0)));
+        assert!(second.events.contains(&BackendEvent::FileUpdated(1)));
+        assert!(second.events.contains(&BackendEvent::SurfaceReady(1)));
         assert_eq!(p.ui_of(2), Some(1));
         assert_eq!(p.ui_of(1), None);
     }

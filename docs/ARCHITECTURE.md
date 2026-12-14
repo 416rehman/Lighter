@@ -407,8 +407,8 @@ Frame: `u32 LE length` (of kind + payload), `u8 kind`, payload.
 ```
 lighter <paths...> [--max-size 1MB] [--format webp] [--intensity balanced] [--overwrite]
         [--<group>.<param> <v>] [--<codec>.<param> <v>] [--json] [--fail-on-error]
-lighter --from-list <file> [--mode instant|aggressive|slab] [--silent] [--toast|--no-toast]
-lighter --from-shell [--mode instant|aggressive|slab] <paths...>   file-manager entry: --from-list
+lighter --from-list <file> [--mode app|background|aggressive] [--silent] [--toast|--no-toast]
+lighter --from-shell [--mode app|background|aggressive] <paths...>   file-manager entry: --from-list
                                 with the paths given inline; mode defaults to [shell] mode
 lighter --stdin --format avif > out.avif
 lighter watch <dir> [--overwrite]
@@ -427,7 +427,7 @@ Ctrl+C). A context-menu batch (`--from-list`, `--from-shell`) notifies when it f
 terminal is attached; `--toast` forces the notification, `--no-toast` suppresses it. One
 notification covers every click that joined the batch, so its links name each session of it.
 Settings flags given to a context-menu batch apply to it alone: it neither joins nor serves
-other clicks (with `--mode slab` they are refused). Flags that would be ignored are usage
+other clicks (with `--mode app` / `--mode slab` they are refused). Flags that would be ignored are usage
 errors: `--mode`/`--toast` without `--from-list`/`--from-shell`, settings with `--uri`,
 `--overwrite` with `--output`. In the JSON summary `files` = done + optimal + failed, where
 `failed` includes named paths that do not exist (also counted in `missing`).

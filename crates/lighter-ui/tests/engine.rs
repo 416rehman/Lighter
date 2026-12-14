@@ -208,18 +208,25 @@ fn files_of_every_group_are_compressed_beside_their_originals() {
     assert_eq!(names, expected);
     assert_eq!(slab.backend.file_names(n as u32 - 2, 10).len(), 2);
 
-    // Taking one file out renumbers the canvas.
+    // Taking one file out renumbers the canvas while preserving groups and previews.
+    let mark = slab.events.len();
     slab.backend.remove(&[0]).unwrap();
     slab.until("the canvas to renumber", LONG, |s| {
-        s.events.iter().any(|e| matches!(e, BackendEvent::SessionCleared))
+        let recent = &s.events[mark..];
+        recent.iter().any(|e| matches!(e, BackendEvent::SessionCleared))
+            && recent.iter().any(|e| matches!(e, BackendEvent::GroupsChanged))
+            && recent.iter().any(|e| matches!(e, BackendEvent::SurfaceReady(0)))
             && s.backend.totals().files == n - 1
             && s.mirror.len() as u64 == n - 1
     });
     assert!(
-        slab.events
+        slab.events[mark..]
             .iter()
             .any(|e| matches!(e, BackendEvent::FilesAdded { first: 0, count } if u64::from(*count) == n - 1))
     );
+    let groups_after = slab.backend.groups();
+    assert!(!groups_after.is_empty());
+    assert_eq!(groups_after.iter().map(|g| g.files).sum::<u64>(), n - 1, "{groups_after:?}");
     assert!(slab.backend.file(n as u32 - 1).is_none());
 
     slab.assert_quiet();
@@ -561,7 +568,7 @@ fn the_compartment_reads_and_writes_the_global_defaults() {
     let file = about.settings_file.clone().expect("config path");
     assert!(file.starts_with(&slab.root));
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !std::fs::read_to_string(&file).is_ok_and(|t| t.contains("max_size") && t.contains("slab")) {
+    while !std::fs::read_to_string(&file).is_ok_and(|t| t.contains("max_size") && t.contains("background")) {
         assert!(Instant::now() < deadline, "config.toml not written");
         std::thread::sleep(Duration::from_millis(50));
     }

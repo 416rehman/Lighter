@@ -1034,7 +1034,7 @@ fn global_defaults_tabs_rule_and_strips_like_render_12() {
         panel.rows().iter().map(|r| r.def.key).collect::<Vec<_>>(),
         ["mode", "submenu", "video_action", "image_action", "doc_action", "audio_action"]
     );
-    find(&panel, "Instant");
+    find(&panel, "App");
     let off = find(&panel, "Off");
     assert_eq!(off.target, Some(Target::Option(1, 1)), "bools are On/Off strips");
     panel.activate(Target::Option(1, 0), &mut store, 0.3);

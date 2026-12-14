@@ -243,8 +243,8 @@ pub(crate) fn with_output(mut o: OutputSettings, key: &str, value: ParamValue) -
 
 fn shell_rows(s: ShellSettings, context_menu: Option<bool>) -> Vec<Setting> {
     let mode = match s.mode {
-        ShellMode::Instant => 0,
-        ShellMode::Slab => 1,
+        ShellMode::App => 0,
+        ShellMode::Background => 1,
     };
     let mut rows = Vec::with_capacity(7);
     if let Some(installed) = context_menu {
@@ -294,7 +294,7 @@ fn performance_rows(p: PerformanceSettings) -> Vec<Setting> {
 pub(crate) fn with_shell(mut s: ShellSettings, key: &str, value: ParamValue) -> Option<ShellSettings> {
     match (key, value) {
         (k, ParamValue::Enum(i)) if k == shell::MODE.key => {
-            s.mode = if i == 1 { ShellMode::Slab } else { ShellMode::Instant };
+            s.mode = if i == 1 { ShellMode::Background } else { ShellMode::App };
         }
         (k, ParamValue::Bool(b)) if k == shell::SUBMENU.key => s.submenu = b,
         (k, ParamValue::Enum(i)) if k == shell::VIDEO_ACTION.key => {
@@ -336,7 +336,7 @@ mod tests {
     #[test]
     fn shell_and_performance_rows_round_trip() {
         let s = ShellSettings {
-            mode: ShellMode::Slab,
+            mode: ShellMode::Background,
             submenu: true,
             video_action: ShellAction::Gif,
             image_action: ShellAction::Webp,

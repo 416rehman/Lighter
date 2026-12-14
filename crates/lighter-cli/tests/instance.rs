@@ -92,7 +92,7 @@ fn a_users_own_list_is_kept_and_bad_lines_are_reported() {
     let a = env.write("a.json", &json(20));
     let list = env.root.path().join("my-files.txt");
     std::fs::write(&list, format!("{}\n{}\n", a.display(), env.files().join("gone.json").display())).unwrap();
-    let out = env.run(&["--from-list", list.to_str().unwrap(), "--no-toast", "--json"]);
+    let out = env.run(&["--from-list", list.to_str().unwrap(), "--mode", "background", "--no-toast", "--json"]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert!(list.exists(), "only lighter-batch-<uuid>.list files are deleted");
     let lines = ndjson(&stdout(&out));
@@ -129,7 +129,8 @@ fn settings_flags_run_a_batch_of_their_own() {
 
     // Settings cannot travel to the running batch, so this selection is compressed here,
     // with them.
-    let own = env.run(&["--from-shell", "--overwrite", "--no-toast", "--json", a.to_str().unwrap()]);
+    let own =
+        env.run(&["--from-shell", "--mode", "background", "--overwrite", "--no-toast", "--json", a.to_str().unwrap()]);
     assert_eq!(code(&own), 0, "{}", stderr(&own));
     let lines = ndjson(&stdout(&own));
     let record = records(&lines).first().copied().unwrap_or_else(|| panic!("no file record: {lines:#?}"));
@@ -138,16 +139,18 @@ fn settings_flags_run_a_batch_of_their_own() {
     assert!(rx.try_recv().is_err(), "nothing was sent to the running batch");
 
     // Without settings the click joins the running batch.
-    let joined = env.run(&["--from-shell", "--no-toast", b.to_str().unwrap()]);
+    let joined = env.run(&["--from-shell", "--mode", "background", "--no-toast", b.to_str().unwrap()]);
     assert_eq!(code(&joined), 0, "{}", stderr(&joined));
     assert!(stderr(&joined).contains("Added 1 file to the batch"), "{}", stderr(&joined));
     assert!(matches!(rx.recv_timeout(Duration::from_secs(10)), Ok(Request::Open { .. })));
     assert!(!env.files().join("b.lighter.json").exists(), "the running batch has it");
 
-    // The app has its own settings: slab mode refuses them rather than dropping them.
-    let slab = env.run(&["--from-shell", "--mode", "slab", "--overwrite", "--no-toast", b.to_str().unwrap()]);
-    assert_eq!(code(&slab), 1);
-    assert!(stderr(&slab).contains("--mode slab"), "{}", stderr(&slab));
+    // The app has its own settings: app mode (and legacy slab alias) refuse them rather than dropping them.
+    for flag in ["app", "slab"] {
+        let slab = env.run(&["--from-shell", "--mode", flag, "--overwrite", "--no-toast", b.to_str().unwrap()]);
+        assert_eq!(code(&slab), 1);
+        assert!(stderr(&slab).contains("--mode app"), "{flag}: {}", stderr(&slab));
+    }
 
     // Put the original back so the Trash is left as it was.
     let undo = env.run(&["undo"]);
@@ -159,20 +162,19 @@ fn settings_flags_run_a_batch_of_their_own() {
 #[test]
 fn from_shell_default_mode_comes_from_the_shell_setting() {
     let env = Env::new("shellmode");
-    let a = env.write("a.json", &json(30));
-    // Instant by default.
-    let out = env.run(&["--from-shell", "--no-toast", "--json", a.to_str().unwrap()]);
+    // App mode by default: when lighter-app is absent, the launch reports missing lighter-app.
+    if !desktop_app_beside() {
+        let a = env.write("a.json", &json(30));
+        let out = env.run(&["--from-shell", "--no-toast", a.to_str().unwrap()]);
+        assert_eq!(code(&out), 1);
+        assert!(stderr(&out).contains("lighter-app"), "{}", stderr(&out));
+        assert!(!env.files().join("a.lighter.json").exists());
+    }
+
+    // With [shell] mode = background, the selection compresses silently.
+    assert_eq!(code(&env.run(&["config", "set", "shell.mode", "background"])), 0);
+    let b = env.write("b.json", &json(31));
+    let out = env.run(&["--from-shell", "--no-toast", "--json", b.to_str().unwrap()]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
     assert_eq!(summary(&ndjson(&stdout(&out)))["done"], 1);
-
-    // With [shell] mode = slab the selection goes to the desktop app, which this build lacks.
-    if desktop_app_beside() {
-        return;
-    }
-    assert_eq!(code(&env.run(&["config", "set", "shell.mode", "slab"])), 0);
-    let b = env.write("b.json", &json(31));
-    let out = env.run(&["--from-shell", "--no-toast", b.to_str().unwrap()]);
-    assert_eq!(code(&out), 1);
-    assert!(stderr(&out).contains("lighter-app"), "{}", stderr(&out));
-    assert!(!env.files().join("b.lighter.json").exists());
 }

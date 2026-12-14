@@ -177,10 +177,10 @@ mod tests {
         assert_eq!(cache.load(Some(&path)), ShellSettings::default(), "missing file");
         assert_eq!(cache.load(None), ShellSettings::default(), "no location");
 
-        std::fs::write(&path, "[shell]\nmode = \"slab\"\nsubmenu = true\n").expect("write config");
+        std::fs::write(&path, "[shell]\nmode = \"background\"\nsubmenu = true\n").expect("write config");
         assert_eq!(
             cache.load(Some(&path)),
-            ShellSettings { mode: ShellMode::Slab, submenu: true, ..ShellSettings::default() }
+            ShellSettings { mode: ShellMode::Instant, submenu: true, ..ShellSettings::default() }
         );
 
         // Saved the way lighter-core saves: a new file renamed over the old one.
@@ -189,7 +189,7 @@ mod tests {
         std::fs::rename(&next, &path).expect("replace config");
         assert_eq!(
             cache.load(Some(&path)),
-            ShellSettings { mode: ShellMode::Instant, submenu: true, ..ShellSettings::default() }
+            ShellSettings { mode: ShellMode::Slab, submenu: true, ..ShellSettings::default() }
         );
 
         std::fs::write(&path, "[shell\nthis is not toml").expect("write config");

@@ -98,8 +98,8 @@ pub mod shell {
     use crate::params::{ParamDef, ParamKind};
 
     pub const MODE: ParamDef =
-        ParamDef::new("mode", "MODE", ParamKind::Enum { options: &["Instant", "Slab"], default_idx: 0 }).with_help(
-            "Instant optimizes the selection in the background and shows one notification; Slab opens Lighter with the files",
+        ParamDef::new("mode", "MODE", ParamKind::Enum { options: &["App", "Background"], default_idx: 0 }).with_help(
+            "App opens Lighter with the selected files; Background optimizes silently and shows one notification",
         );
 
     pub const SUBMENU: ParamDef = ParamDef::new("submenu", "SUBMENU", ParamKind::Bool { default: false })

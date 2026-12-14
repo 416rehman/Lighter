@@ -60,8 +60,8 @@ fn main() -> anyhow::Result<()> {
     let mode_engine = engine.clone();
     let default_mode: instance::DefaultMode = Arc::new(move || {
         mode_engine.shell_mode().map(|m| match m {
-            ShellMode::Instant => Mode::Instant,
-            ShellMode::Slab => Mode::Slab,
+            ShellMode::App => Mode::Slab,
+            ShellMode::Background => Mode::Instant,
         })
     });
     let instance = match Endpoints::from_env() {

@@ -96,6 +96,10 @@ impl Ui {
             }
             self.selected.clear();
             self.selection_anchor = None;
+            self.grouped_tiles = false;
+            if let Some(p) = self.pointer {
+                self.hit = self.hit_test_at(p);
+            }
         }
         let result = self.backend.run_action(action, file);
         if result.is_ok() && action == RunAction::Clear {

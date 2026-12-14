@@ -116,6 +116,16 @@ Need offline bundles or uninstall steps? See the [full installation guide](docs/
 
 ---
 
+## Self-Hosted Web UI &amp; CLI
+
+Run `lighter serve` to host an offline web interface and HTTP API (`POST /api/v1/compress`, optional `--auth-token`) on your own machine or homelab, or load the AMD64/ARM64 OCI image from [GitHub Releases](https://github.com/416rehman/Lighter/releases/latest). The `lighter` CLI also supports batch folders, `--max-size`, `--stdin`, `--json`, and `watch`.
+
+<div align="center">
+  <img src="docs/screenshots/web-ui.png" alt="Lighter local web interface served with lighter serve" width="900" />
+</div>
+
+---
+
 ## Why Lighter?
 
 | Feature | Lighter | Online compressors | Single-purpose tools |

@@ -4,6 +4,18 @@ All notable changes to Lighter are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-12-14
+
+### Fixed
+
+- **Windows Titlebar Controls While Running**: Preserved full toolbar state (run state, selection, and tile grouping) across the Windows `WM_NCHITTEST` non-client hook and event-loop updates so **Stop**, **Start**, **Remove selected**, and **Group by type** remain clickable while batches are running or files are selected.
+- **Tile Grouping & File Removal**: Preserved active tile grouping, group summaries, and tile previews across single-file removal and renumbering, added group-chip click-to-deselect, clipped grouped tiles cleanly below the group bar, and tightened inter-group dividers.
+
+### Changed
+
+- **Context Menu Mode Default (`App` / `Background`)**: Renamed the shell click mode setting from `Slab` / `Instant` to `App` / `Background` and made `App` (opening the Lighter window with selected files) the default (`"slab"` and `"instant"` remain accepted config and CLI aliases).
+- **Direct Release Download Links**: Replaced inline code filenames with direct installer, package, and archive download links in the GitHub Release table.
+
 ## [1.0.0] - 2026-12-14
 
 ### Added
@@ -25,4 +37,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **WebAssembly Codec Plugins**: WASI 0.2 (`wasm32-wasip2`) plugin host powered by Wasmtime with compiled-code disk caching, memory caps, fuel limits, and wall-clock timeouts (`plugins/wit/lighter-plugin.wit`).
 - **Sandboxed Execution & Packaging**: Separate `lighter-worker` (permissive) and `lighter-worker-gpl` (GPL-3.0-or-later `libimagequant`) processes confined with Windows Job Objects / Low-IL restricted tokens and Linux Landlock / seccomp-bpf, with CycloneDX SBOMs, `SHA256SUMS`, GitHub artifact attestations, offline bundles, and `--system-codecs` support for distro packaging.
 
+[1.0.1]: https://github.com/416rehman/Lighter/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/416rehman/Lighter/releases/tag/v1.0.0

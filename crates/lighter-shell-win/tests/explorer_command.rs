@@ -813,18 +813,23 @@ mod imp {
     }
 
     fn text_only_opens_the_app(env: &Env) -> TestResult {
-        let text = env.work.join("convert.TxT");
-        fs::write(&text, b"hello").map_err(|e| e.to_string())?;
-        let jpeg = create_files(&env.work.join("convert"), 1, "photo")?.remove(0);
-        for (paths, mode) in [(vec![text.clone()], "slab"), (vec![text, jpeg], "instant")] {
-            let items = Pidls::parse(&paths)?.array()?;
-            let server = Server::start(&env.pipe, Answer::Ack)?;
-            invoke(&command()?, &items)?;
-            let messages = server.finish(Duration::from_secs(10));
-            ensure!(messages.len() == 1 && messages[0]["mode"] == mode, "{mode}: {messages:?}");
-            ensure!(paths_of(&messages[0]) == strings(&paths), "{mode}: paths");
-        }
-        Ok(())
+        env.config(Some("[shell]\nmode = \"background\"\n"))?;
+        let result = (|| {
+            let text = env.work.join("convert.TxT");
+            fs::write(&text, b"hello").map_err(|e| e.to_string())?;
+            let jpeg = create_files(&env.work.join("convert"), 1, "photo")?.remove(0);
+            for (paths, mode) in [(vec![text.clone()], "slab"), (vec![text, jpeg], "instant")] {
+                let items = Pidls::parse(&paths)?.array()?;
+                let server = Server::start(&env.pipe, Answer::Ack)?;
+                invoke(&command()?, &items)?;
+                let messages = server.finish(Duration::from_secs(10));
+                ensure!(messages.len() == 1 && messages[0]["mode"] == mode, "{mode}: {messages:?}");
+                ensure!(paths_of(&messages[0]) == strings(&paths), "{mode}: paths");
+            }
+            Ok(())
+        })();
+        env.config(None)?;
+        result
     }
 
     fn invoke_sends_one_message(env: &Env) -> TestResult {
@@ -837,7 +842,7 @@ mod imp {
         ensure!(messages.len() == 1, "expected one message, got {}", messages.len());
         let message = &messages[0];
         ensure!(message["v"] == 1 && message["type"] == "open", "header {message}");
-        ensure!(message["mode"] == "instant" && message["source"] == "shell", "mode/source {message}");
+        ensure!(message["mode"] == "slab" && message["source"] == "shell", "mode/source {message}");
         ensure!(paths_of(message) == strings(files), "paths differ from the selection");
         ensure!(env.list_files().is_empty(), "no list file when the instance accepted");
         ensure!(env.stub_records().is_empty(), "no process when the instance accepted");
@@ -866,14 +871,14 @@ mod imp {
     }
 
     fn default_mode_from_config(env: &Env) -> TestResult {
-        env.config(Some("[shell]\nmode = \"slab\"\n"))?;
+        env.config(Some("[shell]\nmode = \"background\"\n"))?;
         let result = (|| {
             let files = create_files(&env.work.join("default-mode"), 1, "default")?;
             let pidls = Pidls::parse(&files)?;
             let server = Server::start(&env.pipe, Answer::Ack)?;
             invoke(&command()?, &pidls.array()?)?;
             let messages = server.finish(Duration::from_secs(10));
-            ensure!(messages.len() == 1 && messages[0]["mode"] == "slab", "{messages:?}");
+            ensure!(messages.len() == 1 && messages[0]["mode"] == "instant", "{messages:?}");
             Ok(())
         })();
         env.config(None)?;
@@ -966,7 +971,7 @@ mod imp {
         let messages = server.finish(Duration::from_secs(60));
         ensure!(messages.len() == 1, "one message, got {}", messages.len());
         let message = &messages[0];
-        ensure!(message["type"] == "open_list" && message["mode"] == "instant", "{}", message["type"]);
+        ensure!(message["type"] == "open_list" && message["mode"] == "slab", "{}", message["type"]);
         let list = PathBuf::from(message["list"].as_str().ok_or("no list path")?);
         ensure!(list.parent() == Some(env.temp.as_path()), "list file {} outside %TEMP%", list.display());
         let text = fs::read_to_string(&list).map_err(|e| e.to_string())?;
@@ -985,10 +990,7 @@ mod imp {
             ensure!(lists.len() == 1, "one list file, found {}", lists.len());
             let list = &lists[0];
             let args: Vec<&str> = record["args"].as_array().ok_or("args")?.iter().filter_map(Value::as_str).collect();
-            ensure!(
-                args == ["--from-list", list.to_str().ok_or("list path")?, "--mode", "instant"],
-                "arguments {args:?}"
-            );
+            ensure!(args == ["--from-list", list.to_str().ok_or("list path")?, "--mode", "slab"], "arguments {args:?}");
             ensure!(Path::new(record["cwd"].as_str().unwrap_or_default()) == env.install, "working directory");
             ensure!(record["list_lines"] == 5_000, "the stub read {} lines", record["list_lines"]);
             let text = fs::read_to_string(list).map_err(|e| e.to_string())?;
@@ -1113,7 +1115,7 @@ mod imp {
         let _ = server.join();
         let elapsed = elapsed?;
         match request {
-            Some(Request::Open { mode: Some(Mode::Instant), source: Source::Shell, action: None, paths })
+            Some(Request::Open { mode: Some(Mode::Slab), source: Source::Shell, action: None, paths })
                 if paths == files => {}
             other => return Err(format!("lighter-ipc decoded {other:?}")),
         }
@@ -1206,6 +1208,13 @@ mod imp {
     /// The classic menu builds the `Lighter ▸` cascade from the same handler when the submenu is
     /// switched on, and each entry carries its own mode.
     fn classic_menu_submenu(env: &Env) -> Outcome {
+        let before = lighter_shell_ext::status().map_err(|e| e.to_string())?;
+        if before.surface == MenuSurface::Legacy {
+            return Ok(Some(format!(
+                "Lighter's classic context menu is already installed ({}); submenu collides on title \"Lighter\"",
+                before.surface
+            )));
+        }
         env.config(Some("[shell]\nsubmenu = true\n"))?;
         let result = (|| {
             let files = create_files(&env.work.join("classic-submenu"), 2, "cascade")?;

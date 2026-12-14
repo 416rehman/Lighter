@@ -300,10 +300,10 @@ pub fn command(schema: &SchemaDoc) -> Command {
             Arg::new("mode")
                 .long("mode")
                 .value_name("MODE")
-                .value_parser(["instant", "aggressive", "slab"])
+                .value_parser(["app", "background", "instant", "aggressive", "slab"])
                 .requires("menu")
                 .help_heading("File manager integration")
-                .help("instant: Global Defaults; aggressive: Aggressive intensity; slab: open in the app [default: the [shell] mode setting]"),
+                .help("app: open in Lighter; background: compress silently with Global Defaults; aggressive: Aggressive intensity [default: the [shell] mode setting]"),
         )
         .arg(
             Arg::new("shell-action")

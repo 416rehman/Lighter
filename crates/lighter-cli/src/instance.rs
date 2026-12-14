@@ -49,6 +49,15 @@ fn normalize_action(raw: Option<String>) -> Option<String> {
     raw.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty() && s != "default")
 }
 
+fn parse_cli_mode(raw: &str) -> Option<Mode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "app" | "slab" => Some(Mode::Slab),
+        "background" | "instant" => Some(Mode::Instant),
+        "aggressive" => Some(Mode::Aggressive),
+        other => Mode::from_str(other).ok(),
+    }
+}
+
 fn options(matches: &ArgMatches) -> Options {
     let interactive = stdout_is_terminal() || stderr_is_terminal();
     let toast = if matches.get_flag("no-toast") { false } else { matches.get_flag("toast") || !interactive };
@@ -61,7 +70,7 @@ fn options(matches: &ArgMatches) -> Options {
         },
         fail_on_error: matches.get_flag("fail-on-error"),
         toast,
-        mode: matches.get_one::<String>("mode").and_then(|m| Mode::from_str(m).ok()),
+        mode: matches.get_one::<String>("mode").and_then(|m| parse_cli_mode(m)),
         action: normalize_action(matches.get_one::<String>("shell-action").cloned()),
     }
 }
@@ -194,8 +203,8 @@ fn export_pdf_to_images(
 fn configured_mode(loaded: &Loaded) -> Mode {
     let (global, _) = GlobalDefaults::load(&loaded.paths.config_file(), &loaded.schema);
     match global.shell().mode {
-        ShellMode::Instant => Mode::Instant,
-        ShellMode::Slab => Mode::Slab,
+        ShellMode::App => Mode::Slab,
+        ShellMode::Background => Mode::Instant,
     }
 }
 
@@ -249,8 +258,8 @@ pub async fn run(loaded: Loaded, matches: &ArgMatches, input: Input) -> Exit {
     if mode == Mode::Slab {
         if !overrides.is_empty() {
             return crate::fail(
-                "--mode slab opens the files in the Lighter app, which has its own settings; \
-                 leave out the settings flags, or use --mode instant to compress with them",
+                "--mode app opens the files in the Lighter app, which has its own settings; \
+                 leave out the settings flags, or use --mode background to compress with them",
             );
         }
         return open_slab(input, request, opts.report.silent).await;

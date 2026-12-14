@@ -514,7 +514,10 @@ struct NcShared {
     mode: AtomicU8,
     touch: AtomicBool,
     gap: AtomicU32,
-    batch_buttons: AtomicU8,
+    batch: AtomicU8,
+    has_selection: AtomicBool,
+    can_group_tiles: AtomicBool,
+    grouped_tiles: AtomicBool,
     tracking: AtomicBool,
     sink: Box<dyn Fn(NcEvent) + Send + Sync>,
 }
@@ -537,7 +540,45 @@ fn mode_from(code: u8) -> WindowMode {
     }
 }
 
+fn run_state_code(state: Option<crate::backend::RunState>) -> u8 {
+    use crate::backend::RunState;
+    match state {
+        None => 0,
+        Some(RunState::Running) => 1,
+        Some(RunState::Queued) => 2,
+        Some(RunState::Paused) => 3,
+        Some(RunState::Ready) => 4,
+        Some(RunState::Stopped) => 5,
+        Some(RunState::Finished) => 6,
+    }
+}
+
+fn run_state_from(code: u8) -> Option<crate::backend::RunState> {
+    use crate::backend::RunState;
+    match code {
+        1 => Some(RunState::Running),
+        2 => Some(RunState::Queued),
+        3 => Some(RunState::Paused),
+        4 => Some(RunState::Ready),
+        5 => Some(RunState::Stopped),
+        6 => Some(RunState::Finished),
+        _ => None,
+    }
+}
+
 impl NcShared {
+    fn store(&self, size: (f32, f32), params: HitParams) {
+        self.w.store(size.0.to_bits(), Ordering::Relaxed);
+        self.h.store(size.1.to_bits(), Ordering::Relaxed);
+        self.mode.store(mode_code(params.mode), Ordering::Relaxed);
+        self.touch.store(params.touch, Ordering::Relaxed);
+        self.gap.store(params.gap.to_bits(), Ordering::Relaxed);
+        self.batch.store(run_state_code(params.batch), Ordering::Relaxed);
+        self.has_selection.store(params.has_selection, Ordering::Relaxed);
+        self.can_group_tiles.store(params.can_group_tiles, Ordering::Relaxed);
+        self.grouped_tiles.store(params.grouped_tiles, Ordering::Relaxed);
+    }
+
     fn params(&self) -> ((f32, f32), HitParams) {
         let size = (f32::from_bits(self.w.load(Ordering::Relaxed)), f32::from_bits(self.h.load(Ordering::Relaxed)));
         let mut params = HitParams::new(
@@ -545,12 +586,10 @@ impl NcShared {
             self.touch.load(Ordering::Relaxed),
             f32::from_bits(self.gap.load(Ordering::Relaxed)),
         );
-        // Windows only needs the number of client targets. The UI owns their actions.
-        params.batch = match self.batch_buttons.load(Ordering::Relaxed) {
-            1 => Some(crate::backend::RunState::Finished),
-            3 => Some(crate::backend::RunState::Running),
-            _ => None,
-        };
+        params.batch = run_state_from(self.batch.load(Ordering::Relaxed));
+        params.has_selection = self.has_selection.load(Ordering::Relaxed);
+        params.can_group_tiles = self.can_group_tiles.load(Ordering::Relaxed);
+        params.grouped_tiles = self.grouped_tiles.load(Ordering::Relaxed);
         (size, params)
     }
 
@@ -720,7 +759,10 @@ impl NcHook {
             mode: AtomicU8::new(0),
             touch: AtomicBool::new(false),
             gap: AtomicU32::new(crate::theme::geometry::CONTROL_DOT_GAP.to_bits()),
-            batch_buttons: AtomicU8::new(0),
+            batch: AtomicU8::new(0),
+            has_selection: AtomicBool::new(false),
+            can_group_tiles: AtomicBool::new(false),
+            grouped_tiles: AtomicBool::new(false),
             tracking: AtomicBool::new(false),
             sink: Box::new(sink),
         });
@@ -759,13 +801,7 @@ impl NcHook {
 
     /// The geometry the next `WM_NCHITTEST` answers from.
     pub fn update(&self, size: (f32, f32), params: HitParams) {
-        let s = &self.shared;
-        s.w.store(size.0.to_bits(), Ordering::Relaxed);
-        s.h.store(size.1.to_bits(), Ordering::Relaxed);
-        s.mode.store(mode_code(params.mode), Ordering::Relaxed);
-        s.touch.store(params.touch, Ordering::Relaxed);
-        s.gap.store(params.gap.to_bits(), Ordering::Relaxed);
-        s.batch_buttons.store(chrome::toolbar_targets(size, params).len() as u8, Ordering::Relaxed);
+        self.shared.store(size, params);
     }
 
     /// The pointer is over this window's non-client parts (strip, edges, dots): winit's
@@ -1211,6 +1247,47 @@ mod tests {
     fn modes_round_trip_through_the_snapshot() {
         for m in [WindowMode::Normal, WindowMode::Arranged, WindowMode::Maximized, WindowMode::FullScreen] {
             assert_eq!(mode_from(mode_code(m)), m);
+        }
+    }
+
+    #[test]
+    fn toolbar_targets_stay_client_across_running_selection_and_group_states() {
+        use crate::backend::RunState;
+
+        let shared = NcShared {
+            w: AtomicU32::new(0),
+            h: AtomicU32::new(0),
+            mode: AtomicU8::new(0),
+            touch: AtomicBool::new(false),
+            gap: AtomicU32::new(0),
+            batch: AtomicU8::new(0),
+            has_selection: AtomicBool::new(false),
+            can_group_tiles: AtomicBool::new(false),
+            grouped_tiles: AtomicBool::new(false),
+            tracking: AtomicBool::new(false),
+            sink: Box::new(|_| {}),
+        };
+        let size = (920.0, 336.0);
+        let cases = [
+            (Some(RunState::Running), false, false, false),
+            (Some(RunState::Running), true, false, false),
+            (Some(RunState::Running), true, true, true),
+            (Some(RunState::Stopped), false, false, false),
+            (Some(RunState::Finished), false, true, false),
+            (Some(RunState::Finished), true, false, false),
+        ];
+        for (batch, has_selection, can_group_tiles, grouped_tiles) in cases {
+            let params = HitParams { batch, has_selection, can_group_tiles, grouped_tiles, ..HitParams::MOUSE };
+            shared.store(size, params);
+            let (got_size, got_params) = shared.params();
+            assert_eq!(got_size, size);
+            assert_eq!(got_params, params);
+            let targets = chrome::toolbar_targets(got_size, got_params);
+            assert!(!targets.is_empty(), "expected toolbar targets for {params:?}");
+            for (item, rect) in targets {
+                let hit = chrome::hit_test(rect.center(), got_size, got_params);
+                assert_eq!(chrome::nc_code(hit, got_params.mode), chrome::nc::HTCLIENT, "{item:?} in {params:?}");
+            }
         }
     }
 }

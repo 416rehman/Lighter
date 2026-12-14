@@ -12,7 +12,7 @@
 //! level = 4
 //!
 //! [shell]
-//! mode = "instant"      # instant | slab
+//! mode = "app"          # app | background
 //! submenu = false
 //!
 //! [performance]
@@ -114,25 +114,25 @@ pub fn find_def(schema: &SchemaDoc, scope: &ConfigScope, key: &str) -> Option<Pa
 /// What the Windows Explorer / file-manager entry does on one click.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ShellMode {
-    /// Compress in the background with Global Defaults and show one toast.
+    /// Open Lighter with the files loaded.
     #[default]
-    Instant,
-    /// Open the slab with the files loaded.
-    Slab,
+    App,
+    /// Compress in the background with Global Defaults and show one notification.
+    Background,
 }
 
 impl ShellMode {
     pub fn as_str(self) -> &'static str {
         match self {
-            ShellMode::Instant => "instant",
-            ShellMode::Slab => "slab",
+            ShellMode::App => "app",
+            ShellMode::Background => "background",
         }
     }
 
     pub fn parse(s: &str) -> Option<ShellMode> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "instant" => Some(ShellMode::Instant),
-            "slab" => Some(ShellMode::Slab),
+            "app" | "slab" => Some(ShellMode::App),
+            "background" | "instant" => Some(ShellMode::Background),
             _ => None,
         }
     }
@@ -505,7 +505,7 @@ impl GlobalDefaults {
             match key {
                 SHELL_MODE => match v.and_then(Value::as_str).and_then(ShellMode::parse) {
                     Some(m) => self.shell_mode = Some(m),
-                    None => issues.push(err(location, "expected \"instant\" or \"slab\"")),
+                    None => issues.push(err(location, "expected \"app\" or \"background\"")),
                 },
                 SHELL_SUBMENU => match v.and_then(Value::as_bool) {
                     Some(b) => self.shell_submenu = Some(b),
@@ -1030,11 +1030,13 @@ thing = true
     fn shell_settings_follow_the_sdk_declaration() {
         // The settings UI draws `[shell]` from `common::shell`; the loader must accept exactly
         // its options, in its order, with its defaults.
-        let modes = [ShellMode::Instant, ShellMode::Slab];
+        let modes = [ShellMode::App, ShellMode::Background];
         assert_eq!(shell::MODE.option_slugs(), modes.map(|m| m.as_str().to_owned()));
         for (index, mode) in modes.into_iter().enumerate() {
             assert_eq!(ShellMode::parse(shell::MODE.option_label(index as u16).unwrap()), Some(mode));
         }
+        assert_eq!(ShellMode::parse("slab"), Some(ShellMode::App));
+        assert_eq!(ShellMode::parse("instant"), Some(ShellMode::Background));
         assert_eq!(shell::MODE.default_value(), ParamValue::Enum(ShellMode::default() as u16));
         assert_eq!(shell::SUBMENU.default_value(), ParamValue::Bool(ShellSettings::default().submenu));
         for (def, opts) in [
@@ -1052,13 +1054,15 @@ thing = true
                 );
             }
         }
-        let (cfg, issues) =
-            GlobalDefaults::parse("[shell]\nmode = \"Slab\"\nsubmenu = true\nvideo_action = \"gif\"\n", &schema());
+        let (cfg, issues) = GlobalDefaults::parse(
+            "[shell]\nmode = \"Background\"\nsubmenu = true\nvideo_action = \"gif\"\n",
+            &schema(),
+        );
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(
             cfg.shell(),
             ShellSettings {
-                mode: ShellMode::Slab,
+                mode: ShellMode::Background,
                 submenu: true,
                 video_action: ShellAction::Gif,
                 ..ShellSettings::default()
@@ -1075,7 +1079,7 @@ thing = true
         assert_eq!(cfg.get(&ConfigScope::Group("images".into()), "format"), None, "invalid value ignored");
         assert_eq!(cfg.get(&ConfigScope::Group("docs".into()), "dpi"), Some(ParamValue::Number(600.0)), "clamped");
         assert_eq!(cfg.get(&ConfigScope::Codec("png".into()), "level"), Some(ParamValue::Number(4.0)));
-        assert_eq!(cfg.shell().mode, ShellMode::Slab);
+        assert_eq!(cfg.shell().mode, ShellMode::App);
         assert_eq!(cfg.performance().hw_video_sessions, 2, "out of range ignored");
         assert_eq!(cfg.performance().workers, Some(6));
         let locs: Vec<&str> = issues.iter().map(|i| i.location.as_str()).collect();

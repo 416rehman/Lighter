@@ -7,7 +7,7 @@
 //!
 //! ```toml
 //! [shell]
-//! mode = "instant"   # instant | slab
+//! mode = "app"       # app | background
 //! submenu = false
 //! ```
 //!
@@ -27,11 +27,11 @@ pub use lighter_plugin_sdk::common::shell::ShellAction;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ShellMode {
     /// Optimize in the background with Global Defaults and report through one toast.
-    #[default]
     Instant,
     /// Like `Instant` with the Aggressive intensity.
     Aggressive,
-    /// Open (or focus) the slab pre-loaded with the selection.
+    /// Open (or focus) the app pre-loaded with the selection.
+    #[default]
     Slab,
 }
 
@@ -49,8 +49,8 @@ impl ShellMode {
     /// entry only.
     fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "instant" => Some(ShellMode::Instant),
-            "slab" => Some(ShellMode::Slab),
+            "app" | "slab" => Some(ShellMode::Slab),
+            "background" | "instant" => Some(ShellMode::Instant),
             _ => None,
         }
     }
@@ -508,8 +508,8 @@ mod tests {
         ShellSettings::parse(text)
     }
 
-    const SLAB_SUBMENU: ShellSettings = ShellSettings {
-        mode: ShellMode::Slab,
+    const BACKGROUND_SUBMENU: ShellSettings = ShellSettings {
+        mode: ShellMode::Instant,
         submenu: true,
         video_action: ShellAction::Default,
         image_action: ShellAction::Default,
@@ -520,10 +520,10 @@ mod tests {
     #[test]
     fn defaults_when_absent() {
         assert_eq!(parse(""), ShellSettings::default());
-        assert_eq!(parse("[images]\nmode = \"Slab\"\n"), ShellSettings::default());
+        assert_eq!(parse("[images]\nmode = \"Background\"\n"), ShellSettings::default());
         assert_eq!(
             ShellSettings::default(),
-            ShellSettings { mode: ShellMode::Instant, submenu: false, ..ShellSettings::default() }
+            ShellSettings { mode: ShellMode::Slab, submenu: false, ..ShellSettings::default() }
         );
     }
 
@@ -531,38 +531,39 @@ mod tests {
     #[test]
     fn reads_what_the_app_writes() {
         let text = "intensity = \"balanced\"\n\n[images]\nformat = \"webp\"\n\n[codec.png]\nlevel = 4\n\n\
-                    [shell]\nmode = \"slab\"\nsubmenu = true\n\n[performance]\nworkers = 6\n";
-        assert_eq!(parse(text), SLAB_SUBMENU);
-        assert_eq!(parse(&text.replace('\n', "\r\n")), SLAB_SUBMENU, "CRLF");
-        assert_eq!(parse(&format!("\u{FEFF}{text}")), SLAB_SUBMENU, "byte order mark");
+                    [shell]\nmode = \"background\"\nsubmenu = true\n\n[performance]\nworkers = 6\n";
+        assert_eq!(parse(text), BACKGROUND_SUBMENU);
+        assert_eq!(parse(&text.replace('\n', "\r\n")), BACKGROUND_SUBMENU, "CRLF");
+        assert_eq!(parse(&format!("\u{FEFF}{text}")), BACKGROUND_SUBMENU, "byte order mark");
     }
 
     #[test]
     fn reads_the_shell_table() {
         let s = parse(
-            "# Lighter\n[all]\nintensity = \"Balanced\"\n\n[shell]\nmode = \"Slab\" # open the slab\nsubmenu = true\n",
+            "# Lighter\n[all]\nintensity = \"Balanced\"\n\n[shell]\nmode = \"Background\" # silent\nsubmenu = true\n",
         );
-        assert_eq!(s, SLAB_SUBMENU);
-        let s = parse("[ shell ] # comment\nMODE = 'slab'\nmode=' instant '\nsubmenu = true");
+        assert_eq!(s, BACKGROUND_SUBMENU);
+        let s = parse("[ shell ] # comment\nMODE = 'background'\nmode=' slab '\nsubmenu = true");
         assert_eq!(
             s,
-            ShellSettings { mode: ShellMode::Instant, submenu: true, ..ShellSettings::default() },
+            ShellSettings { mode: ShellMode::Slab, submenu: true, ..ShellSettings::default() },
             "keys are case-sensitive"
         );
-        let s = parse("[\"shell\"]\n\"mode\" = \"SLAB\"\n'submenu' = false\n");
-        assert_eq!(s, ShellSettings { mode: ShellMode::Slab, submenu: false, ..ShellSettings::default() });
+        let s = parse("[\"shell\"]\n\"mode\" = \"BACKGROUND\"\n'submenu' = false\n");
+        assert_eq!(s, ShellSettings { mode: ShellMode::Instant, submenu: false, ..ShellSettings::default() });
+        assert_eq!(parse("[shell]\nmode = \"app\"\n").mode, ShellMode::Slab);
     }
 
     #[test]
     fn reads_dotted_keys_and_inline_tables() {
-        assert_eq!(parse("shell.submenu = true\nshell.mode = \"slab\""), SLAB_SUBMENU);
+        assert_eq!(parse("shell.submenu = true\nshell.mode = \"background\""), BACKGROUND_SUBMENU);
         assert!(parse("shell . submenu = true").submenu);
         assert!(!parse("[other]\nshell.submenu = true").submenu);
-        assert_eq!(parse("shell = { mode = \"slab\", submenu = true }"), SLAB_SUBMENU);
-        assert_eq!(parse("shell = {\n  mode = \"slab\", # TOML 1.1\n  submenu = true,\n}\n"), SLAB_SUBMENU);
-        assert_eq!(parse("[x]\nshell = { mode = \"slab\" }\n"), ShellSettings::default(), "x.shell is not shell");
-        let s = parse("shell = { other = { mode = \"slab\" }, submenu = true }");
-        assert_eq!(s, ShellSettings { mode: ShellMode::Instant, submenu: true, ..ShellSettings::default() });
+        assert_eq!(parse("shell = { mode = \"background\", submenu = true }"), BACKGROUND_SUBMENU);
+        assert_eq!(parse("shell = {\n  mode = \"background\", # TOML 1.1\n  submenu = true,\n}\n"), BACKGROUND_SUBMENU);
+        assert_eq!(parse("[x]\nshell = { mode = \"background\" }\n"), ShellSettings::default(), "x.shell is not shell");
+        let s = parse("shell = { other = { mode = \"background\" }, submenu = true }");
+        assert_eq!(s, ShellSettings { mode: ShellMode::Slab, submenu: true, ..ShellSettings::default() });
         assert!(!parse("[[shell]]\nsubmenu = true").submenu, "an array of tables is not the table");
         assert!(!parse("[shell.sub]\nsubmenu = true").submenu);
     }
@@ -570,8 +571,8 @@ mod tests {
     #[test]
     fn values_never_leak_keys_or_headers() {
         let text = "[notes]\ntext = \"\"\"\n[shell]\nsubmenu = true\n\"\"\"\nlist = [\n  \"[shell]\",\n  'submenu = true', # ]\n  [[1], {a = \"]\"}],\n]\n\
-                    raw = '''\n[shell]\nsubmenu = true'''\n[shell]\nmode = \"slab\"\n";
-        assert_eq!(parse(text), ShellSettings { mode: ShellMode::Slab, submenu: false, ..ShellSettings::default() });
+                    raw = '''\n[shell]\nsubmenu = true'''\n[shell]\nmode = \"background\"\n";
+        assert_eq!(parse(text), ShellSettings { mode: ShellMode::Instant, submenu: false, ..ShellSettings::default() });
         let text = "[shell]\nformats = { a = \"]\", b = [1, 2] }\nsubmenu = true\n";
         assert!(parse(text).submenu);
         let text = "[shell]\nnote = \"\"\"quote \\\"\"\" inside, \\\n   continued\"\"\"\"\nsubmenu = true\n";
@@ -580,18 +581,20 @@ mod tests {
 
     #[test]
     fn broken_lines_are_skipped_alone() {
-        let s = parse("[shell]\nmode = \"slab\nsubmenu = true\n");
+        let s = parse("[shell]\nmode = \"background\nsubmenu = true\n");
         assert_eq!(
             s,
-            ShellSettings { mode: ShellMode::Instant, submenu: true, ..ShellSettings::default() },
+            ShellSettings { mode: ShellMode::Slab, submenu: true, ..ShellSettings::default() },
             "an unterminated string ends at its line"
         );
-        let s = parse("[shell]\nmode = \"slab\\\nsubmenu = true\n");
+        let s = parse("[shell]\nmode = \"background\\\nsubmenu = true\n");
         assert!(s.submenu, "a trailing backslash does not reach into the next line");
-        let s = parse("[shell]\nmode = 'slab\nsubmenu = true\nmode = \"slab\" trailing\nsubmenu = false true\n");
+        let s = parse(
+            "[shell]\nmode = 'background\nsubmenu = true\nmode = \"background\" trailing\nsubmenu = false true\n",
+        );
         assert_eq!(
             s,
-            ShellSettings { mode: ShellMode::Instant, submenu: true, ..ShellSettings::default() },
+            ShellSettings { mode: ShellMode::Slab, submenu: true, ..ShellSettings::default() },
             "a line with trailing junk is dropped whole"
         );
         assert!(!parse("[shell\nsubmenu = true").submenu, "keys under a broken header are not read");
@@ -610,7 +613,7 @@ mod tests {
         assert_eq!(s.resolve_action(Some(SelectionGroup::Image)), (ShellMode::Instant, Some("combine_pdf")));
         assert_eq!(s.resolve_action(Some(SelectionGroup::Doc)), (ShellMode::Instant, Some("pdf_png")));
         assert_eq!(s.resolve_action(Some(SelectionGroup::Audio)), (ShellMode::Instant, Some("mp3")));
-        assert_eq!(s.resolve_action(None), (ShellMode::Instant, None));
+        assert_eq!(s.resolve_action(None), (ShellMode::Slab, None));
         let open_s = parse("[shell]\nvideo_action = \"open\"\nimage_action = \"aggressive\"\n");
         assert_eq!(open_s.resolve_action(Some(SelectionGroup::Video)), (ShellMode::Slab, None));
         assert_eq!(open_s.resolve_action(Some(SelectionGroup::Image)), (ShellMode::Aggressive, None));
@@ -622,16 +625,16 @@ mod tests {
         let s = parse("[shell]\nmode = 42\nsubmenu = \"maybe\"\nmode = \"\\q\"\nsubmenu = 1\nsubmenu = \"true\"\n");
         assert_eq!(s, ShellSettings::default());
         let s = parse("[shell]\nmode = \"aggressive\"\nmode = \"open\"\n");
-        assert_eq!(s.mode, ShellMode::Instant, "only instant and slab are configurable");
-        let s = parse("[shell]\nmode = \"Slab\"\nmode = \"bogus\"\n");
-        assert_eq!(s.mode, ShellMode::Slab, "unknown values do not reset an earlier valid one");
+        assert_eq!(s.mode, ShellMode::Slab, "only app and background (plus legacy aliases) are configurable");
+        let s = parse("[shell]\nmode = \"Background\"\nmode = \"bogus\"\n");
+        assert_eq!(s.mode, ShellMode::Instant, "unknown values do not reset an earlier valid one");
     }
 
     #[test]
     fn escapes() {
-        assert_eq!(parse("[shell]\nmode = \"\\u0073lab\"").mode, ShellMode::Slab);
-        assert_eq!(parse("[shell]\nmode = \"\\U00000073lab\"").mode, ShellMode::Slab);
-        assert_eq!(parse("[shell]\nmode = \"\\u+073lab\"").mode, ShellMode::Instant, "hex digits only");
+        assert_eq!(parse("[shell]\nmode = \"\\u0062ackground\"").mode, ShellMode::Instant);
+        assert_eq!(parse("[shell]\nmode = \"\\U00000062ackground\"").mode, ShellMode::Instant);
+        assert_eq!(parse("[shell]\nmode = \"\\u+062ackground\"").mode, ShellMode::Slab, "hex digits only");
         assert!(parse("[shell]\nmode = \"\\uD800\"\nsubmenu = true").submenu, "a surrogate escape is malformed");
     }
 

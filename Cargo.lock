@@ -1121,7 +1121,7 @@ dependencies = [
 
 [[package]]
 name = "codec-audio"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64 0.22.1",
  "lighter-plugin-sdk",
@@ -1135,7 +1135,7 @@ dependencies = [
 
 [[package]]
 name = "codec-docs"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "brotli 8.0.4",
  "codec-images",
@@ -1160,7 +1160,7 @@ dependencies = [
 
 [[package]]
 name = "codec-images"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "fast_image_resize",
  "filtra",
@@ -1197,7 +1197,7 @@ dependencies = [
 
 [[package]]
 name = "codec-misc"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "brotli 8.0.4",
  "crc32fast",
@@ -1224,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "codec-video"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "lighter-plugin-sdk",
  "lighter-registry",
@@ -3335,7 +3335,7 @@ dependencies = [
 
 [[package]]
 name = "lighter-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -3375,7 +3375,7 @@ dependencies = [
 
 [[package]]
 name = "lighter-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3407,7 +3407,7 @@ dependencies = [
 
 [[package]]
 name = "lighter-ipc"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -3419,11 +3419,11 @@ dependencies = [
 
 [[package]]
 name = "lighter-plugin-sdk"
-version = "1.0.0"
+version = "1.0.1"
 
 [[package]]
 name = "lighter-registry"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "bytes",
  "inventory",
@@ -3440,7 +3440,7 @@ dependencies = [
 
 [[package]]
 name = "lighter-server"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -3472,7 +3472,7 @@ dependencies = [
 
 [[package]]
 name = "lighter-shell-nautilus"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "libc",
  "lighter-ipc",
@@ -3483,7 +3483,7 @@ dependencies = [
 
 [[package]]
 name = "lighter-shell-win"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "lighter-ipc",
  "lighter-plugin-sdk",
@@ -3502,7 +3502,7 @@ dependencies = [
 
 [[package]]
 name = "lighter-ui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "accesskit",
  "accesskit_winit",
@@ -3555,7 +3555,7 @@ dependencies = [
 
 [[package]]
 name = "lighter-worker"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "codec-audio",
  "codec-docs",
@@ -3570,7 +3570,7 @@ dependencies = [
 
 [[package]]
 name = "lighter-worker-gpl"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "codec-audio",
  "codec-docs",
@@ -8071,7 +8071,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "ar",

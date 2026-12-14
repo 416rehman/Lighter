@@ -2436,6 +2436,10 @@ impl ApplicationHandler<AppEvent> for App {
         if let Some(ui) = self.ui.as_mut() {
             ui.flush_input();
             ui.update(self.clock.now());
+            #[cfg(target_os = "windows")]
+            if let Some(nc) = self.nc.as_ref() {
+                nc.update(ui.size(), ui.hit_params());
+            }
         }
         self.handle_actions(event_loop);
         self.sync_ime();

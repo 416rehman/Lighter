@@ -52,7 +52,7 @@ window pick up a new install.
   files they point to.
   With `submenu = true` in the `[shell]` table of `~/.config/lighter/config.toml` (Global
   Defaults → Shell) it becomes Lighter ▸ Make Lighter / Make Lighter (Aggressive) / Open in
-  Lighter…; `mode = "slab"` makes Make Lighter open the selection in the app. Changes apply on
+  Lighter…; by default Make Lighter opens the selection in the app (`mode = "app"`), while `mode = "background"` compresses silently. Changes apply on
   the next right-click.
 - **Hand-over.** One click sends the whole selection to the running Lighter over
   `$XDG_RUNTIME_DIR/lighter/ipc.sock`. With none running, the extension writes
