@@ -11,6 +11,10 @@ on:
         description: Run native clipboard and drag tests on the isolated Windows desktop
         type: boolean
         default: false
+      publish_tag:
+        description: Publish APT/DNF/Pacman and Winget for an existing release tag
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -32,6 +36,7 @@ env:
 jobs:
   lint:
     name: Linux x64 · lint and native GIF tests
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_tag == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -44,6 +49,7 @@ jobs:
           cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
         with:
+          key: v1-${{ hashFiles('Cargo.toml') }}
           cache-on-failure: 'true'
           cache-workspace-crates: 'true'
       - name: Check dependency recipes and per-executable licenses
@@ -61,6 +67,7 @@ jobs:
 
   web:
     name: Browser settings and downloads
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_tag == ''
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -76,6 +83,7 @@ jobs:
 
   windows-core:
     name: Windows x64 · core and codec tests
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_tag == ''
     runs-on: windows-2025
     timeout-minutes: 180
     env:
@@ -118,11 +126,12 @@ jobs:
             cargo build --locked -p "$worker"
             cp "target/debug/$worker.exe" "target/test-workers/$worker.exe"
           done
-      - name: Test core, codecs, workers, server and xtask
-        run: cargo test --locked --no-fail-fast -p lighter-plugin-sdk -p lighter-core -p lighter-registry -p lighter-ipc -p codec-images -p codec-video -p codec-docs -p codec-audio -p codec-misc -p lighter-worker -p lighter-worker-gpl -p lighter-server -p xtask
+      - name: Test core, codecs, workers, and xtask
+        run: cargo test --locked --no-fail-fast -p lighter-plugin-sdk -p lighter-core -p lighter-registry -p lighter-ipc -p codec-images -p codec-video -p codec-docs -p codec-audio -p lighter-worker -p lighter-worker-gpl -p xtask
 
   windows-app:
     name: Windows x64 · app, CLI and Explorer tests
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_tag == ''
     runs-on: windows-2025
     timeout-minutes: 180
     env:
@@ -167,8 +176,8 @@ jobs:
             cargo build --locked -p "$worker"
             cp "target/debug/$worker.exe" "target/test-workers/$worker.exe"
           done
-      - name: Test desktop UI, CLI and Explorer integration
-        run: cargo test --locked --no-fail-fast -p lighter-ui -p lighter-cli -p lighter-shell-win
+      - name: Test desktop UI, CLI, server and Explorer integration
+        run: cargo test --locked --no-fail-fast -p lighter-ui -p lighter-cli -p lighter-shell-win -p codec-misc -p lighter-server
       - name: Test interactive clipboard and drag on an isolated desktop
         if: github.event_name == 'workflow_dispatch' && inputs.interactive
         run: cargo test --locked -p lighter-ui --lib platform::transfer::win::tests -- --ignored --test-threads=1
@@ -408,7 +417,7 @@ jobs:
   publish-apt-rpm-pacman:
     name: Publish APT, DNF & Pacman repositories
     needs: release
-    if: needs.release.outputs.is_stable == 'true'
+    if: always() && ((needs.release.result == 'success' && needs.release.outputs.is_stable == 'true') || (github.event_name == 'workflow_dispatch' && inputs.publish_tag != ''))
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -438,12 +447,13 @@ jobs:
         if: steps.gpg_check.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ needs.release.outputs.tag }}
-          VERSION: ${{ needs.release.outputs.version }}
+          TAG: ${{ needs.release.outputs.tag || inputs.publish_tag }}
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
           APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
         run: |
+          test -n "$TAG"
+          VERSION="${TAG#v}"
           sudo apt-get update
           sudo apt-get install -y dpkg-dev apt-utils createrepo-c rpm
 
@@ -692,8 +702,8 @@ jobs:
 
   publish-winget:
     needs: release
-    if: needs.release.outputs.is_stable == 'true'
-    runs-on: ubuntu-24.04
+    if: always() && ((needs.release.result == 'success' && needs.release.outputs.is_stable == 'true') || (github.event_name == 'workflow_dispatch' && inputs.publish_tag != ''))
+    runs-on: windows-2025
     steps:
       - id: winget_check
         env:
@@ -718,9 +728,10 @@ jobs:
           RELEASE_GH_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
           WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
-          TAG: ${{ needs.release.outputs.tag }}
-          VERSION: ${{ needs.release.outputs.version }}
+          TAG: ${{ needs.release.outputs.tag || inputs.publish_tag }}
         run: |
+          test -n "$TAG"
+          VERSION="${TAG#v}"
           owner="${GITHUB_REPOSITORY_OWNER}"
           branch="416rehman.Lighter-${VERSION}"
           existing_pr=$(gh pr list --repo microsoft/winget-pkgs --head "${owner}:${branch}" --state open --json url --jq '.[0].url // empty')
@@ -729,17 +740,43 @@ jobs:
             exit 0
           fi
 
-          sudo apt-get update
-          sudo apt-get install -y msitools
-
           mkdir -p "$RUNNER_TEMP/msi"
           GH_TOKEN="$RELEASE_GH_TOKEN" gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/msi" \
             -p SHA256SUMS -p "Lighter-${VERSION}-x64.msi" -p "Lighter-${VERSION}-arm64.msi"
 
+          read_product_code() {
+            local msi_win
+            msi_win=$(cygpath -aw "$1")
+            MSI_PATH="$msi_win" powershell.exe -NoProfile -NonInteractive -Command '
+              $ErrorActionPreference = "Stop"
+              $inst = New-Object -ComObject WindowsInstaller.Installer
+              $db = $null; $view = $null; $rec = $null
+              try {
+                $db = $inst.OpenDatabase($env:MSI_PATH, 0)
+                $view = $db.OpenView("SELECT Property, Value FROM Property")
+                $view.Execute()
+                while ($null -ne ($rec = $view.Fetch())) {
+                  $name = $rec.StringData(1)
+                  $val = $rec.StringData(2)
+                  [void][Runtime.InteropServices.Marshal]::ReleaseComObject($rec)
+                  $rec = $null
+                  if ($name -eq "ProductCode") {
+                    Write-Output $val
+                    break
+                  }
+                }
+              } finally {
+                foreach ($obj in @($rec, $view, $db, $inst)) {
+                  if ($null -ne $obj) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($obj) }
+                }
+              }
+            ' | tr -d '\r\n'
+          }
+
           x64_sha=$(awk -v f="Lighter-${VERSION}-x64.msi" '{name=$2; sub(/^\*/, "", name); if (name==f) {print toupper($1); exit}}' "$RUNNER_TEMP/msi/SHA256SUMS")
           arm_sha=$(awk -v f="Lighter-${VERSION}-arm64.msi" '{name=$2; sub(/^\*/, "", name); if (name==f) {print toupper($1); exit}}' "$RUNNER_TEMP/msi/SHA256SUMS")
-          x64_code=$(msiinfo export "$RUNNER_TEMP/msi/Lighter-${VERSION}-x64.msi" Property | awk -F'\t' '$1=="ProductCode" {print $2; exit}' | tr -d '\r')
-          arm_code=$(msiinfo export "$RUNNER_TEMP/msi/Lighter-${VERSION}-arm64.msi" Property | awk -F'\t' '$1=="ProductCode" {print $2; exit}' | tr -d '\r')
+          x64_code=$(read_product_code "$RUNNER_TEMP/msi/Lighter-${VERSION}-x64.msi")
+          arm_code=$(read_product_code "$RUNNER_TEMP/msi/Lighter-${VERSION}-arm64.msi")
           test -n "$x64_sha" && test -n "$arm_sha" && test -n "$x64_code" && test -n "$arm_code"
 
           gh repo sync "${owner}/winget-pkgs" --branch master || true
@@ -753,7 +790,16 @@ jobs:
           export MANIFEST_DIR="$manifest_dir" VERSION TAG REPO="$GITHUB_REPOSITORY" \
             X64_SHA="$x64_sha" ARM_SHA="$arm_sha" X64_CODE="$x64_code" ARM_CODE="$arm_code"
 
-          python3 - <<'PY'
+          if python --version >/dev/null 2>&1; then
+            PY=python
+          elif python3 --version >/dev/null 2>&1; then
+            PY=python3
+          else
+            echo "Python is required to write Winget manifests" >&2
+            exit 1
+          fi
+
+          "$PY" - <<'PY'
           import datetime, os, pathlib
 
           ver = os.environ["VERSION"]
@@ -762,17 +808,16 @@ jobs:
           out = pathlib.Path(os.environ["MANIFEST_DIR"])
           today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
 
-          (out / "416rehman.Lighter.yaml").write_text(
+          (out / "416rehman.Lighter.yaml").write_bytes((
               "# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.9.0.schema.json\n\n"
               "PackageIdentifier: 416rehman.Lighter\n"
               f"PackageVersion: {ver}\n"
               "DefaultLocale: en-US\n"
               "ManifestType: version\n"
-              "ManifestVersion: 1.9.0\n",
-              encoding="utf-8",
-          )
+              "ManifestVersion: 1.9.0\n"
+          ).encode("utf-8"))
 
-          (out / "416rehman.Lighter.locale.en-US.yaml").write_text(
+          (out / "416rehman.Lighter.locale.en-US.yaml").write_bytes((
               "# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json\n\n"
               "PackageIdentifier: 416rehman.Lighter\n"
               f"PackageVersion: {ver}\n"
@@ -792,9 +837,8 @@ jobs:
               "- pdf\n"
               "- converter\n"
               "ManifestType: defaultLocale\n"
-              "ManifestVersion: 1.9.0\n",
-              encoding="utf-8",
-          )
+              "ManifestVersion: 1.9.0\n"
+          ).encode("utf-8"))
 
           def installer_entry(arch, scope, url, sha, code):
               lines = [
@@ -825,7 +869,7 @@ jobs:
               installer_entry("arm64", "machine", arm_url, os.environ["ARM_SHA"], os.environ["ARM_CODE"]),
           ])
 
-          (out / "416rehman.Lighter.installer.yaml").write_text(
+          (out / "416rehman.Lighter.installer.yaml").write_bytes((
               "# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json\n\n"
               "PackageIdentifier: 416rehman.Lighter\n"
               f"PackageVersion: {ver}\n"
@@ -839,9 +883,8 @@ jobs:
               "Installers:\n"
               f"{installers}\n"
               "ManifestType: installer\n"
-              "ManifestVersion: 1.9.0\n",
-              encoding="utf-8",
-          )
+              "ManifestVersion: 1.9.0\n"
+          ).encode("utf-8"))
           PY
 
           git config user.name "${owner}"
@@ -859,5 +902,5 @@ jobs:
         with:
           identifier: 416rehman.Lighter
           installers-regex: '^Lighter-.*-(x64|arm64)\.msi$'
-          release-tag: ${{ needs.release.outputs.tag }}
+          release-tag: ${{ needs.release.outputs.tag || inputs.publish_tag }}
           token: ${{ secrets.WINGET_TOKEN }}
