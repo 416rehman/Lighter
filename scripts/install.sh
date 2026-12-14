@@ -339,7 +339,7 @@ elif need_cmd zypper; then
   say "Installed package lighter-app via zypper."
 else
   if [ -f /etc/arch-release ]; then
-    say "Tip: Arch users can build from source with packaging/arch/PKGBUILD or install lighter-app / lighter-app-bin from the AUR."
+    say "Tip: Arch users can also build from source with packaging/arch/PKGBUILD."
   fi
   install_tarball "lighter-$VERSION-linux-$ARCH_GNU.tar.xz"
 fi

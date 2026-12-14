@@ -22,9 +22,6 @@ sudo pacman -Sy lighter-app
 
 (Or run the one-line installer `scripts/install.sh`, which configures this automatically.)
 
-> [!NOTE]
-> Automated AUR pushes in `.github/workflows/publish-packages.yml` are paused while new AUR account registration is closed. Once registration reopens and the public key is added to your AUR profile, set repository variable `AUR_PUBLISH_ENABLED=true` on GitHub to push `lighter-app` and `lighter-app-bin` automatically (`yay -S lighter-app`).
-
 ## Build and install locally
 
 ### Slim source build (uses system `ffmpeg` and `qpdf`)
@@ -42,7 +39,7 @@ makepkg -p PKGBUILD-bin -si
 ```
 
 > [!NOTE]
-> `sha256sums` are set to `SKIP` in the checkout while a release tag is prepared. Before publishing to the AUR, bump `pkgver`, regenerate `.SRCINFO`, and populate real SHA-256 digests:
+> `sha256sums` are set to `SKIP` in the checkout while a release tag is prepared. Before distributing a `PKGBUILD` outside this repository, bump `pkgver`, regenerate `.SRCINFO`, and populate real SHA-256 digests:
 >
 > ```sh
 > updpkgsums PKGBUILD

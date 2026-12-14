@@ -18,10 +18,8 @@ The examples use version 1.0.0. Substitute your downloaded version. A matching d
 
 Use Windows 10 version 1809 or later. Find **System type** in **Settings → System → About**. Choose x64 on an Intel or AMD PC. Native Explorer integration on an ARM PC requires a separate ARM64 build.
 
-* Install via Winget or Scoop:
+* Install the portable edition via Scoop:
   ```powershell
-  winget install 416rehman.Lighter
-  # or portable via Scoop:
   scoop install https://raw.githubusercontent.com/416rehman/Lighter/main/packaging/scoop/lighter.json
   ```
 * Or open the MSI from [GitHub Releases](https://github.com/416rehman/Lighter/releases/latest) to install for your account. For all users see [managed deployment](ENTERPRISE.md). Start Lighter from the Start menu. Open a new terminal to pick up the PATH change.
