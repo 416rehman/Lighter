@@ -14,14 +14,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use clap::ArgMatches;
-use codec_docs::pdf::pages::write_images_pdf;
-use codec_docs::pdf::render::{ImageFormat, pdf_to_images};
 use lighter_core::cascade::Scope;
 use lighter_core::config::{GlobalDefaults, ShellMode};
 use lighter_core::files::{FileId, FileStatus};
 use lighter_core::session::{Engine, FileInfo, SessionOptions};
 use lighter_ipc::{Claim, ClientOptions, IpcServer, Mode, Request, Responder, ServerError, Source, list_file};
-use lighter_plugin_sdk::{ParamValue, ProgressSink, common};
+use lighter_plugin_sdk::{ParamValue, common};
 
 use crate::Exit;
 use crate::app::{self, Handoff};
@@ -68,13 +66,128 @@ fn options(matches: &ArgMatches) -> Options {
     }
 }
 
+#[derive(Clone, Copy)]
+enum PdfImageFormat {
+    Png,
+    Jpeg,
+}
+
+impl PdfImageFormat {
+    fn extension(self) -> &'static str {
+        match self {
+            PdfImageFormat::Png => "png",
+            PdfImageFormat::Jpeg => "jpg",
+        }
+    }
+}
+
+#[cfg(not(feature = "bundled-host"))]
 struct NoopSink;
 
-impl ProgressSink for NoopSink {
+#[cfg(not(feature = "bundled-host"))]
+impl lighter_plugin_sdk::ProgressSink for NoopSink {
     fn progress(&self, _percent: u8) {}
     fn is_cancelled(&self) -> bool {
         false
     }
+}
+
+#[cfg(not(feature = "bundled-host"))]
+fn combine_images_to_pdf(images: &[PathBuf], output: &Path) -> Result<PathBuf, String> {
+    codec_docs::pdf::pages::write_images_pdf(images, output, &NoopSink).map_err(|e| e.to_string())
+}
+
+#[cfg(not(feature = "bundled-host"))]
+fn export_pdf_to_images(
+    engine: &Engine,
+    pdf: &Path,
+    out_dir: &Path,
+    format: PdfImageFormat,
+) -> Result<Vec<PathBuf>, String> {
+    let fmt = match format {
+        PdfImageFormat::Png => codec_docs::pdf::render::ImageFormat::Png,
+        PdfImageFormat::Jpeg => codec_docs::pdf::render::ImageFormat::Jpeg,
+    };
+    let host = engine.host_services();
+    codec_docs::pdf::render::pdf_to_images(host.as_ref(), &NoopSink, pdf, out_dir, fmt, 150).map_err(|e| e.to_string())
+}
+
+#[cfg(feature = "bundled-host")]
+#[derive(serde::Serialize)]
+#[serde(tag = "action")]
+enum PdfActionRequest<'a> {
+    #[serde(rename = "combine_pdf")]
+    CombinePdf { images: &'a [PathBuf], output: &'a Path },
+    #[serde(rename = "pdf_to_images")]
+    PdfToImages { pdf: &'a Path, out_dir: &'a Path, jpeg: bool, dpi: u32 },
+}
+
+#[cfg(feature = "bundled-host")]
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum PdfActionResponse {
+    Ok { ok: Vec<PathBuf> },
+    Err { err: String },
+}
+
+#[cfg(feature = "bundled-host")]
+fn invoke_pdf_action(request: &PdfActionRequest<'_>) -> Result<Vec<PathBuf>, String> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    let exe = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name(format!("lighter-app{}", std::env::consts::EXE_SUFFIX));
+    let mut command = Command::new(&exe);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let mut child = command
+        .arg("--pdf-action")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("starting {}: {e}", exe.display()))?;
+    let body = serde_json::to_vec(request).map_err(|e| e.to_string())?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(&body).map_err(|e| e.to_string())?;
+    }
+    let output = child.wait_with_output().map_err(|e| e.to_string())?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if err.is_empty() { format!("{} exited with {}", exe.display(), output.status) } else { err });
+    }
+    match serde_json::from_slice::<PdfActionResponse>(&output.stdout) {
+        Ok(PdfActionResponse::Ok { ok }) => Ok(ok),
+        Ok(PdfActionResponse::Err { err }) => Err(err),
+        Err(e) => Err(format!("invalid reply from {}: {e}", exe.display())),
+    }
+}
+
+#[cfg(feature = "bundled-host")]
+fn combine_images_to_pdf(images: &[PathBuf], output: &Path) -> Result<PathBuf, String> {
+    invoke_pdf_action(&PdfActionRequest::CombinePdf { images, output })?
+        .into_iter()
+        .next()
+        .ok_or_else(|| "missing PDF output path".to_owned())
+}
+
+#[cfg(feature = "bundled-host")]
+fn export_pdf_to_images(
+    _engine: &Engine,
+    pdf: &Path,
+    out_dir: &Path,
+    format: PdfImageFormat,
+) -> Result<Vec<PathBuf>, String> {
+    invoke_pdf_action(&PdfActionRequest::PdfToImages {
+        pdf,
+        out_dir,
+        jpeg: matches!(format, PdfImageFormat::Jpeg),
+        dpi: 150,
+    })
 }
 
 /// The click's mode when the shell did not say: the `[shell] mode` Global Default.
@@ -377,7 +490,7 @@ impl InstanceBatch {
         let stem = first.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("combined");
         let output = first.with_file_name(format!("{stem}.pdf"));
         let size_before: u64 = images.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
-        let res = tokio::task::spawn_blocking(move || write_images_pdf(&images, &output, &NoopSink)).await;
+        let res = tokio::task::spawn_blocking(move || combine_images_to_pdf(&images, &output)).await;
         match res {
             Ok(Ok(saved)) => {
                 let size_after = std::fs::metadata(&saved).map(|m| m.len()).unwrap_or(0);
@@ -389,7 +502,7 @@ impl InstanceBatch {
             }
             Ok(Err(e)) => {
                 self.tally.failed += 1;
-                let info = synthetic_failed(first, size_before, e.to_string());
+                let info = synthetic_failed(first, size_before, e);
                 self.reporter.file(&info);
             }
             Err(e) => {
@@ -399,8 +512,7 @@ impl InstanceBatch {
         }
     }
 
-    async fn run_pdf_to_images(&mut self, paths: Vec<PathBuf>, format: ImageFormat) {
-        let host = self.engine.host_services();
+    async fn run_pdf_to_images(&mut self, paths: Vec<PathBuf>, format: PdfImageFormat) {
         for path in paths {
             if !path.is_file() {
                 continue;
@@ -409,11 +521,9 @@ impl InstanceBatch {
             let out_dir =
                 path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new(".")).to_path_buf();
             let pdf_arg = path.clone();
-            let host_clone = Arc::clone(&host);
-            let res = tokio::task::spawn_blocking(move || {
-                pdf_to_images(host_clone.as_ref(), &NoopSink, &pdf_arg, &out_dir, format, 150)
-            })
-            .await;
+            let engine = self.engine.clone();
+            let res =
+                tokio::task::spawn_blocking(move || export_pdf_to_images(&engine, &pdf_arg, &out_dir, format)).await;
             match res {
                 Ok(Ok(pages)) => {
                     let size_after: u64 = pages.iter().filter_map(|p| std::fs::metadata(p).ok()).map(|m| m.len()).sum();
@@ -433,7 +543,7 @@ impl InstanceBatch {
                 }
                 Ok(Err(e)) => {
                     self.tally.failed += 1;
-                    let info = synthetic_failed(path, size_before, e.to_string());
+                    let info = synthetic_failed(path, size_before, e);
                     self.reporter.file(&info);
                 }
                 Err(e) => {
@@ -466,8 +576,8 @@ impl InstanceBatch {
         let action = action.map(str::trim).filter(|s| !s.is_empty() && *s != "default");
         match action {
             Some("combine_pdf") => return self.run_combine_pdf(existing).await,
-            Some("pdf_png") => return self.run_pdf_to_images(existing, ImageFormat::Png).await,
-            Some("pdf_jpeg") => return self.run_pdf_to_images(existing, ImageFormat::Jpeg).await,
+            Some("pdf_png") => return self.run_pdf_to_images(existing, PdfImageFormat::Png).await,
+            Some("pdf_jpeg") => return self.run_pdf_to_images(existing, PdfImageFormat::Jpeg).await,
             _ => {}
         }
         let key = action_key(mode, action);

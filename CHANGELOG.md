@@ -4,21 +4,22 @@ All notable changes to Lighter are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.0] - 2026-12-13
+## [1.0.0] - 2026-12-14
 
 ### Added
 
-- **Native GPU Desktop App (`lighter-app`)**: Frameless dark matte-graphite slab built in Rust with `winit`, `wgpu` (DX12, Metal, Vulkan, GLES), custom WGSL shaders, and an automatic CPU raster fallback (`LIGHTER_RENDERER=cpu`). Handles single files, multi-file grids, proportional category bands, and 1,000,000+ item micro-mosaics with `Space`-hold Before/After split loupe and SSIMULACRA2 scoring.
-- **136 Built-in Input Formats Across 5 Categories**:
-  - **Images (19)**: PNG/APNG (`oxipng`, `libimagequant`), JPEG (`mozjpeg`), WebP, AVIF (`ravif`/`rav1d`), JPEG XL (`libjxl`), GIF, HEIC/HEIF, TIFF, BMP, and SVG/SVGZ (`usvg`/`resvg`). Includes resize/crop (`Percent`, `Fit`, `Crop`, `Smaller only`), format conversion, and animated GIF timeline trimming.
-  - **Documents (26)**: PDF stream recompression (`qpdf`, Flate/Brotli), embedded image optimization, Office Open XML (DOCX, PPTX, XLSX), OpenDocument (ODT, ODS, ODP, ODG), EPUB, and reflowable text/page-break conversion between PDF, DOCX, ODT, and UTF-8 TXT. Desktop PDF page tools for Extract, Split, and multi-file Combine.
-  - **Video (10)**: MP4, MOV, MKV, WebM (AV1), AVI (H.264), and silent looping GIF export via sandboxed FFmpeg, with interactive timeline trim, audio extraction (MP3, WAV, FLAC), and mute.
-  - **Audio (20)**: Opus, AAC (M4A), FLAC, MP3, WAV, Ogg, and AIFF with bitrate tuning and timeline trimming.
+- **Native GPU Desktop App (`lighter-app`)**: Frameless dark matte-graphite slab built in Rust with `winit`, `wgpu` (DX12, Metal, Vulkan, GLES), custom WGSL shaders, and an automatic CPU raster fallback (`LIGHTER_RENDERER=cpu`). Handles single files, proportional category groups with click-to-select-group headers, `Shift+Click` multi-selection with mixed-value editing, pending edit indicators, manual or automatic start, stop and restart workflow, and 1,000,000+ item micro-mosaics with `Space`-hold Before/After split loupe and SSIMULACRA2 scoring.
+- **136 Built-in Input Formats Across 5 Categories (Never Larger Than Original)**:
+  - **Images (19)**: PNG/APNG (`oxipng`, `libimagequant`), JPEG (`mozjpeg`), WebP, AVIF (`ravif`/`rav1d`), JPEG XL (`libjxl`), GIF, HEIC/HEIF, TIFF, BMP, and SVG/SVGZ (`usvg`/`resvg`). Includes resize/crop (`Percent`, `Fit`, `Crop`, `Smaller only`), raster/vector format conversion, images-to-PDF conversion, and animated GIF timeline trimming.
+  - **Documents (26)**: PDF stream recompression (`qpdf`, Flate/Brotli), embedded image optimization, Office Open XML (DOCX, PPTX, XLSX), OpenDocument (ODT, ODS, ODP, ODG), EPUB, and reflowable text/page-break conversion between PDF, DOCX, ODT, and UTF-8 TXT without signing restrictions. Desktop PDF page tools for Extract, Split, multi-file Combine, and PDF-to-PNG/JPEG rendering.
+  - **Video (10)**: H.265-first video compression (MP4, MOV, MKV, WebM AV1, AVI H.264) plus video-to-MP4, video-to-animated-GIF, and audio track extraction (MP3, WAV, FLAC) or mute via sandboxed FFmpeg, with interactive timeline trim.
+  - **Audio (20)**: MP3, AAC (M4A), Opus, FLAC, WAV, Ogg, and AIFF conversion and compression with bitrate tuning and timeline trimming.
   - **Archives, Data & Fonts (61)**: ZIP/JAR/APK/CBZ recompression, TAR/GZ/XZ/Zstd (`.tar.zst`), JSON/JSONL/GeoJSON/HAR, XML/XLIFF/KML, WOFF/WOFF2/TTF/OTF font optimization and desktop unwrapping, and WebAssembly (`wasm`).
-- **Command Line (`lighter`)**: Batch path and folder compression, `--max-size` targets (fixed byte sizes or `1%`–`100%`), `--stdin` streaming, `--json` NDJSON output, `watch`, `serve`, `undo` (trash-backed), `config`, `completions` (`powershell`, `bash`, `zsh`, `fish`), `shell`, and `update`.
+- **Flexible Output & Naming**: Configurable output folder, filename template defaulting to `{name}.lighter` (for example `photo.lighter.png`), and customizable original modified/created timestamp preservation, alongside Trash/Recycle Bin overwrite protection with instant `Ctrl+Z` undo.
+- **Command Line (`lighter`)**: Batch path and folder compression, `--max-size` targets (fixed byte sizes or `1%` to `100%`), `--stdin` streaming, `--json` NDJSON output, `watch`, `serve`, `undo` (trash-backed), `config`, `completions` (`powershell`, `bash`, `zsh`, `fish`), `shell`, and `update`.
 - **Embedded Local Web UI & API (`lighter serve`)**: Zero-dependency Axum HTTP + WebSocket server serving an offline WebGPU/Canvas 2D mirror of the desktop slab with `POST /api/v1/compress`, batch sessions, optional `--auth-token`, and systemd unit files on Linux.
 - **OS File-Manager Integration ("Make Lighter")**:
-  - Windows 11/10 Explorer COM shell extension (`lighter_shell_ext.dll`) with sparse MSIX top-level registration and classic submenu fallback.
+  - Windows 11/10 Explorer COM shell extension (`lighter_shell_ext.dll`) with in-app install/uninstall controls, customizable per-type Explorer quick actions (including direct video-to-GIF or format conversion presets), sparse MSIX top-level registration, and classic submenu fallback.
   - macOS Finder Quick Action / Services and Dock drag-and-drop.
   - Linux native GNOME Files extension (`libnautilus-lighter.so` for Nautilus 3.x and 43+) plus Dolphin, Nemo, Thunar, PCManFM-Qt, and elementary Files entries.
 - **WebAssembly Codec Plugins**: WASI 0.2 (`wasm32-wasip2`) plugin host powered by Wasmtime with compiled-code disk caching, memory caps, fuel limits, and wall-clock timeouts (`plugins/wit/lighter-plugin.wit`).

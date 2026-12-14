@@ -79,9 +79,29 @@ dbg_macro = "deny"
 todo = "deny"
 unimplemented = "deny"
 
+[profile.dev.package]
+# Keep CPU-bound codecs, compression, and rasterizers at opt-level = 3 while building other deps faster.
+brotli = { opt-level = 3 }
+cosmic-text = { opt-level = 3 }
+fast_image_resize = { opt-level = 3 }
+flate2 = { opt-level = 3 }
+image = { opt-level = 3 }
+imagequant = { opt-level = 3 }
+jxl-oxide = { opt-level = 3 }
+miniz_oxide = { opt-level = 3 }
+oxipng = { opt-level = 3 }
+rav1d = { opt-level = 3 }
+rav1e = { opt-level = 3 }
+ravif = { opt-level = 3 }
+resvg = { opt-level = 3 }
+ssimulacra2 = { opt-level = 3 }
+swash = { opt-level = 3 }
+tiny-skia = { opt-level = 3 }
+zopfli = { opt-level = 3 }
+zstd-safe = { opt-level = 3 }
+
 [profile.dev.package."*"]
-# Codecs are unusably slow unoptimized; keep our own crates fast to rebuild.
-opt-level = 3
+opt-level = 1
 
 [profile.release]
 opt-level = 3

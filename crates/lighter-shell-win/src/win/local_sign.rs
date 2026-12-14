@@ -39,10 +39,10 @@ use windows::Win32::Security::Cryptography::{
     CERT_KEY_CONTEXT_PROP_ID, CERT_KEY_PROV_INFO_PROP_ID, CERT_KEY_SPEC, CERT_NAME_STR_REVERSE_FLAG,
     CERT_NCRYPT_KEY_HANDLE_PROP_ID, CERT_OPEN_STORE_FLAGS, CERT_QUERY_ENCODING_TYPE,
     CERT_SET_PROPERTY_INHIBIT_PERSIST_FLAG, CERT_SHA1_HASH_PROP_ID, CERT_STORE_ADD_NEW, CERT_STORE_OPEN_EXISTING_FLAG,
-    CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG, CERT_STRING_TYPE, CERT_SYSTEM_STORE_CURRENT_USER,
-    CERT_SYSTEM_STORE_LOCAL_MACHINE, CERT_X500_NAME_STR, CRYPT_ALGORITHM_IDENTIFIER, CRYPT_BIT_BLOB,
-    CRYPT_ENCODE_OBJECT_FLAGS, CRYPT_INTEGER_BLOB, CRYPT_KEY_FLAGS, CRYPT_KEY_PROV_INFO, CRYPT_MACHINE_KEYSET,
-    CTL_USAGE, CertAddCertificateContextToStore, CertCloseStore, CertCreateCertificateContext,
+    CERT_STORE_PROV_SYSTEM_REGISTRY_W, CERT_STORE_PROV_SYSTEM_W, CERT_STORE_READONLY_FLAG, CERT_STRING_TYPE,
+    CERT_SYSTEM_STORE_CURRENT_USER, CERT_SYSTEM_STORE_LOCAL_MACHINE, CERT_X500_NAME_STR, CRYPT_ALGORITHM_IDENTIFIER,
+    CRYPT_BIT_BLOB, CRYPT_ENCODE_OBJECT_FLAGS, CRYPT_INTEGER_BLOB, CRYPT_KEY_FLAGS, CRYPT_KEY_PROV_INFO,
+    CRYPT_MACHINE_KEYSET, CTL_USAGE, CertAddCertificateContextToStore, CertCloseStore, CertCreateCertificateContext,
     CertCreateSelfSignCertificate, CertDeleteCertificateFromStore, CertDuplicateCertificateContext,
     CertEnumCertificatesInStore, CertFindCertificateInStore, CertFreeCertificateContext,
     CertGetCertificateContextProperty, CertNameToStrW, CertOpenStore, CertSetCertificateContextProperty,
@@ -823,7 +823,7 @@ fn verified_public_certificate(encoded: &[u8]) -> Result<Certificate, ShellError
     for (location, store) in
         [(CERT_SYSTEM_STORE_CURRENT_USER, r"CurrentUser\My"), (CERT_SYSTEM_STORE_LOCAL_MACHINE, r"LocalMachine\My")]
     {
-        if let Some(my) = Store::open_existing(location, "My")?
+        if let Some(my) = Store::open_existing(CERT_STORE_PROV_SYSTEM_W, location, "My")?
             && my.find(&hash).is_some()
         {
             return Err(ShellError::Unavailable(format!("the signing certificate is in {store}")));
@@ -1000,12 +1000,12 @@ impl Drop for Store {
 }
 
 impl Store {
-    fn open(location: u32, name: &str, flags: CERT_OPEN_STORE_FLAGS) -> windows_core::Result<Store> {
+    fn open(provider: PCSTR, location: u32, name: &str, flags: CERT_OPEN_STORE_FLAGS) -> windows_core::Result<Store> {
         let name = wide(name);
         // SAFETY: a system store opened by NUL-terminated name.
         let store = unsafe {
             CertOpenStore(
-                CERT_STORE_PROV_SYSTEM_W,
+                provider,
                 CERT_QUERY_ENCODING_TYPE(0),
                 None,
                 CERT_OPEN_STORE_FLAGS(location | flags.0),
@@ -1016,8 +1016,8 @@ impl Store {
     }
 
     /// Read-only; `None` when the store does not exist.
-    fn open_existing(location: u32, name: &str) -> Result<Option<Store>, ShellError> {
-        match Store::open(location, name, CERT_STORE_READONLY_FLAG | CERT_STORE_OPEN_EXISTING_FLAG) {
+    fn open_existing(provider: PCSTR, location: u32, name: &str) -> Result<Option<Store>, ShellError> {
+        match Store::open(provider, location, name, CERT_STORE_READONLY_FLAG | CERT_STORE_OPEN_EXISTING_FLAG) {
             Ok(store) => Ok(Some(store)),
             // ERROR_FILE_NOT_FOUND: nobody ever created this store.
             Err(e) if e.code().0 as u32 == 0x8007_0002 => Ok(None),
@@ -1026,12 +1026,19 @@ impl Store {
     }
 
     fn trusted_people(scope: Scope, writable: bool) -> Result<Option<Store>, ShellError> {
+        // Use the scope's physical registry store so logical CurrentUser does not inherit
+        // LocalMachine\TrustedPeople entries or see read-only machine certs during removal.
         if writable {
-            return Store::open(scope.store_location(), "TrustedPeople", CERT_OPEN_STORE_FLAGS(0))
-                .map(Some)
-                .context(|| format!("opening {}", scope.trust_store()));
+            return Store::open(
+                CERT_STORE_PROV_SYSTEM_REGISTRY_W,
+                scope.store_location(),
+                "TrustedPeople",
+                CERT_OPEN_STORE_FLAGS(0),
+            )
+            .map(Some)
+            .context(|| format!("opening {}", scope.trust_store()));
         }
-        Store::open_existing(scope.store_location(), "TrustedPeople")
+        Store::open_existing(CERT_STORE_PROV_SYSTEM_REGISTRY_W, scope.store_location(), "TrustedPeople")
     }
 
     fn find(&self, sha1: &[u8]) -> Option<Certificate> {
@@ -1477,6 +1484,36 @@ mod tests {
         assert_eq!(parse_thumbprint(&text.to_lowercase()), Some(hash));
         assert_eq!(parse_thumbprint("12"), None);
         assert_eq!(parse_thumbprint(&"G".repeat(40)), None);
+    }
+
+    #[test]
+    fn registry_store_does_not_inherit_machine_store() {
+        assert!(
+            Store::open_existing(
+                CERT_STORE_PROV_SYSTEM_REGISTRY_W,
+                CERT_SYSTEM_STORE_CURRENT_USER,
+                "LighterMissingTestStore",
+            )
+            .unwrap()
+            .is_none()
+        );
+        let logical_cu_count = Store::open_existing(CERT_STORE_PROV_SYSTEM_W, CERT_SYSTEM_STORE_CURRENT_USER, "Root")
+            .unwrap()
+            .map_or(0, |s| s.certificates().len());
+        let physical_cu_count =
+            Store::open_existing(CERT_STORE_PROV_SYSTEM_REGISTRY_W, CERT_SYSTEM_STORE_CURRENT_USER, "Root")
+                .unwrap()
+                .map_or(0, |s| s.certificates().len());
+        let physical_lm_count =
+            Store::open_existing(CERT_STORE_PROV_SYSTEM_REGISTRY_W, CERT_SYSTEM_STORE_LOCAL_MACHINE, "Root")
+                .unwrap()
+                .map_or(0, |s| s.certificates().len());
+        if physical_lm_count > 0 {
+            assert!(
+                physical_cu_count < logical_cu_count,
+                "expected physical CurrentUser store ({physical_cu_count}) to exclude machine certs from logical store ({logical_cu_count})"
+            );
+        }
     }
 
     #[test]

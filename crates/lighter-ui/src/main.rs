@@ -19,6 +19,9 @@ fn main() -> anyhow::Result<()> {
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--codec-host")) {
         return lighter_core::codec_host::serve();
     }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--pdf-action")) {
+        return run_pdf_action();
+    }
     if let Some(arg) = std::env::args_os().nth(1) {
         if arg == "--help" || arg == "-h" {
             println!(
@@ -134,4 +137,60 @@ fn launch(args: impl Iterator<Item = OsString>) -> Launch {
 /// Another process resolves the paths, from its own working directory.
 fn absolute(path: PathBuf) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "action")]
+enum PdfAction {
+    #[serde(rename = "combine_pdf")]
+    CombinePdf { images: Vec<PathBuf>, output: PathBuf },
+    #[serde(rename = "pdf_to_images")]
+    PdfToImages { pdf: PathBuf, out_dir: PathBuf, jpeg: bool, dpi: u32 },
+}
+
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+enum PdfActionResult {
+    Ok { ok: Vec<PathBuf> },
+    Err { err: String },
+}
+
+fn run_pdf_action() -> anyhow::Result<()> {
+    use std::io::Write as _;
+
+    struct NoopSink;
+    impl lighter_plugin_sdk::ProgressSink for NoopSink {
+        fn progress(&self, _percent: u8) {}
+        fn is_cancelled(&self) -> bool {
+            false
+        }
+    }
+
+    let request: PdfAction = serde_json::from_reader(std::io::stdin().lock())?;
+    let outcome = match request {
+        PdfAction::CombinePdf { images, output } => {
+            codec_docs::pdf::pages::write_images_pdf(&images, &output, &NoopSink).map(|p| vec![p])
+        }
+        PdfAction::PdfToImages { pdf, out_dir, jpeg, dpi } => {
+            let engine = lighter_core::session::Engine::new(lighter_core::session::EngineOptions {
+                load_plugins: false,
+                ..Default::default()
+            })?;
+            let host = engine.host_services();
+            let format = if jpeg {
+                codec_docs::pdf::render::ImageFormat::Jpeg
+            } else {
+                codec_docs::pdf::render::ImageFormat::Png
+            };
+            codec_docs::pdf::render::pdf_to_images(host.as_ref(), &NoopSink, &pdf, &out_dir, format, dpi)
+        }
+    };
+    let reply = match outcome {
+        Ok(ok) => PdfActionResult::Ok { ok },
+        Err(e) => PdfActionResult::Err { err: e.to_string() },
+    };
+    let mut out = std::io::stdout().lock();
+    serde_json::to_writer(&mut out, &reply)?;
+    out.flush()?;
+    Ok(())
 }

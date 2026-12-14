@@ -28,10 +28,10 @@
 
 </div>
 
-**Lighter** shrinks photos, videos, PDFs, audio, and documents on your computer. No accounts, no file size caps, no uploads, and no background clutter.
+**Lighter** shrinks and converts photos, videos, GIFs, PDFs, audio, and documents on your computer. No accounts, no file size caps, no uploads, and no background clutter.
 
 - **Lightweight &amp; quiet:** Opens fast, skips background services, accounts, and popups, and closes cleanly when you finish.
-- **One right-click from anywhere:** Select any file or folder in File Explorer, Finder Services, or your Linux file manager and click **Make Lighter** (or assign your own favorite per-type actions, like turning videos into GIFs), or drop and paste files into the window.
+- **One right-click from anywhere:** Select any file or folder in File Explorer, Finder Services, or your Linux file manager and click **Make Lighter** (or assign your own favorite per-type actions, like converting videos to MP4 or GIF), or drop and paste files into the window.
 - **Originals stay safe &amp; flexible:** Saves smaller copies beside your originals or in your chosen folder and filename template, keeps file dates customizable, lets you stop and restart anytime, and moves replaced files to your Trash/Recycle Bin with instant Undo (`Ctrl+Z`).
 
 ---
@@ -88,7 +88,7 @@ Need offline bundles or uninstall steps? See the [full installation guide](docs/
   <tr>
     <td width="50%">
       <img src="docs/screenshots/convert.png" alt="Convert images cleanly between formats" />
-      <p align="center"><strong>Convert formats</strong><br />Turn videos into animated GIFs, convert images to and from PDF (combining images or exporting PNG/JPEG pages), and convert photos, audio, and fonts.</p>
+      <p align="center"><strong>Convert formats</strong><br />Turn videos into <strong>MP4, WebM, MOV, MKV, animated GIF, or MP3/WAV/FLAC audio</strong>, convert photos between <strong>HEIC, PNG, JPEG, WebP, AVIF, JXL, GIF, and SVG</strong>, turn <strong>images to PDF</strong> and <strong>PDF pages to PNG/JPEG</strong>, and convert audio between <strong>MP3, M4A, Opus, FLAC, and WAV</strong>.</p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/resize.png" alt="Resize and crop images cleanly" />
@@ -98,14 +98,21 @@ Need offline bundles or uninstall steps? See the [full installation guide](docs/
   <tr>
     <td width="50%">
       <img src="docs/screenshots/trim.png" alt="Trim videos and animated GIFs with an interactive timeline" />
-      <p align="center"><strong>Trim clips</strong><br />Snip the exact part of a video, audio file, or GIF you want to keep.</p>
+      <p align="center"><strong>Trim clips</strong><br />Snip the exact part of a video, animated GIF, or audio file you want to keep, and export trimmed videos straight to MP4 or animated GIF.</p>
     </td>
     <td width="50%">
       <img src="docs/screenshots/pdf-pages.png" alt="Extract, split, and combine PDF pages locally" />
-      <p align="center"><strong>PDF pages &amp; documents</strong><br />Extract, split, or combine any PDF right on your device, or extract images and compress Office files without arbitrary limits.</p>
+      <p align="center"><strong>PDF pages &amp; documents</strong><br />Extract, split, or combine any PDF, convert PDF pages to PNG or JPEG, switch between PDF, DOCX, ODT, and TXT, and compress Office files without arbitrary limits.</p>
     </td>
   </tr>
 </table>
+
+**Popular conversions**
+
+- **Video:** MKV, MOV, AVI, or WebM to **MP4**, Video to **animated GIF**, Video to **MP3 / WAV / FLAC** audio, or Mute audio track
+- **Photos:** **HEIC**, **PNG**, **JPEG**, **WebP**, **AVIF**, **JXL**, **GIF**, **BMP**, **TIFF**, and **SVG** conversions or export to **PDF**
+- **PDF &amp; Docs:** **Images to PDF**, **PDF to PNG / JPEG**, Extract / Split / Combine PDF pages, and **PDF / DOCX / ODT / TXT** conversion
+- **Audio:** **MP3**, **M4A (AAC)**, **Opus**, **FLAC**, and **WAV** conversion and clip trimming
 
 ---
 

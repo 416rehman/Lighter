@@ -24,11 +24,9 @@ defaults:
     shell: bash
 
 env:
-  CARGO_BUILD_JOBS: '2'
-  CMAKE_BUILD_PARALLEL_LEVEL: '2'
+  CMAKE_BUILD_PARALLEL_LEVEL: '4'
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
-  RUST_TEST_THREADS: '2'
   LIGHTER_REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
 
 jobs:
@@ -45,6 +43,8 @@ jobs:
           go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
           cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: 'true'
       - name: Check dependency recipes and per-executable licenses
         run: |
           cargo run --locked -p xtask -- --locked deps plan
@@ -92,6 +92,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: 'true'
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/ci-deps
@@ -133,12 +135,17 @@ jobs:
     env:
       TARGET: ${{ matrix.arch }}-pc-windows-msvc
     steps:
+      - name: Preserve fixture bytes and support deep native build paths
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
           key: rel-win-${{ matrix.arch }}
+          cache-on-failure: 'true'
       - run: |
           rustup target add "$TARGET"
           cargo xtask fetch-deps --target "$TARGET"
@@ -196,6 +203,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: rel-macos
+          cache-on-failure: 'true'
       - run: |
           command -v nasm || brew install nasm
           for target in aarch64-apple-darwin x86_64-apple-darwin; do
@@ -233,6 +241,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: rel-linux-${{ matrix.os }}
+          cache-on-failure: 'true'
       - run: |
           sudo apt-get update
           sudo apt-get install -y squashfs-tools rpm
