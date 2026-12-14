@@ -337,57 +337,59 @@ source = "https://github.com/madler/zlib/releases/tag/v1.4"
 name = "qpdf"
 target = "aarch64-apple-darwin"
 version = "12.4.3"
-url = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3-bin-macos-arm64.zip"
-sha256 = "037bd95c5ebce1fea87ee4da7e4c03a0fa1dd3aba048965e0fd666280154f7bb"
-strip = ""
+url = "https://github.com/416rehman/Lighter/releases/download/toolsrc-1ab3e1ffb658/qpdf-12.4.3-aarch64-apple-darwin.tar.xz"
+sha256 = "1ac83c3bd5d009c1796f72452f544749ee9e1594e5e4bbbaa10171168c57a85c"
+strip = "qpdf-12.4.3-aarch64-apple-darwin/"
 files = ["bin/qpdf"]
-libs = ["lib/*"]
 license = "Apache-2.0"
+notices = ["LICENSE.txt", "NOTICE.md"]
 source = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3.tar.gz"
-
-[[tool.component]]
-name = "OpenSSL"
-version = "3.5.9"
-license = "Apache-2.0"
-files = ["lib/libqpdf.*.dylib"]
-source = "https://github.com/openssl/openssl/releases/tag/openssl-3.5.9"
 
 [[tool.component]]
 name = "libjpeg-turbo"
 version = "3.2.1"
 license = "IJG AND BSD-3-Clause AND Zlib"
-files = ["lib/libqpdf.*.dylib"]
+files = ["bin/qpdf"]
 copyright = ["Copyright (C) 1991-2026 The libjpeg-turbo Project and many others"]
 notice = "This software is based in part on the work of the Independent JPEG Group."
 source = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.1"
+
+[[tool.component]]
+name = "zlib"
+version = "1.4"
+license = "Zlib"
+files = ["bin/qpdf"]
+copyright = ["Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler"]
+source = "https://github.com/madler/zlib/releases/tag/v1.4"
 
 [[tool]]
 name = "qpdf"
 target = "x86_64-apple-darwin"
 version = "12.4.3"
-url = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3-bin-macos-x86_64.zip"
-sha256 = "0cb25c87144b084f4b964c032490c89d4af174cd6fde58204194250726f29778"
-strip = ""
+url = "https://github.com/416rehman/Lighter/releases/download/toolsrc-1ab3e1ffb658/qpdf-12.4.3-x86_64-apple-darwin.tar.xz"
+sha256 = "d3a176574c79efba50da7d44eee199d7483c562d3b7dd71984c384c10fa391e2"
+strip = "qpdf-12.4.3-x86_64-apple-darwin/"
 files = ["bin/qpdf"]
-libs = ["lib/*"]
 license = "Apache-2.0"
+notices = ["LICENSE.txt", "NOTICE.md"]
 source = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3.tar.gz"
 
 [[tool.component]]
-name = "OpenSSL"
-version = "3.6.3"
-license = "Apache-2.0"
-files = ["lib/libqpdf.*.dylib"]
-source = "https://github.com/openssl/openssl/releases/tag/openssl-3.6.3"
-
-[[tool.component]]
 name = "libjpeg-turbo"
-version = "3.2.0"
+version = "3.2.1"
 license = "IJG AND BSD-3-Clause AND Zlib"
-files = ["lib/libqpdf.*.dylib"]
+files = ["bin/qpdf"]
 copyright = ["Copyright (C) 1991-2026 The libjpeg-turbo Project and many others"]
 notice = "This software is based in part on the work of the Independent JPEG Group."
-source = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.0"
+source = "https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.1"
+
+[[tool.component]]
+name = "zlib"
+version = "1.4"
+license = "Zlib"
+files = ["bin/qpdf"]
+copyright = ["Copyright (C) 1995-2026 Jean-loup Gailly and Mark Adler"]
+source = "https://github.com/madler/zlib/releases/tag/v1.4"
 
 # Linux packaging inputs -------------------------------------------------------------------
 # The AppImage type2 runtime (MIT; statically linked with libfuse, LGPL-2.1, so its source
@@ -956,6 +958,24 @@ sha256 = "7954224611bd043d62c094abf81cefcf9d97276479fc495767fcbc92cc6552f2"
 license = "Zlib"
 dir = "base-image"
 covers = ["base-image:distroless-cc"]
+
+[[source]]
+name = "FFmpeg-Builds library sources"
+version = "autobuild-2026-12-11-12-45"
+url = "https://github.com/416rehman/Lighter/releases/download/toolsrc-41f6899dc820/ffmpeg-builds-libs-autobuild-2026-12-11-12-45.tar.xz"
+sha256 = "b6fdb84083e6d253707009f6334e0a6dddc3406adc3960bcf866468fa396e10e"
+license = "GPL-3.0-or-later"
+dir = "ffmpeg-builds"
+covers = ["tool:ffmpeg@*-pc-windows-msvc", "tool:ffmpeg@*-unknown-linux-gnu"]
+
+[[source]]
+name = "Martin Riedl FFmpeg library sources"
+version = "8.1.2"
+url = "https://github.com/416rehman/Lighter/releases/download/toolsrc-1c55d692f1db/ffmpeg-macos-libs-8.1.2.tar.xz"
+sha256 = "ccc77643aec2e3ef5c2db1dcf20cf7b8973d0d0f1c0c3be8c003811fe2a720a3"
+license = "GPL-3.0-or-later"
+dir = "ffmpeg-macos"
+covers = ["tool:ffmpeg@*-apple-darwin"]
 
 # The library sources of the FFmpeg builds (packaging/deps/ffmpeg-btbn-src and
 # ffmpeg-riedl-src) download from each library's own servers, so only the deps workflow
