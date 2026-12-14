@@ -104,7 +104,7 @@ pub mod path_serde {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CommitMode {
-    /// `name.min.ext` next to the untouched original.
+    /// `name.lighter.ext` next to the untouched original.
     Beside,
     /// The original went to the trash and the output took its place (or `name.<newext>`).
     Overwrite,
@@ -733,7 +733,7 @@ mod tests {
         let entry = |n: &str| CommitEntry {
             mode: CommitMode::Beside,
             original: dir.path().join(format!("{n}.png")),
-            output: dir.path().join(format!("{n}.min.png")),
+            output: dir.path().join(format!("{n}.lighter.png")),
             original_size: 10,
             output_size: 5,
             original_trash: None,
@@ -772,7 +772,7 @@ mod tests {
         let work = dir.path().join("work");
         fs::create_dir_all(&work).unwrap();
         let original = work.join(format!("pic-{}.png", uuid::Uuid::new_v4()));
-        let output = work.join("pic.min.png");
+        let output = work.join("pic.lighter.png");
         fs::write(&original, vec![9u8; 100]).unwrap();
         fs::write(&output, vec![1u8; 40]).unwrap();
         {
@@ -805,7 +805,7 @@ mod tests {
     #[test]
     fn modified_outputs_are_left_alone() {
         let dir = tempfile::tempdir().unwrap();
-        let out = dir.path().join("x.min.png");
+        let out = dir.path().join("x.lighter.png");
         fs::write(&out, b"edited by the user").unwrap();
         let mut files = BTreeMap::new();
         files.insert(

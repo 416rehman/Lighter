@@ -25,6 +25,7 @@ struct State {
 /// Manages context menu state and delegates changes to sibling `lighter shell`.
 pub(crate) struct ShellMenu {
     cli: Option<PathBuf>,
+    portable: bool,
     state: Mutex<State>,
 }
 
@@ -32,16 +33,26 @@ impl ShellMenu {
     /// Finds sibling `lighter` next to `lighter-app`; disabled in isolated test backends
     /// so tests never touch the host file manager configuration.
     pub fn discover(isolated: bool) -> ShellMenu {
-        let cli = (!isolated)
-            .then(|| std::env::current_exe().ok())
-            .flatten()
-            .map(|exe| exe.with_file_name(CLI_NAME))
-            .filter(|path| path.is_file());
-        ShellMenu::with_cli(cli)
+        let exe = (!isolated).then(|| std::env::current_exe().ok()).flatten();
+        let cli = exe.as_ref().map(|p| p.with_file_name(CLI_NAME)).filter(|path| path.is_file());
+        #[cfg(windows)]
+        let portable = exe
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p.with_file_name("channel")).ok())
+            .is_some_and(|channel| channel.trim() == "zip");
+        #[cfg(not(windows))]
+        let portable = false;
+        ShellMenu::with_cli_and_portable(cli, portable)
     }
 
+    #[cfg(test)]
     fn with_cli(cli: Option<PathBuf>) -> ShellMenu {
-        ShellMenu { cli, state: Mutex::new(State::default()) }
+        ShellMenu::with_cli_and_portable(cli, false)
+    }
+
+    fn with_cli_and_portable(cli: Option<PathBuf>, portable: bool) -> ShellMenu {
+        let state = State { installed: portable.then_some(false), ..State::default() };
+        ShellMenu { cli, portable, state: Mutex::new(state) }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -67,15 +78,20 @@ impl ShellMenu {
 
     /// Validates and stages a user toggle. Returns `Ok(true)` if the background command should run.
     pub fn begin_change(&self, enable: bool) -> Result<bool, &'static str> {
-        if self.cli.is_none() {
-            return Err("Context menu management is unavailable here");
-        }
         let mut s = self.lock();
         if s.busy {
             return Err("Context menu update is already running");
         }
         if s.installed == Some(enable) {
             return Ok(false);
+        }
+        if self.portable {
+            return Err(
+                "The portable edition does not manage Explorer. Install Lighter via the Windows installer to enable the context menu.",
+            );
+        }
+        if self.cli.is_none() {
+            return Err("Context menu management is unavailable here");
         }
         s.busy = true;
         s.installed = Some(enable);
@@ -88,7 +104,7 @@ impl ShellMenu {
         if s.busy {
             return false;
         }
-        let next = result.ok();
+        let next = result.ok().or_else(|| self.portable.then_some(false));
         let changed = s.installed != next;
         s.installed = next;
         changed
@@ -166,6 +182,17 @@ mod tests {
 
     fn fake_menu() -> ShellMenu {
         ShellMenu::with_cli(Some(PathBuf::from("lighter")))
+    }
+
+    #[test]
+    fn portable_menu_shows_row_and_asks_user_to_install_on_toggle() {
+        let menu = ShellMenu::with_cli_and_portable(None, true);
+        assert_eq!(menu.installed(), Some(false));
+        assert_eq!(menu.begin_change(false), Ok(false));
+        let err = menu.begin_change(true).unwrap_err();
+        assert!(err.contains("installer"), "{err}");
+        assert!(!menu.finish_query(Err("probe failed".into())));
+        assert_eq!(menu.installed(), Some(false));
     }
 
     #[test]

@@ -234,8 +234,7 @@ fn on_session(shared: &Arc<Shared>, session: &Session, command: Command) {
         Command::CancelFiles(ids) => ids.into_iter().for_each(|id| session.cancel_file(id)),
         Command::Run(action, file) => {
             match action {
-                RunAction::Pause => session.pause(file),
-                RunAction::Resume => session.resume(file),
+                RunAction::Start => session.start_pending(file),
                 RunAction::Stop => session.stop(file),
                 RunAction::Clear => {
                     // Drop the whole batch instead of retaining a million tombstones.

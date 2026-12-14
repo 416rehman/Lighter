@@ -73,9 +73,9 @@ fn from_list_runs_ten_thousand_paths_and_later_clicks_join() {
     assert_eq!(s["done"].as_u64(), Some(10_002), "{s}\nstderr: {err}");
     assert_eq!(records(&lines).len(), 10_002);
     assert!(!list.exists(), "the batch list file is deleted after reading");
-    assert!(env.files().join("extra/a.min.json").is_file());
-    assert!(env.files().join("extra/b.min.json").is_file());
-    assert!(many.join("d099/f09999.min.json").is_file());
+    assert!(env.files().join("extra/a.lighter.json").is_file());
+    assert!(env.files().join("extra/b.lighter.json").is_file());
+    assert!(many.join("d099/f09999.lighter.json").is_file());
     eprintln!("10,002 files in {:?}", begun.elapsed());
 
     // The instance is released when the batch ends: the next click starts its own batch.
@@ -134,7 +134,7 @@ fn settings_flags_run_a_batch_of_their_own() {
     let lines = ndjson(&stdout(&own));
     let record = records(&lines).first().copied().unwrap_or_else(|| panic!("no file record: {lines:#?}"));
     assert_eq!(Path::new(record["output"].as_str().unwrap()), a, "--overwrite applied: {record}");
-    assert!(!env.files().join("a.min.json").exists());
+    assert!(!env.files().join("a.lighter.json").exists());
     assert!(rx.try_recv().is_err(), "nothing was sent to the running batch");
 
     // Without settings the click joins the running batch.
@@ -142,7 +142,7 @@ fn settings_flags_run_a_batch_of_their_own() {
     assert_eq!(code(&joined), 0, "{}", stderr(&joined));
     assert!(stderr(&joined).contains("Added 1 file to the batch"), "{}", stderr(&joined));
     assert!(matches!(rx.recv_timeout(Duration::from_secs(10)), Ok(Request::Open { .. })));
-    assert!(!env.files().join("b.min.json").exists(), "the running batch has it");
+    assert!(!env.files().join("b.lighter.json").exists(), "the running batch has it");
 
     // The app has its own settings: slab mode refuses them rather than dropping them.
     let slab = env.run(&["--from-shell", "--mode", "slab", "--overwrite", "--no-toast", b.to_str().unwrap()]);
@@ -174,5 +174,5 @@ fn from_shell_default_mode_comes_from_the_shell_setting() {
     let out = env.run(&["--from-shell", "--no-toast", b.to_str().unwrap()]);
     assert_eq!(code(&out), 1);
     assert!(stderr(&out).contains("lighter-app"), "{}", stderr(&out));
-    assert!(!env.files().join("b.min.json").exists());
+    assert!(!env.files().join("b.lighter.json").exists());
 }

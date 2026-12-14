@@ -252,16 +252,6 @@ impl Panel {
         Some((i, frame))
     }
 
-    pub(super) fn reset_trim(&mut self, backend: &mut dyn Backend) {
-        self.trim.playing = None;
-        self.trim.position = None;
-        for key in ["trim_start", "trim_end"] {
-            if let Some(i) = self.rows.iter().position(|r| r.def.key == key) {
-                self.set_value(i, ParamValue::Number(0.), backend);
-            }
-        }
-    }
-
     pub(super) fn toggle_play(&mut self, now: f64) {
         if self.trim.playing.take().is_some() {
             return;

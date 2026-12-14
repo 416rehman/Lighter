@@ -32,7 +32,7 @@
 
 - **Lightweight &amp; quiet:** Opens fast, skips background services, accounts, and popups, and closes cleanly when you finish.
 - **One right-click from anywhere:** Select any file or folder in File Explorer, Finder Services, or your Linux file manager and click **Make Lighter** (or assign your own favorite per-type actions, like turning videos into GIFs), or drop and paste files into the window.
-- **Originals stay safe &amp; flexible:** Saves smaller copies beside your originals or in your chosen folder and filename template, keeps file dates customizable, supports pausing and re-running anytime, and moves replaced files to your Trash/Recycle Bin with instant Undo (`Ctrl+Z`).
+- **Originals stay safe &amp; flexible:** Saves smaller copies beside your originals or in your chosen folder and filename template, keeps file dates customizable, lets you stop and restart anytime, and moves replaced files to your Trash/Recycle Bin with instant Undo (`Ctrl+Z`).
 
 ---
 
@@ -92,7 +92,7 @@ Need offline bundles or uninstall steps? See the [full installation guide](docs/
     </td>
     <td width="50%">
       <img src="docs/screenshots/resize.png" alt="Resize and crop images cleanly" />
-      <p align="center"><strong>Resize &amp; batch control</strong><br />Scale photos cleanly by percent or pixels, multi-select files (<code>Shift+Click</code>) to edit together, pause or re-run jobs, and customize output folders and naming.</p>
+      <p align="center"><strong>Resize &amp; batch control</strong><br />Scale photos cleanly by percent or pixels, multi-select files (<code>Shift+Click</code>) to edit together, stop or re-run jobs, and customize output folders and naming.</p>
     </td>
   </tr>
   <tr>

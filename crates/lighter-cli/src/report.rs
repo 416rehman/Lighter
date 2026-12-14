@@ -280,7 +280,7 @@ impl Reporter {
                 let sizes = format!("{:>9} \u{2192} {:>9}", format_si(info.size_before), format_si(info.size_after));
                 let savings = format!("{:>5}", format_savings(info.size_before, info.size_after));
                 let mut line = format!("{}  {sizes}  {}", self.pad(&name), self.style.savings(&savings));
-                // A converted file's new name is worth a glance; name.min.ext goes without saying.
+                // A converted file's new name is worth a glance; name.lighter.ext goes without saying.
                 let converted = |out: &Path| {
                     let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
                     info.path.as_deref().is_some_and(|p| ext(p) != ext(out))

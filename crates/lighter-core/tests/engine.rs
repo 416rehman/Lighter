@@ -10,7 +10,7 @@ use common::*;
 use lighter_core::cascade::{Scope, Target, View};
 use lighter_core::cells::{Cell, CellState};
 use lighter_core::files::{FileId, FileStatus};
-use lighter_core::session::{ApplyMode, PreviewData, Session, SessionEvent, SessionOptions};
+use lighter_core::session::{ApplyMode, PreviewData, RunState, Session, SessionEvent, SessionOptions};
 use lighter_plugin_sdk::ParamValue;
 use tokio::sync::broadcast::error::TryRecvError;
 
@@ -78,7 +78,7 @@ fn beside_batch_end_to_end() {
     write(&work, "notes.txt", b"plain text no codec");
     write(&work, "mystery.bin", b"\x00\x01\x02");
     write(&work, ".hidden.ltst", &sample(b"LTST", 1, 5));
-    write(&work, "img0.min.ltst", b"an earlier output, skipped");
+    write(&work, "img0.lighter.ltst", b"an earlier output, skipped");
     write(&work, "renamed.png", &sample(b"LTST", 9, 10));
 
     let engine = engine(t.path());
@@ -102,13 +102,13 @@ fn beside_batch_end_to_end() {
     for (name, data) in &originals {
         let orig = work.join(name);
         assert_eq!(std::fs::read(&orig).unwrap(), *data);
-        let out = orig.with_file_name(format!("{}.min.ltst", orig.file_stem().unwrap().to_string_lossy()));
+        let out = orig.with_file_name(format!("{}.lighter.ltst", orig.file_stem().unwrap().to_string_lossy()));
         assert_eq!(rle_decode(&std::fs::read(&out).unwrap()), *data, "{}", out.display());
     }
     // Header beats extension: a PNG name with LTST content is compressed as LTST (a format change).
-    assert!(work.join("renamed.min.ltst").exists());
-    assert!(!work.join("grow.min.lgrw").exists(), "zero-regression writes nothing");
-    assert!(!work.join(".hidden.min.ltst").exists());
+    assert!(work.join("renamed.lighter.ltst").exists());
+    assert!(!work.join("grow.lighter.lgrw").exists(), "zero-regression writes nothing");
+    assert!(!work.join(".hidden.lighter.ltst").exists());
     let errors = session.errors();
     assert_eq!(errors.len(), 1);
     assert!(errors[0].1.contains("crashed") && errors[0].1.contains("malformed chunk table"), "{errors:?}");
@@ -132,7 +132,7 @@ fn beside_batch_end_to_end() {
     assert_eq!(info.status, FileStatus::Done);
     assert!(info.size_after < info.size_before);
     assert_eq!(info.ssim, Some(99.0));
-    assert!(info.output.as_ref().unwrap().ends_with("album/img3.min.ltst"));
+    assert!(info.output.as_ref().unwrap().ends_with("album/img3.lighter.ltst"));
     assert!(matches!(session.preview(id), Some(PreviewData::Rgba { width: 2, height: 1, .. })));
     assert_eq!(session.cells().get(id.0).unwrap().luma(), 150, "luma refined from the preview");
 
@@ -157,8 +157,8 @@ fn beside_batch_end_to_end() {
     again.add_paths([work.join("album")]);
     assert!(again.wait_idle(WAIT));
     assert_eq!(again.totals().done, 20);
-    assert!(work.join("album/img0.min (2).ltst").exists());
-    assert_eq!(rle_decode(&std::fs::read(work.join("album/img0.min.ltst")).unwrap()), originals[0].1);
+    assert!(work.join("album/img0.lighter (2).ltst").exists());
+    assert_eq!(rle_decode(&std::fs::read(work.join("album/img0.lighter.ltst")).unwrap()), originals[0].1);
 
     // A file taken out of the session no longer reports its error.
     assert_eq!(session.remove_files(&[id_of(&session, "crash.lpnc")]), 1);
@@ -311,8 +311,8 @@ fn codec_results_in_scratch_files_are_moved_into_place() {
     s.add_paths([work.clone()]);
     assert!(s.wait_idle(WAIT));
     assert_eq!(s.totals().done, 1, "{:?}", s.errors());
-    assert_eq!(names(&work), ["a.lfil", "a.min.lfil"]);
-    assert_eq!(rle_decode(&std::fs::read(work.join("a.min.lfil")).unwrap()), data);
+    assert_eq!(names(&work), ["a.lfil", "a.lighter.lfil"]);
+    assert_eq!(rle_decode(&std::fs::read(work.join("a.lighter.lfil")).unwrap()), data);
     // Job scratch directories are gone once the job ends; only the process lock remains.
     for process in std::fs::read_dir(engine.paths().scratch_root()).unwrap() {
         assert_eq!(names(&process.unwrap().path()), [".lock"]);
@@ -432,7 +432,7 @@ fn live_reapply_replaces_the_previous_output() {
     assert!(RLE_CALLS.load(Ordering::SeqCst) > before, "re-ran after the debounce");
     assert!(drain(&mut rx).iter().any(|e| matches!(e, SessionEvent::Applied { files: 1, live: true })));
     assert_eq!(s.file(a).unwrap().status, FileStatus::Done);
-    assert_eq!(names(&work), ["a.ltst", "a.min.ltst", "b.ltst", "b.min.ltst"], "replaced in place, no (2)");
+    assert_eq!(names(&work), ["a.lighter.ltst", "a.ltst", "b.lighter.ltst", "b.ltst"], "replaced in place, no (2)");
 
     // A session-wide change on many files waits for Apply.
     for i in 0..60 {
@@ -623,7 +623,7 @@ fn dedupe_remove_and_explicit_files() {
     let a = write(&work, "sub/a.ltst", &sample(b"LTST", 1, 3));
     write(&work, "sub/b.ltst", &sample(b"LTST", 2, 3));
     write(&work, "c.ltst", &sample(b"LTST", 3, 3));
-    let explicit_output = write(&work, "kept.min.ltst", &sample(b"LTST", 4, 3));
+    let explicit_output = write(&work, "kept.lighter.ltst", &sample(b"LTST", 4, 3));
     let engine = engine(t.path());
     let s = engine.create_session(SessionOptions { auto_start: false, ..SessionOptions::default() });
     s.add_paths([a.clone()]);
@@ -638,7 +638,7 @@ fn dedupe_remove_and_explicit_files() {
             assert!(seen.insert(f.path.clone().unwrap()), "duplicate {}", f.path.unwrap().display());
         }
     }
-    assert_eq!(seen.len(), 4, "a, b, c and the explicitly named *.min file: {seen:?}");
+    assert_eq!(seen.len(), 4, "a, b, c and the explicitly named *.lighter file: {seen:?}");
     assert_eq!(s.totals().queued, 4, "held until start");
     assert_eq!(s.totals().done, 0);
 
@@ -650,8 +650,8 @@ fn dedupe_remove_and_explicit_files() {
     s.start();
     assert!(s.wait_idle(WAIT));
     assert_eq!(s.totals().done, 3);
-    assert!(!work.join("c.min.ltst").exists());
-    assert!(work.join("kept.min.min.ltst").exists());
+    assert!(!work.join("c.lighter.ltst").exists());
+    assert!(work.join("kept.lighter.lighter.ltst").exists());
     assert_eq!(status_of(&s, "a.ltst"), FileStatus::Done);
 }
 
@@ -874,7 +874,7 @@ fn cancelled_file_reruns_and_redrops_recreate_deleted_output() {
 
     session.add_paths([fast_path.clone()]);
     assert!(session.wait_idle(WAIT));
-    let min_out = work.join("fast.min.ltst");
+    let min_out = work.join("fast.lighter.ltst");
     assert!(min_out.exists());
     std::fs::remove_file(&min_out).unwrap();
     assert!(!min_out.exists());
@@ -943,4 +943,45 @@ fn output_settings_control_auto_start_suffix_folder_and_file_dates() {
     let modified_b = std::fs::metadata(&out_b).unwrap().modified().unwrap();
     let diff = modified_b.duration_since(old_time).unwrap_or_else(|_| old_time.duration_since(modified_b).unwrap());
     assert!(diff < Duration::from_secs(2), "preserve_timestamps=true should keep source date, diff={diff:?}");
+}
+
+#[test]
+fn start_pending_restarts_stopped_files_without_re_running_finished() {
+    let t = tempfile::tempdir().unwrap();
+    let work = t.path().join("batch");
+    let fast_path = write(&work, "fast.ltst", &sample(b"LTST", 2, 30));
+    let mut slow = b"LSLW".to_vec();
+    slow.resize(300, 5);
+    let slow_path = write(&work, "slow.lslw", &slow);
+
+    let engine = engine(t.path());
+    let session = engine.create_session(SessionOptions::default());
+    session.add_paths([fast_path]);
+    assert!(session.wait_idle(WAIT));
+    let fast_id = id_of(&session, "fast.ltst");
+    let fast_out = work.join("fast.lighter.ltst");
+    let fast_mtime = std::fs::metadata(&fast_out).unwrap().modified().unwrap();
+
+    session.add_paths([slow_path]);
+    let deadline = Instant::now() + WAIT;
+    let slow_id = loop {
+        if let Some(f) = (0..session.len()).filter_map(|i| session.file(FileId(i))).find(|f| f.name == "slow.lslw") {
+            break f.id;
+        }
+        assert!(Instant::now() < deadline, "slow.lslw was not discovered in time");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    while session.cells().get(slow_id.0).unwrap().state() != CellState::Active {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    session.stop(None);
+    assert!(session.wait_idle(WAIT));
+    assert_eq!(session.file(slow_id).unwrap().status, FileStatus::Cancelled);
+    assert_eq!(session.run_state(None), Some(RunState::Stopped));
+
+    session.start_pending(None);
+    assert!(session.wait_idle(WAIT));
+    assert_eq!(session.file(slow_id).unwrap().status, FileStatus::Done);
+    assert_eq!(session.file(fast_id).unwrap().status, FileStatus::Done);
+    assert_eq!(std::fs::metadata(&fast_out).unwrap().modified().unwrap(), fast_mtime);
 }

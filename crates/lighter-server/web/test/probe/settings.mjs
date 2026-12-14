@@ -51,7 +51,7 @@ async function handleApi(req, res, route, json) {
       uploads.push(payload);
       if (fail) json(res, 422, { error: 'Rejected' });
       else {
-        res.writeHead(200, { 'Content-Disposition': 'attachment; filename="photo.min.webp"', 'X-Lighter-Result': 'done', 'X-Lighter-Original-Bytes': '8' });
+        res.writeHead(200, { 'Content-Disposition': 'attachment; filename="photo.lighter.webp"', 'X-Lighter-Result': 'done', 'X-Lighter-Original-Bytes': '8' });
         res.end('local result');
       }
     }
@@ -132,12 +132,12 @@ async function checkTip(page, name, expected) {
 async function checkSingle() {
   const page = await open();
   await page.eval('pick()');
-  await page.waitFor(`$('#download').textContent.includes('photo.min.webp')`);
+  await page.waitFor(`$('#download').textContent.includes('photo.lighter.webp')`);
   assert.match(await page.eval(`$('#live').textContent`), /\+50%/);
   await page.eval(`key('#files','Home')`);
-  await page.waitFor(`$('[data-key=result] .text')?.textContent === 'photo.min.webp'`);
+  await page.waitFor(`$('[data-key=result] .text')?.textContent === 'photo.lighter.webp'`);
   await page.eval(`$('.c-download').click()`);
-  await downloaded('photo.min.webp', 'local result');
+  await downloaded('photo.lighter.webp', 'local result');
   assert.equal(await page.eval(`$('.c-reset').getAttribute('aria-disabled')`), 'true');
   await checkTip(page, 'reset', /already uses the session settings/);
   await page.eval(`$('.c-download').focus()`);

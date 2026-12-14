@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use codec_docs::pdf::pages::{Source, combine, page_count, selected_count, split, write_images_pdf};
+#[cfg(target_os = "windows")]
 use codec_docs::pdf::render::{ImageFormat, pdf_to_images};
 use common::{TestHost, qpdf_exe};
 use lighter_plugin_sdk::{CodecError, NullSink, ProgressSink};

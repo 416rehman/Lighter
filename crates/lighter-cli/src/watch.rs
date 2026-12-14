@@ -3,7 +3,7 @@
 //! - Debounced: a path is taken once it has had no events for [`QUIET`] and its size and
 //!   modification time held still between two looks, so files being copied or downloaded are
 //!   not read half-written.
-//! - Never its own work: Lighter's `*.min.*` outputs and `.lighter.*.tmp` files are ignored by
+//! - Never its own work: Lighter's `*.lighter.*` (or legacy `*.min.*`) outputs and `.lighter.*.tmp` files are ignored by
 //!   name, and every file it finished (the original, and the output, also when it replaced the
 //!   original) is remembered by identity, so writing results, renaming or moving them inside the
 //!   folder never starts another round.
@@ -119,7 +119,7 @@ fn baseline(root: &Path, output_pattern: &str) -> HashSet<u64> {
 /// Lighter never takes a file with this name.
 #[cfg(test)]
 pub fn ignored_name(name: &OsStr) -> bool {
-    ignored_name_with_pattern(name, ".min")
+    ignored_name_with_pattern(name, lighter_core::output::DEFAULT_SUFFIX)
 }
 
 /// Like [`ignored_name`], using the active output naming pattern.
@@ -541,6 +541,7 @@ mod tests {
     #[test]
     fn ignores_outputs_temp_and_partial_files() {
         for name in [
+            "photo.lighter.jpg",
             "photo.min.jpg",
             ".lighter.0123456789abcdef0123456789abcdef0123.tmp",
             "video.mp4.crdownload",
@@ -573,12 +574,17 @@ mod tests {
         let root = dir.path();
         std::fs::create_dir_all(root.join("sub/deeper")).unwrap();
         std::fs::create_dir_all(root.join(".git")).unwrap();
-        for (rel, body) in [("a.json", "{}"), ("sub/deeper/b.png", "png"), (".git/c.json", "{}"), ("d.min.json", "{}")]
-        {
+        for (rel, body) in [
+            ("a.json", "{}"),
+            ("sub/deeper/b.png", "png"),
+            (".git/c.json", "{}"),
+            ("d.lighter.json", "{}"),
+            ("legacy.min.json", "{}"),
+        ] {
             std::fs::write(root.join(rel), body).unwrap();
         }
 
-        let known = baseline(root, ".min");
+        let known = baseline(root, lighter_core::output::DEFAULT_SUFFIX);
         let print = |rel: &str| identity(&root.join(rel)).unwrap().fingerprint();
         assert!(known.contains(&print("a.json")));
         assert!(known.contains(&print("sub/deeper/b.png")));

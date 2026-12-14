@@ -154,11 +154,11 @@ fn undo_round_trip_restores_originals() {
 
     // Beside mode: undo removes the outputs and leaves the originals alone.
     let run = env.run(&["--json", env.files().join("b.xml").to_str().unwrap()]);
-    assert!(env.files().join("b.min.xml").exists());
+    assert!(env.files().join("b.lighter.xml").exists());
     let session = summary(&ndjson(&stdout(&run)))["sessions"][0].as_str().unwrap().to_owned();
     let out = env.run(&["undo", &session[..8]]);
     assert_eq!(code(&out), 0, "{}", stderr(&out));
-    assert!(!env.files().join("b.min.xml").exists());
+    assert!(!env.files().join("b.lighter.xml").exists());
     assert_eq!(std::fs::read(env.files().join("b.xml")).unwrap(), originals[1].1);
 
     purge_trashed(env.root.path());
@@ -173,14 +173,14 @@ fn watch_compresses_new_files_once() {
 
     let minified = |p: &Path| -> Option<Value> { serde_json::from_slice(&std::fs::read(p).ok()?).ok() };
     std::fs::write(dir.join("new.json"), json(61)).unwrap();
-    wait_for("new.min.json", Duration::from_secs(30), || dir.join("new.min.json").is_file());
-    assert_eq!(minified(&dir.join("new.min.json")), serde_json::from_slice(&json(61)).ok());
+    wait_for("new.lighter.json", Duration::from_secs(30), || dir.join("new.lighter.json").is_file());
+    assert_eq!(minified(&dir.join("new.lighter.json")), serde_json::from_slice(&json(61)).ok());
 
     // A download in progress is left alone until it is renamed into place.
     std::fs::write(dir.join("dl.json.crdownload"), json(62)).unwrap();
     std::thread::sleep(Duration::from_secs(3));
     std::fs::rename(dir.join("dl.json.crdownload"), dir.join("dl.json")).unwrap();
-    wait_for("dl.min.json", Duration::from_secs(30), || dir.join("dl.min.json").is_file());
+    wait_for("dl.lighter.json", Duration::from_secs(30), || dir.join("dl.lighter.json").is_file());
 
     // Files dropped in a new folder are found.
     let sub = dir.join("sub");
@@ -188,17 +188,17 @@ fn watch_compresses_new_files_once() {
     std::fs::create_dir_all(&staging).unwrap();
     std::fs::write(staging.join("moved.json"), json(63)).unwrap();
     std::fs::rename(&staging, &sub).unwrap();
-    wait_for("sub/moved.min.json", Duration::from_secs(30), || sub.join("moved.min.json").is_file());
+    wait_for("sub/moved.lighter.json", Duration::from_secs(30), || sub.join("moved.lighter.json").is_file());
 
     // Renaming or moving handled files and outputs never starts another round.
-    std::fs::rename(dir.join("new.min.json"), dir.join("renamed.json")).unwrap();
+    std::fs::rename(dir.join("new.lighter.json"), dir.join("renamed.json")).unwrap();
     std::fs::rename(dir.join("dl.json"), sub.join("dl.json")).unwrap();
     // A changed file is compressed again.
     std::fs::write(dir.join("new.json"), json(64)).unwrap();
     wait_for("the changed file's new output", Duration::from_secs(30), || {
         std::fs::read_dir(&dir).unwrap().flatten().any(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            name.starts_with("new.min") && minified(&e.path()) == serde_json::from_slice(&json(64)).ok()
+            name.starts_with("new.lighter") && minified(&e.path()) == serde_json::from_slice(&json(64)).ok()
         })
     });
     std::thread::sleep(Duration::from_secs(3));
@@ -208,10 +208,10 @@ fn watch_compresses_new_files_once() {
 
     let all: Vec<PathBuf> = walk(&dir);
     let names: Vec<String> = all.iter().map(|p| p.file_name().unwrap().to_string_lossy().into_owned()).collect();
-    assert!(!names.iter().any(|n| n.contains(".min.min")), "outputs were compressed again: {names:?}");
-    assert!(!names.contains(&"before.min.json".to_owned()), "files present at start are left alone: {names:?}");
-    assert!(!names.contains(&"renamed.min.json".to_owned()), "a renamed output is not an input: {names:?}");
-    assert!(!sub.join("dl.min.json").exists(), "a moved original is not compressed again: {names:?}");
+    assert!(!names.iter().any(|n| n.contains(".lighter.lighter")), "outputs were compressed again: {names:?}");
+    assert!(!names.contains(&"before.lighter.json".to_owned()), "files present at start are left alone: {names:?}");
+    assert!(!names.contains(&"renamed.lighter.json".to_owned()), "a renamed output is not an input: {names:?}");
+    assert!(!sub.join("dl.lighter.json").exists(), "a moved original is not compressed again: {names:?}");
     let processed = lines.iter().filter(|l| l.contains('\u{2192}')).count();
     assert_eq!(processed, 4, "new, dl, moved, new again: {lines:#?}");
 }
@@ -266,7 +266,7 @@ fn watch_leaves_files_present_at_start_alone() {
     toggle_attributes(&dir.join("top.json"));
     // A new file changes its folder; the old file beside it stays as it was.
     std::fs::write(dir.join("old/new.json"), json(82)).unwrap();
-    wait_for("old/new.min.json", Duration::from_secs(30), || dir.join("old/new.min.json").is_file());
+    wait_for("old/new.lighter.json", Duration::from_secs(30), || dir.join("old/new.lighter.json").is_file());
     // Renaming the folder moves the old file without changing it.
     std::fs::rename(dir.join("old"), dir.join("renamed")).unwrap();
     std::thread::sleep(Duration::from_secs(3));
@@ -276,14 +276,17 @@ fn watch_leaves_files_present_at_start_alone() {
     let untouched = names(&dir);
     // New content in an old file is taken.
     std::fs::write(dir.join("top.json"), json(83)).unwrap();
-    wait_for("top.min.json", Duration::from_secs(30), || dir.join("top.min.json").is_file());
+    wait_for("top.lighter.json", Duration::from_secs(30), || dir.join("top.lighter.json").is_file());
     std::thread::sleep(Duration::from_secs(2));
     kill(&mut child);
     reader.join().unwrap();
     let lines: Vec<String> = rx.try_iter().collect();
 
-    assert!(untouched.iter().all(|n| !n.contains("keep.min") && !n.contains("top.min")), "{untouched:?}\n{lines:#?}");
-    assert!(!names(&dir).iter().any(|n| n.contains("keep.min")), "{lines:#?}");
+    assert!(
+        untouched.iter().all(|n| !n.contains("keep.lighter") && !n.contains("top.lighter")),
+        "{untouched:?}\n{lines:#?}"
+    );
+    assert!(!names(&dir).iter().any(|n| n.contains("keep.lighter")), "{lines:#?}");
     assert_eq!(lines.iter().filter(|l| l.contains('\u{2192}')).count(), 2, "new.json, then top.json: {lines:#?}");
 }
 

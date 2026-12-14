@@ -37,7 +37,7 @@ pub(crate) const AUTO_START: ParamDef = ParamDef::new("auto_start", "AUTO START"
     .with_help("Starts compressing files automatically as soon as you drop or add them.");
 pub(crate) const FILE_NAME: ParamDef =
     ParamDef::new("suffix", "FILE NAME", ParamKind::ByteSize { default: None }).with_help(
-        "Pattern for saved copies beside originals. Use {name} for the original name and {date} for today's date (for example {name}.min or small_{name}).",
+        "Pattern for saved copies beside originals. Use {name} for the original name and {date} for today's date (for example {name}.lighter or small_{name}).",
     );
 pub(crate) const FOLDER: ParamDef = ParamDef::new("folder", "FOLDER", ParamKind::ByteSize { default: None }).with_help(
     "Optional folder where copies are saved instead of beside each original. Clear to save beside originals.",
@@ -369,7 +369,7 @@ mod tests {
         let o = OutputSettings::default();
         let o_rows = output_rows(o.clone());
         assert_eq!(o_rows.len(), 4);
-        assert_eq!(o_rows[1].display_override.as_deref(), Some("{name}.min"));
+        assert_eq!(o_rows[1].display_override.as_deref(), Some("{name}.lighter"));
         assert_eq!(o_rows[2].display_override.as_deref(), Some("Beside original"));
         let updated = with_output(
             with_output(o, AUTO_START.key, ParamValue::Bool(false)).unwrap(),

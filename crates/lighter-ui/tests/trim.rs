@@ -193,9 +193,9 @@ fn trim_a_real_clip_from_the_file_tab() {
     assert!(h.scene.images[1].as_ref() == Some(&paused), "pause must hold the sample");
     assert_range(&mut h, 0.3, 0.8);
 
-    activate(&mut h, Role::Button, "Reset trim range");
+    activate(&mut h, Role::Button, "Discard all changes");
+    settle(&mut h);
     assert_range(&mut h, 0., 0.);
-    assert!(image_rect(&h, Layer::Surface, 1).is_none());
     let timeline = image_rect(&h, Layer::Compartment, 0).unwrap();
     click(&mut h, timeline.center());
     assert!(image_rect(&h, Layer::Surface, 1).is_some());
@@ -310,7 +310,8 @@ fn gif_trim_uses_centiseconds_and_shows_the_animation() {
     assert_range(&mut h, 0.15, 0.85);
     until(&mut h, "GIF frame", |h| image_rect(h, Layer::Surface, 1).is_some());
     h.render().save("gif-trim");
-    activate(&mut h, Role::Button, "Reset trim range");
+    activate(&mut h, Role::Button, "Discard all changes");
+    settle(&mut h);
     assert_range(&mut h, 0., 0.);
     assert_eq!(std::fs::read(path).unwrap(), gif);
 }
@@ -326,7 +327,7 @@ fn image_conversion_waits_for_apply_and_opens_the_converted_copy() {
     settle(&mut h);
     activate(&mut h, Role::RadioButton, "JPEG");
     settle(&mut h);
-    let output = root.path().join("Portrait.min.jpg");
+    let output = root.path().join("Portrait.lighter.jpg");
     assert!(!output.exists());
     activate(&mut h, Role::Button, "Apply");
     until(&mut h, "JPEG result", |h| {

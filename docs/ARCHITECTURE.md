@@ -176,9 +176,9 @@ sandboxed. `requires_sandbox()` returns true for `Worker`, `WorkerGpl` and `Exte
   (default 2, range 1–4), CPU-slot semaphore that sizes each job's `__threads` (§4.6).
   Cancellation per file and per session.
 - `solver` — target-size convergence (§4.5).
-- `output` — naming (`name.min.ext`, `name.min (2).ext`), atomic writes, Beside/Overwrite.
-  Compound extensions stay together: `logs.tar.gz` → `logs.min.tar.zst` (a compression suffix
-  after a short inner extension that has a letter, so `v1.2.gz` is `v1.2.min.gz`).
+- `output` — naming (`name.lighter.ext`, `name.lighter (2).ext`), atomic writes, Beside/Overwrite.
+  Compound extensions stay together: `logs.tar.gz` → `logs.lighter.tar.zst` (a compression suffix
+  after a short inner extension that has a letter, so `v1.2.gz` is `v1.2.lighter.gz`).
 - `trash` — move-to-trash with a restorable record; restore; read trashed original
   (freedesktop via the `trash` crate; macOS via `NSFileManager trashItemAtURL:resultingItemURL:`;
   Windows moves through the shell's `IFileOperation` with a progress sink that refuses any delete

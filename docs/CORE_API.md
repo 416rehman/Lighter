@@ -81,7 +81,7 @@ shell "instant" mode); `discovery: DiscoveryOptions { include_hidden, follow_lin
 
 Adding files
 - `add_paths(iter)` walks folders in the background. Files arrive in natural order, depth
-  first. Hidden/system entries, links, `*.min.*` (and extension-less `*.min`) outputs, Lighter
+  first. Hidden/system entries, links, `*.lighter.*` / `*.min.*` outputs, Lighter
   temp files and cloud placeholders inside folders are skipped. Paths named explicitly are
   always taken. Walks of one session run one after another; adding a folder or files again adds
   only files that are new. Empty files count as unsupported (nothing to save).
@@ -234,8 +234,8 @@ reloads with `snapshot_into`.
 
 ## Output and safety
 
-- Beside: `name.min.ext`, collisions `name.min (2).ext`; format change `name.min.webp`.
-  Compound extensions stay whole: `logs.tar.gz` → `logs.min.tar.zst` (`logs.min (2).tar.zst`).
+- Beside: `name.lighter.ext`, collisions `name.lighter (2).ext`; format change `name.lighter.webp`.
+  Compound extensions stay whole: `logs.tar.gz` → `logs.lighter.tar.zst` (`logs.lighter (2).tar.zst`).
   The split is `output::split_name`: a compression suffix (`gz`, `zst`, `xz`, `bz2`, `br`, …)
   after an inner extension of 1–4 letters or digits with at least one letter, other than `min`.
   A codec that reports only the suffix (`zst`) keeps the inner one (`tar`).

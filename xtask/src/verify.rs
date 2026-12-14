@@ -566,7 +566,7 @@ mod tests {
                 Format::Jpeg => vec![0xff, 0xd8, 0xff, 0xd9],
                 _ => bytes.clone(),
             };
-            let output = work.join(format!("{}.min", fixture.name));
+            let output = work.join(format!("{}.lighter", fixture.name));
             std::fs::write(&output, &smaller).unwrap();
             stdout.push_str(
                 &serde_json::json!({

@@ -53,9 +53,7 @@ impl Panel {
             Stop::Result(action) => Some(Target::Result(action)),
             Stop::ResultMore => Some(Target::ResultMore),
             Stop::FileTab(tab) => Some(Target::FileTab(tab)),
-            Stop::ResetTrim => Some(Target::ResetTrim),
             Stop::PlayTrim => Some(Target::PlayTrim),
-            Stop::Run(action) => Some(Target::Run(action)),
             Stop::CopyError => Some(Target::CopyError),
             Stop::More => Some(Target::More),
             Stop::Chips => self.layout.chip_order.get(self.chip_focus).map(|&i| Target::Chip(i)),
@@ -119,18 +117,13 @@ impl Panel {
             if let Some(target) = item.target
                 && matches!(
                     target,
-                    Target::Tab(_)
-                        | Target::TabMore
-                        | Target::FileTab(_)
-                        | Target::Apply
+                    Target::Apply
                         | Target::Discard
                         | Target::Reset
                         | Target::CombinePdf
                         | Target::Result(_)
                         | Target::ResultMore
                         | Target::Tool(_)
-                        | Target::Run(_)
-                        | Target::ResetTrim
                         | Target::PlayTrim
                         | Target::More
                         | Target::About(_)
@@ -142,6 +135,26 @@ impl Panel {
                 && let Some(mut r) = self.target_rect(target)
             {
                 r.y += top;
+                // Buttons laid out tight to their text need side breathing room on hover.
+                if !item.text.is_empty()
+                    && matches!(
+                        target,
+                        Target::Apply
+                            | Target::Discard
+                            | Target::Reset
+                            | Target::CombinePdf
+                            | Target::Result(_)
+                            | Target::More
+                            | Target::About(_)
+                            | Target::ChipMore
+                    )
+                {
+                    let pad = 7.0;
+                    let left = (r.x - pad).max(f.area.x + 4.0);
+                    let right = (r.right() + pad).min(f.area.right() - 4.0);
+                    r.x = left;
+                    r.w = (right - left).max(r.w);
+                }
                 let pressed = self.press.is_some_and(|p| !p.scrubbing && p.target == Some(target));
                 let fill = if pressed { color::PRESS_FILL } else { color::HOVER_FILL };
                 scene.rect(Layer::Compartment, r, fill.fade(a), 6.0);
@@ -149,11 +162,6 @@ impl Panel {
             let mut o = Point::new(item.x, top + item.baseline + rise);
             if let Role::FileIcon(kind) = item.role {
                 super::icons::draw_file(scene, kind, o, style.size, ink);
-                continue;
-            }
-            if let Some(Target::Run(action)) = item.target {
-                let center = Point::new(o.x + super::icons::size(style.size) * 0.5, o.y - 0.36 * style.size);
-                crate::ui::run::icon(scene, Layer::Compartment, action, center, ink);
                 continue;
             }
             if let Some(

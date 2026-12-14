@@ -152,15 +152,10 @@ impl Builder {
             .into_iter()
             .filter(|&tab| tab.offered(h.name.as_deref(), h.allow_file_tabs, cols.iter().map(|c| c.key)))
             .collect();
-        let right = PAD + self.wc;
-        let actions = run::actions(h.run);
-        let action_w = self.min.max(34.);
-        let trim = h.tab == FileTab::Trim;
-        let reset_w = if trim { m.w("Reset trim", Face::FileDetail) + 22. } else { 0. };
-        let controls_w = actions.len() as f32 * action_w + reset_w;
-        if tabs.is_empty() && actions.is_empty() {
+        if tabs.is_empty() {
             return top;
         }
+        let right = PAD + self.wc;
         let mut face = Face::Value;
         let mut gap = 28.;
         let tab_label = |tab: FileTab| -> String {
@@ -197,40 +192,6 @@ impl Builder {
                 self.out.tab_line = Some(Rect::new(x + 2., r.bottom() - 2., w - 4., 2.));
             }
             x += w;
-        }
-        if x + controls_w > right && controls_w > 0. {
-            y += line;
-        }
-        let mut x = right - controls_w;
-        if trim {
-            let base = y + line * 0.5 + self.size(Face::FileDetail) * 0.36;
-            self.button(
-                "Reset trim".into(),
-                Face::FileDetail,
-                x + 4.,
-                reset_w - 8.,
-                base,
-                true,
-                Target::ResetTrim,
-                Stop::ResetTrim,
-                0,
-            );
-            x += reset_w;
-        }
-        for &action in actions {
-            let base = y + line * 0.5 + self.size(Face::LabelCase) * 0.36;
-            self.button(
-                String::new(),
-                Face::LabelCase,
-                x,
-                action_w,
-                base,
-                true,
-                Target::Run(action),
-                Stop::Run(action),
-                0,
-            );
-            x += action_w;
         }
         self.out.rules.push(([PAD, right, y + line], true));
         y + line

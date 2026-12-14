@@ -229,13 +229,13 @@ fn silent_arg() -> Arg {
 }
 
 const AFTER_HELP: &str = "\
-Results are written beside the originals as name.min.ext unless --overwrite is given.
+Results are written beside the originals as name.lighter.ext unless --overwrite is given.
 Exit status: 0 done, 1 usage or setup error, 2 some files failed (with --fail-on-error),
 3 nothing to compress.
 Run `lighter --help` for every group and codec setting.";
 
 const AFTER_LONG_HELP: &str = "\
-Results are written beside the originals as name.min.ext unless --overwrite is given.
+Results are written beside the originals as name.lighter.ext unless --overwrite is given.
 Settings given here apply to this run only; `lighter config set` changes the defaults.
 Exit status: 0 done, 1 usage or setup error, 2 some files failed (with --fail-on-error),
 3 nothing to compress.";

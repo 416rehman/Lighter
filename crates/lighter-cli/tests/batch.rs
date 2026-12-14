@@ -66,7 +66,7 @@ fn compresses_real_files_of_every_group() {
     let bmp = record_for(&recs, "old.bmp");
     assert_compressed(bmp, "images");
     assert_eq!(bmp["format"], "png", "BMP becomes PNG: {bmp}");
-    assert!(bmp["output"].as_str().unwrap().ends_with("old.min.png"));
+    assert!(bmp["output"].as_str().unwrap().ends_with("old.lighter.png"));
     assert_compressed(record_for(&recs, "icon.svg"), "images");
     assert_compressed(record_for(&recs, "report.docx"), "docs");
     assert_compressed(record_for(&recs, "data.json"), "misc");
@@ -88,14 +88,14 @@ fn compresses_real_files_of_every_group() {
 
     // The JSON output is minified and still the same document.
     let original: Value = serde_json::from_slice(&json(1)).unwrap();
-    let minified = std::fs::read(env.files().join("misc/data.min.json")).unwrap();
+    let minified = std::fs::read(env.files().join("misc/data.lighter.json")).unwrap();
     assert_eq!(serde_json::from_slice::<Value>(&minified).unwrap(), original);
 
     // A second run leaves outputs alone and finds every original already handled or optimal.
     let again = env.run(&["--json", env.files().join("misc").to_str().unwrap()]);
     let lines = ndjson(&stdout(&again));
     assert!(
-        records(&lines).iter().all(|r| !r["path"].as_str().unwrap().contains(".min.")),
+        records(&lines).iter().all(|r| !r["path"].as_str().unwrap().contains(".lighter.")),
         "outputs are never inputs: {lines:#?}"
     );
 }
@@ -274,7 +274,7 @@ fn settings_flags_reach_the_codecs() {
     let r = records(&lines)[0];
     assert_eq!(Path::new(r["output"].as_str().unwrap()), j);
     assert!(std::fs::metadata(&j).unwrap().len() < json(6).len() as u64);
-    assert!(!env.files().join("o/x.min.json").exists());
+    assert!(!env.files().join("o/x.lighter.json").exists());
     // Put the original back so the Trash is left as it was.
     let undo = env.run(&["undo"]);
     assert_eq!(code(&undo), 0, "{}", stderr(&undo));

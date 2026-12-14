@@ -5,8 +5,6 @@ use crate::layout::{Point, Rect};
 use crate::scene::{Layer, Scene};
 use crate::theme::{Rgba, color};
 
-pub(super) const ALL: [RunAction; 4] = [RunAction::Pause, RunAction::Resume, RunAction::Stop, RunAction::Clear];
-
 #[derive(Clone, Copy)]
 enum ToolbarHint {
     Batch(RunAction),
@@ -33,19 +31,17 @@ impl ToolbarHint {
 pub(super) fn actions(state: Option<RunState>) -> &'static [RunAction] {
     use RunAction::*;
     match state {
-        Some(RunState::Running | RunState::Queued) => &[Pause, Stop, Clear],
-        Some(RunState::Paused | RunState::Ready) => &[Resume, Stop, Clear],
-        Some(RunState::Stopped | RunState::Finished) => &[Clear],
+        Some(RunState::Running | RunState::Queued) => &[Stop, Clear],
+        Some(RunState::Paused | RunState::Ready | RunState::Stopped) => &[Start, Clear],
+        Some(RunState::Finished) => &[Clear],
         None => &[],
     }
 }
 
 pub(super) fn help(action: RunAction, file: bool) -> &'static str {
     match (action, file) {
-        (RunAction::Pause, true) => "Pause this file. Resuming restarts its optimization.",
-        (RunAction::Pause, false) => "Pause all. Resuming restarts unfinished files.",
-        (RunAction::Resume, true) => "Start or resume optimizing this file.",
-        (RunAction::Resume, false) => "Start ready files or resume paused files. Completed files stay unchanged.",
+        (RunAction::Start, true) => "Start optimizing this file.",
+        (RunAction::Start, false) => "Start pending or stopped files. Completed files stay unchanged.",
         (RunAction::Stop, true) => "Stop this file and keep it in the batch.",
         (RunAction::Stop, false) => "Stop all pending work and keep completed results.",
         (RunAction::Clear, true) => "Stop and remove this file from the batch. Files on disk stay unchanged.",
@@ -53,7 +49,7 @@ pub(super) fn help(action: RunAction, file: bool) -> &'static str {
     }
 }
 
-/// A filled pause, play or stop glyph, or a list with a cross for clearing.
+/// A play or stop glyph, or a list with a cross for clearing.
 pub(super) fn icon(scene: &mut Scene, layer: Layer, action: RunAction, center: Point, ink: Rgba) {
     let s = scene.scale;
     let snap = |v: f32| (v * s).round() / s;
@@ -64,12 +60,8 @@ pub(super) fn icon(scene: &mut Scene, layer: Layer, action: RunAction, center: P
         scene.rect(layer, r, ink, 0.7);
     };
     match action {
-        RunAction::Pause => {
-            block(-5., -6., 3., 12.);
-            block(2., -6., 3., 12.);
-        }
         RunAction::Stop => block(-5., -5., 10., 10.),
-        RunAction::Resume => {
+        RunAction::Start => {
             let left = Point::new(x - 4., y - 6.);
             let right = Point::new(x + 6., y);
             let bottom = Point::new(x - 4., y + 6.);

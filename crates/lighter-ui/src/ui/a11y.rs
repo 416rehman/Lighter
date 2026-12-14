@@ -27,7 +27,6 @@ pub const GROUP_TOGGLE: NodeId = NodeId(10);
 pub const REMOVE_SELECTED: NodeId = NodeId(11);
 const BAND_BASE: u64 = 0x100;
 const BATCH_BASE: u64 = 0x10;
-const FILE_RUN_BASE: u64 = 0x30;
 const TILE_BASE: u64 = 0x1000;
 /// Compartment nodes: fixed ones, About items, tabs, chips, then parameters (64 ids each:
 /// the parameter, then its options).
@@ -48,7 +47,6 @@ const COPY_ERROR: u64 = 0x28;
 const ORIGINAL_NAME: u64 = 0x29;
 const RESULT_MORE: u64 = 0x2a;
 const PLAY_TRIM: u64 = 0x2b;
-const RESET_TRIM: u64 = 0x2c;
 const FILE_TABS: u64 = 0x2d;
 const RESULT_MENU: u64 = 0x2e;
 const FILE_TAB_BASE: u64 = 0x38;
@@ -100,7 +98,6 @@ fn panel_node(id: NodeId) -> Option<PanelNode> {
         COPY_ERROR => PanelNode::Stop(Stop::CopyError, Some(Target::CopyError)),
         RESULT_MORE => PanelNode::Stop(Stop::ResultMore, Some(Target::ResultMore)),
         PLAY_TRIM => PanelNode::Stop(Stop::PlayTrim, Some(Target::PlayTrim)),
-        RESET_TRIM => PanelNode::Stop(Stop::ResetTrim, Some(Target::ResetTrim)),
         APPLY => PanelNode::Stop(Stop::Apply, Some(Target::Apply)),
         DISCARD => PanelNode::Stop(Stop::Discard, Some(Target::Discard)),
         INPUT => PanelNode::Stop(Stop::Input, None),
@@ -114,10 +111,6 @@ fn panel_node(id: NodeId) -> Option<PanelNode> {
         o if (RESULT_BASE..RESULT_BASE + ResultAction::ALL.len() as u64).contains(&o) => {
             let action = ResultAction::ALL[(o - RESULT_BASE) as usize];
             PanelNode::Stop(Stop::Result(action), Some(Target::Result(action)))
-        }
-        o if (FILE_RUN_BASE..FILE_RUN_BASE + run::ALL.len() as u64).contains(&o) => {
-            let action = run::ALL[(o - FILE_RUN_BASE) as usize];
-            PanelNode::Stop(Stop::Run(action), Some(Target::Run(action)))
         }
         o if (FILE_TAB_BASE..FILE_TAB_BASE + FileTab::ALL.len() as u64).contains(&o) => {
             let tab = FileTab::ALL[(o - FILE_TAB_BASE) as usize];
@@ -184,8 +177,6 @@ impl Ui {
                 Stop::FileTab(tab) => panel_id(FILE_TAB_BASE + tab as u64),
                 Stop::Tool(tool) => panel_id(TOOL_BASE + tool as u64),
                 Stop::PlayTrim => panel_id(PLAY_TRIM),
-                Stop::ResetTrim => panel_id(RESET_TRIM),
-                Stop::Run(action) => panel_id(FILE_RUN_BASE + action as u64),
                 Stop::CopyError => panel_id(COPY_ERROR),
                 Stop::Param(p) => param_id(p, None),
             },
@@ -381,16 +372,13 @@ impl Ui {
                 node.add_action(Action::Click);
                 push(nodes, panel_id(TOOL_BASE + tool as u64), node);
             }
-            for (id, stop, label) in
-                [(PLAY_TRIM, Stop::PlayTrim, play), (RESET_TRIM, Stop::ResetTrim, "Reset trim range")]
-            {
-                let Some(rect) = self.panel.stop_rect(stop) else { continue };
+            if let Some(rect) = self.panel.stop_rect(Stop::PlayTrim) {
                 let mut button = Node::new(Role::Button);
-                button.set_label(label);
+                button.set_label(play);
                 button.set_bounds(at(rect));
                 button.add_action(Action::Click);
                 button.add_action(Action::Focus);
-                push(nodes, panel_id(id), button);
+                push(nodes, panel_id(PLAY_TRIM), button);
             }
         }
         if self.panel.stop_rect(Stop::Reset).is_some() {
@@ -404,18 +392,6 @@ impl Ui {
             reset.add_action(Action::Click);
             reset.add_action(Action::Focus);
             push(nodes, panel_id(RESET), reset);
-        }
-        if !self.panel.is_global() {
-            for a in run::ALL {
-                if let Some(r) = self.panel.stop_rect(Stop::Run(a)) {
-                    let mut button = Node::new(Role::Button);
-                    button.set_label(run::help(a, true));
-                    bounds(&mut button, Some(r));
-                    button.add_action(Action::Click);
-                    button.add_action(Action::Focus);
-                    push(nodes, panel_id(FILE_RUN_BASE + a as u64), button);
-                }
-            }
         }
         if let Some(rect) = self.panel.stop_rect(Stop::CombinePdf) {
             let mut button = Node::new(Role::Button);
@@ -792,15 +768,8 @@ impl Ui {
         };
         // A screen reader can still send an action for the previous tab or a closed menu.
         if let Some(stop) = focus
-            && (matches!(
-                stop,
-                Stop::FileTab(_)
-                    | Stop::Tool(_)
-                    | Stop::Result(_)
-                    | Stop::ResultMore
-                    | Stop::PlayTrim
-                    | Stop::ResetTrim
-            ) || matches!(stop, Stop::Param(_)) && matches!(self.panel.scope(), Some(Scope::File(_))))
+            && (matches!(stop, Stop::FileTab(_) | Stop::Tool(_) | Stop::Result(_) | Stop::ResultMore | Stop::PlayTrim)
+                || matches!(stop, Stop::Param(_)) && matches!(self.panel.scope(), Some(Scope::File(_))))
             && self.panel.stop_rect(stop).is_none()
         {
             return;
@@ -949,7 +918,6 @@ mod tests {
             check(FILE_TAB_BASE + tab as u64, Stop::FileTab(tab), Target::FileTab(tab));
         }
         check(RESULT_MORE, Stop::ResultMore, Target::ResultMore);
-        check(RESET_TRIM, Stop::ResetTrim, Target::ResetTrim);
         check(PLAY_TRIM, Stop::PlayTrim, Target::PlayTrim);
     }
 
@@ -973,7 +941,7 @@ mod tests {
         assert!(find(RESULT_BASE + ResultAction::Reveal as u64).is_some());
         let copy = RESULT_BASE + ResultAction::CopyPath as u64;
         assert!(find(copy).is_none() && find(RESULT_MENU).is_none());
-        assert!(find(RESET_TRIM).is_none() && find(PLAY_TRIM).is_none());
+        assert!(find(PLAY_TRIM).is_none());
         for tab in FileTab::ALL {
             let visible = ui.panel.stop_rect(Stop::FileTab(tab)).is_some();
             assert_eq!(find(FILE_TAB_BASE + tab as u64).is_some(), visible);

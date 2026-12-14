@@ -4,7 +4,7 @@ Detailed desktop, format conversion, PDF page tools, clipboard, CLI, and server 
 
 ## First batch
 
-1. Select **Browse** (`Ctrl+O`), drop files or folders onto the window, or paste with `Ctrl+V`. On macOS use Command instead of Ctrl. The default **Beside** output writes a smaller copy such as `photo.min.jpg`. If compression cannot save space, Lighter keeps the original.
+1. Select **Browse** (`Ctrl+O`), drop files or folders onto the window, or paste with `Ctrl+V`. On macOS use Command instead of Ctrl. The default **Beside** output writes a smaller copy such as `photo.lighter.jpg`. If compression cannot save space, Lighter keeps the original.
 2. Select a file to see its name, type, original size, result size, and savings. **Open result** opens the saved copy. The folder icon selects it in Explorer on Windows (or reveals it in your file manager). Open **…** to copy its path or work with the original. If the file is unchanged, the actions refer to that one file. After **Overwrite**, use **Undo** (`Ctrl+Z` / `lighter undo`) to restore the original. **Ctrl+Enter** opens the result and **Ctrl+Shift+C** copies its path (use Command on macOS).
 3. Select a file to see the tools for its type. Click **Output** to switch between **Beside original** and **Overwrite original**. Type a value or drag it horizontally. **Recompress**, **Convert**, and **Apply all** run pending settings together. **Discard** drops pending edits. The gear opens global defaults, which save automatically for future files.
 4. Hold **Space** on a visual result to compare it with the original using the split loupe and SSIMULACRA2 score. Drag finished results to another folder. With **Overwrite**, keep originals in the Recycle Bin or Trash until you are satisfied.

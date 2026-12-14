@@ -168,6 +168,55 @@ impl Session {
         core.check_idle();
     }
 
+    /// Starts held files or restarts stopped files while leaving completed results untouched.
+    pub fn start_pending(&self, file: Option<FileId>) {
+        let core = &self.0;
+        let held = core.held.load(Ordering::Acquire);
+        let mut stopped = Vec::new();
+        let mut ready = Vec::new();
+        let mut has_paused = false;
+        {
+            let mut store = write(&core.store);
+            if file.is_none() {
+                core.held.store(false, Ordering::Release);
+                store.pause_new = false;
+            }
+            for i in indices(file, store.table.len()) {
+                let id = FileId(i);
+                if store.table.has_flag(id, flags::REMOVED) {
+                    continue;
+                }
+                if store.table.has_flag(id, flags::PAUSED) {
+                    has_paused = true;
+                    continue;
+                }
+                match store.table.status(id) {
+                    FileStatus::Cancelled => {
+                        if file.is_some() && held && store.table.codec(id).is_none() {
+                            store.mutate(id, |t| t.set_flag(id, flags::REQUEUE, true));
+                        }
+                        stopped.push(id);
+                    }
+                    FileStatus::Discovered if held && file.is_some() => {
+                        store.mutate(id, |t| t.set_flag(id, flags::REQUEUE, true));
+                    }
+                    FileStatus::Queued if held => ready.push(i),
+                    _ => {}
+                }
+            }
+        }
+        if has_paused {
+            self.resume(file);
+        }
+        if !stopped.is_empty() {
+            core.rerun_ids(&stopped, file.is_some());
+        }
+        if !ready.is_empty() {
+            core.queue(&ready, file.is_some());
+        }
+        core.check_idle();
+    }
+
     /// Re-runs the specified files immediately (used by Recompress, Retry, and re-drops),
     /// clearing stopped/undone state without touching files still queued or active.
     pub fn rerun(&self, files: &[FileId]) {

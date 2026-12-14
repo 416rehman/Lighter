@@ -10,7 +10,7 @@ use lighter_plugin_sdk::{ParamDef, ParamKind, ParamValue};
 
 use super::*;
 use crate::backend::{
-    BackendEvent, CancelTarget, FileInfo, Origin, Submission, SurfaceData, SurfaceKind, Totals, Waker,
+    BackendEvent, CancelTarget, FileInfo, Origin, RunAction, Submission, SurfaceData, SurfaceKind, Totals, Waker,
 };
 use crate::cells::{Cell, CellMirror, CellState};
 use crate::theme::typo;
@@ -749,7 +749,7 @@ fn video_trim_warnings_remain_visible_while_typing() {
 }
 
 #[test]
-fn file_controls_track_state_and_cannot_target_the_entire_batch() {
+fn file_tab_bar_shows_only_category_tabs_across_run_states() {
     use crate::backend::RunState;
     let mut store = Store::new(2, 0);
     let mut text = TextSystem::new();
@@ -769,18 +769,7 @@ fn file_controls_track_state_and_cannot_target_the_entire_batch() {
                 groups: &store.groups(),
                 visible_h: None,
             });
-            for action in crate::ui::run::ALL {
-                let rect = panel.target_rect(Target::Run(action));
-                assert_eq!(rect.is_some(), crate::ui::run::actions(store.run).contains(&action));
-                let Some(rect) = rect else { continue };
-                assert!(rect.x >= 0. && rect.right() <= width, "{state:?} at {width}x{t} {rect:?}");
-                let stop = panel.press(rect.center(), PointerKind::Mouse, &mut store);
-                assert_eq!(stop, Some(Stop::Run(action)));
-                panel.release(rect.center(), &mut store, 1.2);
-                assert_eq!(store.commands.pop(), Some((action, Some(1))));
-                assert!(panel.key(Key::Enter, Modifiers::default(), stop, &mut store, 1.3));
-                assert_eq!(store.commands.pop(), Some((action, Some(1))));
-            }
+            assert!(panel.target_rect(Target::FileTab(crate::ui::panel::FileTab::Compress)).is_some());
         }
     }
 }

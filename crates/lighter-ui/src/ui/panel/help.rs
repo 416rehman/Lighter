@@ -69,8 +69,6 @@ impl Panel {
     fn action_help(&self, target: Target) -> Option<(&'static str, Rect)> {
         let message = match target {
             Target::Reset => return Some((self.reset_help(), self.stop_rect(Stop::Reset)?)),
-            Target::Run(action) => crate::ui::run::help(action, true),
-            Target::ResetTrim => "Keep the entire original. Other settings stay as they are.",
             Target::PlayTrim if self.playing_trim() => "Pause silent preview.",
             Target::PlayTrim => "Play the selected range without sound.",
             Target::FileTab(tab) => tab.help(),

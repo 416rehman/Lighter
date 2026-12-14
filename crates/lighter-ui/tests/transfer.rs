@@ -178,7 +178,7 @@ fn paste_paths_and_copied_folders_use_disk_outputs_without_replacing_the_clipboa
     }
     for file in [&a, &b, &c] {
         assert_eq!(fs::read_to_string(file).unwrap(), source);
-        assert_eq!(fs::read_to_string(file.with_extension("min.json")).unwrap(), "[1,2]");
+        assert_eq!(fs::read_to_string(file.with_extension("lighter.json")).unwrap(), "[1,2]");
     }
 }
 

@@ -157,15 +157,15 @@ pub struct OutputMeta {
     /// Lowercase output extension without the leading dot. Empty, or equal to the input's
     /// extension (`InputSource::extension`, its last part), when the format did not change; the
     /// output then keeps the input's whole extension as spelled on disk (`Logs.TAR.GZ` →
-    /// `Logs.min.TAR.GZ`).
+    /// `Logs.lighter.TAR.GZ`).
     ///
     /// When the format changes, give the new extension. A compression suffix after a short inner
     /// extension counts as part of the extension (`.tar.gz`, `.sql.xz`), as in browsers'
     /// download naming, so:
     /// - a whole extension replaces the input's whole one: `webp` for `photo.png`, `tar.zst` for
-    ///   `logs.tgz` or `logs.tar` (→ `logs.min.tar.zst`);
+    ///   `logs.tgz` or `logs.tar` (→ `logs.lighter.tar.zst`);
     /// - a lone compression suffix replaces only the input's suffix: `zst` for `logs.tar.gz`
-    ///   gives `logs.min.tar.zst`.
+    ///   gives `logs.lighter.tar.zst`.
     ///
     /// ASCII letters and digits in dot-separated parts, at most 16 characters in all.
     pub extension: String,

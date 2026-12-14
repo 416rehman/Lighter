@@ -310,10 +310,10 @@ pub enum CancelTarget {
     Files(Vec<FileIndex>),
 }
 
+/// Start pending/stopped files, stop remaining work, or clear (remove one file or the whole batch).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RunAction {
-    Pause,
-    Resume,
+    Start,
     Stop,
     Clear,
 }

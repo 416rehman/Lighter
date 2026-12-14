@@ -29,8 +29,8 @@ use self::layout::{Header, Input, Layout, What};
 use super::results::FileResult;
 use super::{CursorShape, Key, Modifiers, PointerKind, ResultAction, TextField, UiAction};
 use crate::backend::{
-    About, Backend, BackendError, BackendStatus, CodecSummary, FileIndex, FileInfo, GlobalTab, GroupSummary, RunAction,
-    RunState, Scope, Setting, SurfaceKind,
+    About, Backend, BackendError, BackendStatus, CodecSummary, FileIndex, FileInfo, GlobalTab, GroupSummary, RunState,
+    Scope, Setting, SurfaceKind,
 };
 use crate::layout::compartment::{Rung, TabsForm};
 use crate::layout::{Point, Rect};
@@ -75,9 +75,7 @@ pub enum Stop {
     Result(ResultAction),
     ResultMore,
     FileTab(FileTab),
-    ResetTrim,
     PlayTrim,
-    Run(RunAction),
     About(AboutItem),
     /// `+N`: the next rows while the compartment pages.
     More,
@@ -104,11 +102,9 @@ pub enum Target {
     Result(ResultAction),
     ResultMore,
     FileTab(FileTab),
-    ResetTrim,
     PlayTrim,
     Timeline,
     TrimHandle(usize),
-    Run(RunAction),
     About(AboutItem),
     More,
 }
@@ -590,13 +586,13 @@ impl Panel {
             }
         }
         let scope = self.settings_scope();
-        let run = match scope {
-            Some(Scope::File(i)) => backend.run_state(Some(i)),
-            _ => None,
-        };
-        if self.header.run != run {
-            self.header.run = run;
-            self.stale = true;
+        if let Some(Scope::File(i)) = scope {
+            let info = backend.file(i);
+            let rerun_label = file_rerun_label(backend.run_state(Some(i)), info.as_ref());
+            if self.header.rerun_label != rerun_label {
+                self.header.rerun_label = rerun_label;
+                self.stale = true;
+            }
         }
         let key = (scope.clone(), generation, about_tab);
         if self.read_for.as_ref() == Some(&key) {
@@ -610,7 +606,6 @@ impl Panel {
         let on_about = self.mode == Mode::Global && self.tabs.get(self.tab).is_some_and(|t| t.scope.is_none());
         self.about = on_about.then(|| backend.about());
         self.header = self.header_for(backend);
-        self.header.run = run;
         let loaded = !self.tabs.is_empty() || !backend.global_tabs().is_empty();
         self.status = (self.rows.is_empty() && !on_about).then(|| {
             if backend.status() == BackendStatus::NotConnected {
@@ -635,7 +630,6 @@ impl Panel {
             title: format!("SESSION \u{b7} {name} ({})", format_count_grouped(count)),
             name: None,
             button: "Reset",
-            run: None,
             error: None,
             result: None,
             original: None,
@@ -688,7 +682,6 @@ impl Panel {
                     title: "FILE \u{b7} ".into(),
                     name: Some(info.as_ref().map_or_else(|| format!("File {}", i + 1), |f| f.name.clone())),
                     button: "Inherit",
-                    run: None,
                     result,
                     original,
                     error: info.and_then(|f| f.error),
@@ -983,9 +976,7 @@ impl Panel {
             Stop::Result(action) => self.press_key(key, Target::Result(action), backend, now),
             Stop::ResultMore => self.press_key(key, Target::ResultMore, backend, now),
             Stop::FileTab(tab) => self.press_key(key, Target::FileTab(tab), backend, now),
-            Stop::ResetTrim => self.press_key(key, Target::ResetTrim, backend, now),
             Stop::PlayTrim => self.press_key(key, Target::PlayTrim, backend, now),
-            Stop::Run(action) => self.press_key(key, Target::Run(action), backend, now),
             Stop::CopyError => self.press_key(key, Target::CopyError, backend, now),
             Stop::More => self.press_key(key, Target::More, backend, now),
         }
@@ -1198,7 +1189,6 @@ impl Panel {
             Target::ResultMore => self.set_more(!self.header.more),
             Target::Tool(tool) => self.activate_tool(tool, backend),
             Target::FileTab(tab) => self.select_file_tab(tab, now),
-            Target::ResetTrim => self.reset_trim(backend),
             Target::PlayTrim => self.toggle_play(now),
             Target::Timeline | Target::TrimHandle(_) => {}
             Target::Input => {}
@@ -1327,14 +1317,6 @@ impl Panel {
                         || action == ResultAction::Remove)
                 {
                     self.events.push(PanelEvent::Result(i, action));
-                }
-            }
-            Target::Run(action) => {
-                if let Some(&Scope::File(i)) = self.scope()
-                    && super::run::actions(backend.run_state(Some(i))).contains(&action)
-                    && let Err(error) = backend.run_action(action, Some(i))
-                {
-                    self.events.push(PanelEvent::Error(error));
                 }
             }
             Target::More => {
@@ -1470,7 +1452,6 @@ impl Panel {
             Some(Target::ResultMore) => Some(Stop::ResultMore),
             Some(Target::Tool(tool)) => Some(Stop::Tool(tool)),
             Some(Target::FileTab(tab)) => Some(Stop::FileTab(tab)),
-            Some(Target::ResetTrim) => Some(Stop::ResetTrim),
             Some(Target::PlayTrim) => Some(Stop::PlayTrim),
             Some(Target::TrimHandle(i)) => Some(Stop::Param(i)),
             Some(Target::Timeline) => {
@@ -1479,7 +1460,6 @@ impl Panel {
             }
             Some(Target::Input) => Some(Stop::Input),
             Some(Target::Result(action)) => Some(Stop::Result(action)),
-            Some(Target::Run(action)) => Some(Stop::Run(action)),
             Some(Target::Reset) => Some(Stop::Reset),
             Some(Target::CombinePdf) => Some(Stop::CombinePdf),
             Some(Target::CopyError) => Some(Stop::CopyError),

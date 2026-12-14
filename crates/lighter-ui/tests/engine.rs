@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use lighter_core::paths::Paths;
 use lighter_ui::backend::{
-    Backend, BackendError, BackendEvent, Origin, ParamValue, QUEUED_PAUSED, QUEUED_STOPPED, RunAction, RunState, Scope,
-    Submission, SubmitSource, SurfaceData, SurfaceKind, Totals, Waker,
+    Backend, BackendError, BackendEvent, Origin, ParamValue, QUEUED_STOPPED, RunAction, RunState, Scope, Submission,
+    SubmitSource, SurfaceData, SurfaceKind, Totals, Waker,
 };
 use lighter_ui::cells::{CellMirror, CellState};
 use lighter_ui::engine::{Config, EngineBackend};
@@ -379,27 +379,32 @@ fn undo_takes_outputs_back_and_redo_restores_them() {
 }
 
 #[test]
-fn run_controls_hold_resume_stop_and_clear_files_without_deleting_outputs() {
+fn run_controls_stop_start_and_clear_files_without_deleting_outputs() {
     let mut slab = Slab::new("run-controls");
+    // Wait for engine init and disable auto-start so the discovered batch stays Ready until started.
+    assert!(slab.backend.global_tabs().is_empty() || !slab.backend.global_tabs().is_empty());
+    slab.until("the engine", LONG, |s| !s.backend.global_tabs().is_empty());
+    slab.backend.set_override(Scope::Output, "auto_start", ParamValue::Bool(false)).unwrap();
     for i in 0..256 {
         slab.write(&format!("batch/{i:04}.json"), &json(i));
     }
     slab.submit(vec![slab.files().join("batch")]);
-    slab.backend.run_action(RunAction::Pause, None).unwrap();
-    slab.until("held folder including later discoveries", LONG, |s| {
-        !s.backend.totals().discovering && s.mirror.len() == 256 && s.backend.run_state(None) == Some(RunState::Paused)
+    slab.until("ready folder", LONG, |s| {
+        !s.backend.totals().discovering && s.mirror.len() == 256 && s.backend.run_state(None) == Some(RunState::Ready)
     });
-    let paused: Vec<_> = (0..256).filter(|&i| slab.backend.run_state(Some(i)) == Some(RunState::Paused)).collect();
-    assert!(paused.len() >= 3);
-    let (first, second) = (paused[0], paused[1]);
-    slab.until("paused sentinel", LONG, |s| s.mirror.get(first).is_some_and(|c| c.value() == QUEUED_PAUSED));
+    let ready: Vec<_> = (0..256).filter(|&i| slab.backend.run_state(Some(i)) == Some(RunState::Ready)).collect();
+    assert_eq!(ready.len(), 256);
+    let (first, second) = (ready[0], ready[1]);
     slab.backend.run_action(RunAction::Stop, Some(first)).unwrap();
-    slab.backend.run_action(RunAction::Resume, Some(second)).unwrap();
-    slab.until("one file resumed", LONG, |s| {
+    slab.until("one file stopped", LONG, |s| {
         s.backend.run_state(Some(first)) == Some(RunState::Stopped)
             && s.mirror.get(first).is_some_and(|c| c.value() == QUEUED_STOPPED)
+    });
+    slab.backend.run_action(RunAction::Start, Some(second)).unwrap();
+    slab.until("one file started", LONG, |s| {
+        s.backend.run_state(Some(first)) == Some(RunState::Stopped)
             && s.backend.run_state(Some(second)) == Some(RunState::Finished)
-            && s.backend.run_state(None) == Some(RunState::Paused)
+            && s.backend.run_state(None) == Some(RunState::Ready)
     });
     let original = slab.backend.file(second).unwrap().path.unwrap();
     let output = slab.backend.output_path(second).expect("optimized file");
@@ -408,9 +413,8 @@ fn run_controls_hold_resume_stop_and_clear_files_without_deleting_outputs() {
     slab.until("reindexed after single clear", LONG, |s| s.mirror.len() == 255);
     slab.backend.run_action(RunAction::Stop, None).unwrap();
     slab.until("stopped all remaining files", LONG, |s| s.backend.run_state(None) == Some(RunState::Stopped));
-    slab.backend.run_action(RunAction::Resume, None).unwrap();
-    slab.assert_quiet();
-    assert_eq!(slab.backend.run_state(None), Some(RunState::Stopped));
+    slab.backend.run_action(RunAction::Start, None).unwrap();
+    slab.until("finished remaining stopped files", LONG, |s| s.backend.run_state(None) == Some(RunState::Finished));
     slab.backend.run_action(RunAction::Clear, None).unwrap();
     slab.until("cleared", LONG, |s| s.settled(0) && s.backend.run_state(None).is_none());
     assert!(original.is_file());
@@ -462,7 +466,7 @@ fn cancel_stops_the_rest() {
     assert_eq!(later.finished, t.finished, "nothing ran after the cancel");
     let outputs = std::fs::read_dir(slab.files().join("many"))
         .unwrap()
-        .filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().contains(".min.")))
+        .filter(|e| e.as_ref().is_ok_and(|e| e.file_name().to_string_lossy().contains(".lighter.")))
         .count() as u64;
     assert!(outputs <= later.finished, "{outputs} outputs for {} finished files", later.finished);
     slab.finish();

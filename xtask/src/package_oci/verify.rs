@@ -149,7 +149,7 @@ fn offline(request: &Request<'_>, engine: &str, log: &mut StepLog) -> Result<()>
     );
     std::fs::write(work.join("shape.svg"), &svg)?;
     output(with_data().args([&tag, "--json", "--fail-on-error", "--", "shape.svg"]))?;
-    let optimized = std::fs::read_to_string(work.join("shape.min.svg")).context("reading the optimized SVG")?;
+    let optimized = std::fs::read_to_string(work.join("shape.lighter.svg")).context("reading the optimized SVG")?;
     ensure!(
         optimized.len() < svg.len() && optimized.contains("<svg") && optimized.contains("</svg>"),
         "the bundled host did not return a smaller SVG"

@@ -288,9 +288,9 @@ fn long_job_moves_at_fixed_progress_and_batch_controls_stay_out_of_the_drag_stri
         p
     };
     for (state, action) in [
-        (RunState::Running, RunAction::Pause),
-        (RunState::Paused, RunAction::Resume),
         (RunState::Running, RunAction::Stop),
+        (RunState::Stopped, RunAction::Start),
+        (RunState::Ready, RunAction::Start),
         (RunState::Stopped, RunAction::Clear),
     ] {
         shared.borrow_mut().run = Some(state);

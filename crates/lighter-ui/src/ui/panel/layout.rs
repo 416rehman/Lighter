@@ -14,13 +14,12 @@ use super::filter::{CHIPS_PER_PAGE, Filter};
 mod file_layout;
 use super::{AboutItem, FileResult, Stop, Target};
 use super::{controls, icons};
-use crate::backend::{About, RunState, Setting, SurfaceKind};
+use crate::backend::{About, Setting, SurfaceKind};
 use crate::layout::Rect;
 use crate::layout::compartment::{self as plan, ParamWidths, Rung, RungLayout, ScopeWidths, TabsForm};
 use crate::layout::labels::{line_box, text_size};
 use crate::text::TextSystem;
 use crate::theme::{TextStyle, geometry, typo};
-use crate::ui::run;
 
 /// Side padding; content width is `W − 40`.
 pub const PAD: f32 = 20.0;
@@ -288,7 +287,6 @@ pub struct Header {
     pub name: Option<String>,
     /// `Inherit` (file) or `Reset` (session).
     pub button: &'static str,
-    pub run: Option<RunState>,
     /// Full error message. Only the drawn summary is shortened.
     pub error: Option<String>,
     /// A committed disk result or the unchanged original.
@@ -743,19 +741,14 @@ impl Builder {
         }
     }
 
-    fn header_buttons(&self, m: &mut Measure<'_>, h: &Header) -> (&'static str, f32, f32) {
+    fn header_buttons(&self, m: &mut Measure<'_>, h: &Header) -> (&'static str, f32) {
         let icon = icons::advance(self.size(Face::LabelCase));
         let width = icon + m.w(h.button, Face::LabelCase);
-        let actions = run::actions(h.run);
-        if actions.is_empty() {
-            return (h.button, width, 0.);
-        }
-        let extra = BUTTON_GAP + self.min.max(30.) * actions.len() as f32;
         let title = m.w(&h.title, Face::Label) + BUTTON_GAP;
-        if title + width + extra + m.w("MM…Mp4", Face::LabelCase) > self.wc {
-            ("", self.min.max(icon), extra)
+        if title + width + m.w("MM…Mp4", Face::LabelCase) > self.wc {
+            ("", self.min.max(icon))
         } else {
-            (h.button, width, extra)
+            (h.button, width)
         }
     }
 
@@ -772,23 +765,15 @@ impl Builder {
             x += w;
         }
         x += BUTTON_GAP;
-        let (label, bw, _) = self.header_buttons(m, h);
+        let (label, bw) = self.header_buttons(m, h);
         self.button(label.to_owned(), Face::LabelCase, x, bw, baseline, overrides, Target::Reset, Stop::Reset, 0);
         x += bw;
-        if h.run.is_some() {
-            x += BUTTON_GAP;
-            let w = self.min.max(30.);
-            for &a in run::actions(h.run) {
-                self.button(String::new(), Face::LabelCase, x, w, baseline, true, Target::Run(a), Stop::Run(a), 0);
-                x += w;
-            }
-        }
         x - PAD
     }
 
     fn header_width(&self, m: &mut Measure<'_>, h: &Header, name_max: f32) -> f32 {
-        let (_, width, extra) = self.header_buttons(m, h);
-        let mut w = m.w(&h.title, Face::Label) + BUTTON_GAP + width + extra;
+        let (_, width) = self.header_buttons(m, h);
+        let mut w = m.w(&h.title, Face::Label) + BUTTON_GAP + width;
         if let Some(name) = &h.name {
             let name = m.middle(name, Face::LabelCase, name_max);
             w += m.w(&name, Face::LabelCase);

@@ -688,21 +688,8 @@ impl Backend for EngineBackend {
             scope: Some(Scope::Global { group: Some(g as u8) }),
         }));
         tabs.push(GlobalTab { label: "Output".into(), scope: Some(Scope::Output) });
-        #[cfg(windows)]
-        let portable = {
-            static PORTABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            *PORTABLE.get_or_init(|| {
-                std::env::current_exe()
-                    .and_then(|exe| std::fs::read_to_string(exe.with_file_name("channel")))
-                    .is_ok_and(|channel| channel.trim() == "zip")
-            })
-        };
-        #[cfg(not(windows))]
-        let portable = false;
-        if !portable {
-            self.shared.ensure_shell_menu_queried();
-            tabs.push(GlobalTab { label: "Shell".into(), scope: Some(Scope::Shell) });
-        }
+        self.shared.ensure_shell_menu_queried();
+        tabs.push(GlobalTab { label: "Shell".into(), scope: Some(Scope::Shell) });
         tabs.push(GlobalTab { label: "About".into(), scope: None });
         tabs
     }

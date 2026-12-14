@@ -22,7 +22,7 @@
 //!
 //! [output]
 //! auto_start = true
-//! suffix = ".min"
+//! suffix = ".lighter"
 //! folder = ""
 //! ```
 //!
@@ -178,7 +178,12 @@ pub struct OutputSettings {
 
 impl Default for OutputSettings {
     fn default() -> Self {
-        OutputSettings { auto_start: true, suffix: ".min".into(), folder: String::new(), preserve_timestamps: false }
+        OutputSettings {
+            auto_start: true,
+            suffix: crate::output::DEFAULT_SUFFIX.into(),
+            folder: String::new(),
+            preserve_timestamps: false,
+        }
     }
 }
 
@@ -196,7 +201,7 @@ pub fn validate_suffix(raw: &str) -> Result<String, String> {
     Ok(raw.to_owned())
 }
 
-/// Normalizes a user-supplied output name template (`"{name}.min"` -> `".min"`, `"{name}"` -> `""`,
+/// Normalizes a user-supplied output name template (`"{name}.lighter"` -> `".lighter"`, `"{name}"` -> `""`,
 /// while keeping prefix or complex patterns such as `"small_{name}"` verbatim).
 pub fn normalize_name_pattern(raw: &str) -> Result<String, String> {
     let valid = validate_suffix(raw)?;
@@ -208,7 +213,7 @@ pub fn normalize_name_pattern(raw: &str) -> Result<String, String> {
     Ok(valid)
 }
 
-/// Formats a stored suffix/pattern for display in settings (`".min"` -> `"{name}.min"`).
+/// Formats a stored suffix/pattern for display in settings (`".lighter"` -> `"{name}.lighter"`).
 pub fn display_name_pattern(stored: &str) -> String {
     if stored.contains("{name}") { stored.to_owned() } else { format!("{{name}}{stored}") }
 }
@@ -1204,11 +1209,11 @@ thing = true
 
         assert_eq!(validate_suffix("").as_deref(), Ok(""));
         assert_eq!(validate_suffix("_small").as_deref(), Ok("_small"));
-        assert_eq!(normalize_name_pattern("{name}.min").as_deref(), Ok(".min"));
+        assert_eq!(normalize_name_pattern("{name}.lighter").as_deref(), Ok(".lighter"));
         assert_eq!(normalize_name_pattern("{name}_small").as_deref(), Ok("_small"));
         assert_eq!(normalize_name_pattern("{name}").as_deref(), Ok(""));
         assert_eq!(normalize_name_pattern("small_{name}").as_deref(), Ok("small_{name}"));
-        assert_eq!(display_name_pattern(".min"), "{name}.min");
+        assert_eq!(display_name_pattern(".lighter"), "{name}.lighter");
         assert_eq!(display_name_pattern(""), "{name}");
         assert_eq!(display_name_pattern("small_{name}"), "small_{name}");
         assert!(validate_suffix("../bad").is_err());

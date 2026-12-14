@@ -10,7 +10,7 @@
 //! paths when needed.
 //!
 //! Inside walked directories Lighter skips: hidden and system entries (unless asked), symbolic
-//! links and junctions (unless following links), its own outputs (`*.min.*`) and temp files
+//! links and junctions (unless following links), its own outputs (`*.lighter.*` / `*.min.*`) and temp files
 //! (`.lighter.<uuid>.tmp`, deleted when older than a day), cloud placeholders that would download
 //! on read, and devices/pipes. Paths given explicitly are always included.
 
@@ -48,7 +48,7 @@ pub struct DiscoveryOptions {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Skipped {
     pub hidden: u64,
-    /// Lighter's own `*.min.*` outputs.
+    /// Lighter's own outputs (`*.lighter.*` / `*.min.*`).
     pub outputs: u64,
     /// Lighter's `.lighter.<uuid>.tmp` files.
     pub temp: u64,
@@ -505,7 +505,7 @@ pub fn walk(
     cancel: Arc<AtomicBool>,
     sink: &mut dyn WalkSink,
 ) -> DiscoveryReport {
-    walk_with_pattern(pool, roots, opts, ".min", cancel, sink)
+    walk_with_pattern(pool, roots, opts, output::DEFAULT_SUFFIX, cancel, sink)
 }
 
 /// Like [`walk`], ignoring files matching `output_pattern` in walked directories.
@@ -688,8 +688,9 @@ mod tests {
             "a/sub10/z.jpg",
             "a/sub2/y.jpg",
             "b/doc.pdf",
+            "b/doc.lighter.pdf",
+            "b/doc.lighter (2).pdf",
             "b/doc.min.pdf",
-            "b/doc.min (2).pdf",
             ".git/config",
             ".hidden.png",
             "top.txt",
@@ -698,7 +699,7 @@ mod tests {
             fs::write(r.join(f), f.as_bytes()).unwrap();
         }
         let mut sink = Collect::default();
-        let explicit = r.join("b/doc.min.pdf");
+        let explicit = r.join("b/doc.lighter.pdf");
         let report =
             walk(&pool(), &[r.to_path_buf(), explicit.clone()], DiscoveryOptions::default(), Arc::default(), &mut sink);
         let rel: Vec<String> = sink
@@ -708,10 +709,10 @@ mod tests {
             .collect();
         assert_eq!(
             rel,
-            ["top.txt", "a/x2.png", "a/x10.png", "a/sub2/y.jpg", "a/sub10/z.jpg", "b/doc.pdf", "b/doc.min.pdf"]
+            ["top.txt", "a/x2.png", "a/x10.png", "a/sub2/y.jpg", "a/sub10/z.jpg", "b/doc.pdf", "b/doc.lighter.pdf"]
         );
         assert_eq!(report.files, 7);
-        assert_eq!(report.skipped.outputs, 2);
+        assert_eq!(report.skipped.outputs, 3);
         assert_eq!(report.skipped.hidden, 2, ".git and .hidden.png");
         assert_eq!(report.skipped.temp, 1);
         assert!(r.join(".lighter.0f8fad5b-d9cb-469f-a165-70867728950e.tmp").exists(), "fresh temp files are kept");

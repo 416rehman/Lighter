@@ -1355,6 +1355,7 @@ impl SessionCore {
     fn apply_sniff(&self, results: Vec<(FileId, Result<Option<u16>, String>)>) {
         let (mut supported, mut unsupported) = (0u32, 0u32);
         let mut ready = Vec::new();
+        let mut start_ready = Vec::new();
         let mut failed = Vec::new();
         {
             let mut store = write(&self.store);
@@ -1365,22 +1366,30 @@ impl SessionCore {
                 match r {
                     Ok(Some(codec)) => {
                         let group = self.engine.registry.codec(codec).map_or(NO_GROUP, |c| c.group);
+                        let start_now = store.table.has_flag(id, flags::REQUEUE);
                         store.mutate(id, |t| {
                             t.set_codec(id, Some(codec));
                             t.set_group(id, group);
                             t.set_status(id, FileStatus::Queued);
+                            if start_now {
+                                t.set_flag(id, flags::REQUEUE, false);
+                            }
                         });
                         let paused = store.table.has_flag(id, flags::PAUSED);
                         let value = if paused { QUEUED_PAUSED } else { 0 };
                         self.cells.update(id.0, |c| c.with_group(group).with_state(CellState::Queued, value));
                         if !paused {
-                            ready.push(id.0);
+                            if start_now {
+                                start_ready.push(id.0);
+                            } else {
+                                ready.push(id.0);
+                            }
                         }
                         supported += 1;
                     }
                     Ok(None) => {
                         store.mutate(id, |t| {
-                            t.set_flag(id, flags::PAUSED, false);
+                            t.set_flag(id, flags::PAUSED | flags::REQUEUE, false);
                             t.set_status(id, FileStatus::Unsupported);
                         });
                         self.cells.update(id.0, |c| c.with_state(CellState::Final, FINAL_HIDDEN));
@@ -1388,7 +1397,7 @@ impl SessionCore {
                     }
                     Err(message) => {
                         store.mutate(id, |t| {
-                            t.set_flag(id, flags::PAUSED, false);
+                            t.set_flag(id, flags::PAUSED | flags::REQUEUE, false);
                             t.set_status(id, FileStatus::Failed);
                         });
                         self.cells.update(id.0, |c| c.with_state(CellState::Final, FINAL_ERROR));
@@ -1408,6 +1417,9 @@ impl SessionCore {
         }
         if !self.held.load(Ordering::Acquire) {
             self.queue(&ready, false);
+        }
+        if !start_ready.is_empty() {
+            self.queue(&start_ready, true);
         }
     }
 
@@ -1600,7 +1612,7 @@ impl SessionCore {
         } else {
             dir.clone()
         };
-        let suffix = if mode == OutputMode::Beside { out_cfg.suffix.as_str() } else { ".min" };
+        let suffix = if mode == OutputMode::Beside { out_cfg.suffix.as_str() } else { crate::output::DEFAULT_SUFFIX };
 
         let mut temp = match out.output.data {
             OutputData::Bytes(b) => {

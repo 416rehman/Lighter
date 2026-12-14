@@ -5,10 +5,10 @@
 //! the directory entry is flushed too. A crash at any point leaves either the old state or the
 //! new one, plus at worst a stray temp file that discovery ignores and cleans up later.
 //!
-//! Names: `photo.png` → `photo.min.png`; taken → `photo.min (2).png`, `(3)`, …; a format change
-//! keeps the stem (`photo.min.webp`, or `photo.webp` when overwriting). A compression suffix after
+//! Names: `photo.png` → `photo.lighter.png`; taken → `photo.lighter (2).png`, `(3)`, …; a format change
+//! keeps the stem (`photo.lighter.webp`, or `photo.webp` when overwriting). A compression suffix after
 //! a short inner extension is one extension, as in browsers' download naming: `logs.tar.gz` →
-//! `logs.min.tar.gz`, converted to Zstandard `logs.min.tar.zst`; see [`split_name`].
+//! `logs.lighter.tar.gz`, converted to Zstandard `logs.lighter.tar.zst`; see [`split_name`].
 
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
@@ -19,11 +19,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use lighter_plugin_sdk::common::OutputMode;
 
+/// Default filename suffix appended beside originals (`photo.png` -> `photo.lighter.png`).
+pub const DEFAULT_SUFFIX: &str = ".lighter";
 /// Prefix of our temp files.
 pub const TEMP_PREFIX: &str = ".lighter.";
 /// Suffix of our temp files.
 pub const TEMP_SUFFIX: &str = ".tmp";
-/// Collision suffixes tried before giving up (`name.min (2).ext` … `name.min (9999).ext`).
+/// Collision suffixes tried before giving up (`name.lighter (2).ext` … `name.lighter (9999).ext`).
 pub const MAX_COLLISION_INDEX: u32 = 9999;
 
 /// True for `.lighter.<uuid>.tmp` names written by [`TempFile`].
@@ -120,15 +122,15 @@ pub fn output_extension(in_ext: Option<&OsStr>, out_ext: &str) -> Option<OsStrin
     Some(OsString::from(out_ext))
 }
 
-/// `x.min` or `x.min (12)`: the stem of a name Lighter wrote beside an original.
-fn is_min_stem(stem: &[u8]) -> bool {
-    if stem.ends_with(b".min") && stem.len() > 4 {
+fn has_stem_suffix(stem: &[u8], suffix: &[u8]) -> bool {
+    if stem.ends_with(suffix) && stem.len() > suffix.len() {
         return true;
     }
     if let Some(open) = stem.iter().rposition(|&b| b == b'(')
         && stem.last() == Some(&b')')
-        && open >= 5
-        && &stem[open - 5..open] == b".min "
+        && open > suffix.len() + 1
+        && stem[open - 1] == b' '
+        && &stem[open - 1 - suffix.len()..open - 1] == suffix
     {
         let digits = &stem[open + 1..stem.len() - 1];
         return !digits.is_empty() && digits.iter().all(u8::is_ascii_digit);
@@ -136,23 +138,27 @@ fn is_min_stem(stem: &[u8]) -> bool {
     false
 }
 
-/// The lowercase extension of a name Lighter wrote: like [`extension_lowercase`], except that
-/// the output of a file without an extension (`Makefile.min`, `Makefile.min (2)`) has none.
-pub fn written_extension(name: &OsStr) -> String {
-    if is_min_stem(name.as_encoded_bytes()) { String::new() } else { extension_lowercase(name) }
+/// `x.lighter` / `x.lighter (12)` (or legacy `x.min` / `x.min (12)`): the stem of a name Lighter wrote beside an original.
+fn is_default_stem(stem: &[u8]) -> bool {
+    has_stem_suffix(stem, DEFAULT_SUFFIX.as_bytes()) || has_stem_suffix(stem, b".min")
 }
 
-/// True for names Lighter writes beside originals: `x.min.ext` and `x.min (N).ext` (also with a
-/// compound extension: `logs.min.tar.gz`), and for inputs without an extension `x.min` and
-/// `x.min (N)`.
+/// The lowercase extension of a name Lighter wrote: like [`extension_lowercase`], except that
+/// the output of a file without an extension (`Makefile.lighter`, `Makefile.lighter (2)`) has none.
+pub fn written_extension(name: &OsStr) -> String {
+    if is_default_stem(name.as_encoded_bytes()) { String::new() } else { extension_lowercase(name) }
+}
+
+/// True for names Lighter writes beside originals by default (`x.lighter.ext`, `x.lighter (N).ext`,
+/// `logs.lighter.tar.gz`, extensionless `Makefile.lighter`) and legacy `*.min` names.
 pub fn is_output_name(name: &[u8]) -> bool {
-    if is_min_stem(name) {
+    if is_default_stem(name) {
         return true;
     }
     let last = name.iter().rposition(|&b| b == b'.').filter(|&i| i > 0);
     // The plain last-dot split also recognises names written before compound extensions were
     // kept together (`logs.tar.min.gz`).
-    [last, extension_dot(name)].into_iter().flatten().any(|i| is_min_stem(&name[..i]))
+    [last, extension_dot(name)].into_iter().flatten().any(|i| is_default_stem(&name[..i]))
 }
 
 /// `is_output_name` expanded for custom [`OutputSettings::suffix`] templates (e.g. `small_{name}`, `{name}_opt`, `{name}-{date}`).
@@ -272,7 +278,7 @@ fn utc_ymd_now() -> String {
 
 /// The `n`-th candidate file name (1-based) for an output.
 pub fn candidate_name(stem: &OsStr, ext: Option<&OsStr>, mode: OutputMode, n: u32) -> OsString {
-    candidate_name_with_suffix(stem, ext, mode, ".min", n)
+    candidate_name_with_suffix(stem, ext, mode, DEFAULT_SUFFIX, n)
 }
 
 /// The `n`-th candidate file name (1-based) for an output using a custom `suffix`/template in Beside mode.
@@ -643,7 +649,7 @@ pub fn publish_noclobber(
     mode: OutputMode,
     taken: &dyn Fn(&Path) -> bool,
 ) -> io::Result<PathBuf> {
-    publish_noclobber_with_suffix(temp, dir, stem, ext, mode, ".min", taken)
+    publish_noclobber_with_suffix(temp, dir, stem, ext, mode, DEFAULT_SUFFIX, taken)
 }
 
 /// Like [`publish_noclobber`], but uses a custom filename `suffix` in Beside mode.
@@ -683,8 +689,8 @@ mod tests {
     fn names() {
         let s = OsStr::new("photo");
         let png = Some(OsStr::new("png"));
-        assert_eq!(candidate_name(s, png, OutputMode::Beside, 1), "photo.min.png");
-        assert_eq!(candidate_name(s, png, OutputMode::Beside, 2), "photo.min (2).png");
+        assert_eq!(candidate_name(s, png, OutputMode::Beside, 1), "photo.lighter.png");
+        assert_eq!(candidate_name(s, png, OutputMode::Beside, 2), "photo.lighter (2).png");
         assert_eq!(candidate_name_with_suffix(s, png, OutputMode::Beside, "_small", 1), "photo_small.png");
         assert_eq!(candidate_name_with_suffix(s, png, OutputMode::Beside, "", 1), "photo.png");
         assert_eq!(candidate_name_with_suffix(s, png, OutputMode::Beside, "", 2), "photo (2).png");
@@ -699,7 +705,7 @@ mod tests {
         assert_eq!(candidate_name_with_date(s, png, OutputMode::Beside, "{name}", 2, "2026-12-13"), "photo (2).png");
         assert_eq!(candidate_name(s, png, OutputMode::Overwrite, 1), "photo.png");
         assert_eq!(candidate_name(s, png, OutputMode::Overwrite, 3), "photo (3).png");
-        assert_eq!(candidate_name(s, None, OutputMode::Beside, 1), "photo.min");
+        assert_eq!(candidate_name(s, None, OutputMode::Beside, 1), "photo.lighter");
         let ext = |input: Option<&str>, out: &str| output_extension(input.map(OsStr::new), out);
         assert_eq!(ext(Some("PNG"), "png").unwrap(), "PNG");
         assert_eq!(ext(Some("PNG"), "webp").unwrap(), "webp");
@@ -724,14 +730,17 @@ mod tests {
         assert_eq!(split("logs.tgz"), parts("logs", Some("tgz")));
         assert_eq!(split("backup.2024.gz"), parts("backup.2024", Some("gz")), "a version is not an extension");
         assert_eq!(split("site.backup.gz"), parts("site.backup", Some("gz")), "inner part too long");
-        assert_eq!(split("x.min.gz"), parts("x.min", Some("gz")), "our output of x.gz");
+        assert_eq!(split("x.lighter.gz"), parts("x.lighter", Some("gz")), "our output of x.gz");
+        assert_eq!(split("x.min.gz"), parts("x.min", Some("gz")), "legacy output of x.gz");
         assert_eq!(split("photo.png"), parts("photo", Some("png")));
         assert_eq!(split(".tar.gz"), parts(".tar", Some("gz")), "a dot file's stem keeps its dot");
         assert_eq!(split(".bashrc"), parts(".bashrc", None));
         assert_eq!(split("Makefile"), parts("Makefile", None));
         assert_eq!(split("archive.tar"), parts("archive", Some("tar")));
         assert_eq!(extension_lowercase(OsStr::new("Logs.TAR.GZ")), "tar.gz");
-        assert_eq!(written_extension(OsStr::new("logs.min (2).tar.zst")), "tar.zst");
+        assert_eq!(written_extension(OsStr::new("logs.lighter (2).tar.zst")), "tar.zst");
+        assert_eq!(written_extension(OsStr::new("Makefile.lighter")), "");
+        assert_eq!(written_extension(OsStr::new("Makefile.lighter (3)")), "");
         assert_eq!(written_extension(OsStr::new("Makefile.min")), "");
         assert_eq!(written_extension(OsStr::new("Makefile.min (3)")), "");
         assert_eq!(written_extension(OsStr::new("photo.PNG")), "png");
@@ -750,8 +759,8 @@ mod tests {
 
         let s = OsStr::new("logs");
         let tgz = Some(OsStr::new("tar.zst"));
-        assert_eq!(candidate_name(s, tgz, OutputMode::Beside, 1), "logs.min.tar.zst");
-        assert_eq!(candidate_name(s, tgz, OutputMode::Beside, 2), "logs.min (2).tar.zst");
+        assert_eq!(candidate_name(s, tgz, OutputMode::Beside, 1), "logs.lighter.tar.zst");
+        assert_eq!(candidate_name(s, tgz, OutputMode::Beside, 2), "logs.lighter (2).tar.zst");
         assert_eq!(candidate_name(s, tgz, OutputMode::Overwrite, 1), "logs.tar.zst");
     }
 
@@ -760,15 +769,28 @@ mod tests {
         assert!(is_temp_name(b".lighter.0f8fad5b-d9cb-469f-a165-70867728950e.tmp"));
         assert!(!is_temp_name(b".lighter.notauuid.tmp"));
         assert!(!is_temp_name(b".lighter.0f8fad5b-d9cb-469f-a165-70867728950e.tmpx"));
+        assert!(is_output_name(b"photo.lighter.png"));
+        assert!(is_output_name(b"photo.lighter (12).png"));
+        assert!(!is_output_name(b".lighter.png"));
+        assert!(!is_output_name(b"photo.lighter (x).png"));
+        assert!(!is_output_name(b"lighter.png"));
+        assert!(is_output_name(b"Makefile.lighter"), "outputs of files without an extension");
+        assert!(is_output_name(b"Makefile.lighter (3)"));
+        assert!(!is_output_name(b".lighter"));
+        assert!(!is_output_name(b".lighter (2)"));
+        assert!(is_output_name(b"logs.lighter.tar.gz"));
+        assert!(is_output_name(b"logs.lighter (2).tar.zst"));
+        assert!(is_output_name(b"x.lighter.gz"));
         assert!(is_output_name(b"photo.min.png"));
         assert!(is_output_name(b"photo.min (12).png"));
         assert!(is_output_name(b"jquery.min.js"));
         assert!(!is_output_name(b"photo.png"));
         assert!(!is_output_name(b".min.png"));
+        assert!(!is_output_name(b".min (2)"));
         assert!(!is_output_name(b"photo.min (x).png"));
         assert!(!is_output_name(b"min.png"));
         assert!(!is_output_name(b"photo (2).png"));
-        assert!(is_output_name(b"Makefile.min"), "outputs of files without an extension");
+        assert!(is_output_name(b"Makefile.min"), "legacy outputs of files without an extension");
         assert!(is_output_name(b"Makefile.min (3)"));
         assert!(!is_output_name(b".min"));
         assert!(!is_output_name(b"Makefile"));
@@ -791,28 +813,28 @@ mod tests {
     #[test]
     fn collisions_never_clobber() {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("a.min.png"), b"keep").unwrap();
-        std::fs::write(dir.path().join("a.min (2).png"), b"keep2").unwrap();
+        std::fs::write(dir.path().join("a.lighter.png"), b"keep").unwrap();
+        std::fs::write(dir.path().join("a.lighter (2).png"), b"keep2").unwrap();
         let mut t = TempFile::create_in(dir.path()).unwrap();
         t.write_all(b"new").unwrap();
         t.finish().unwrap();
         let out =
             publish_noclobber(t, dir.path(), OsStr::new("a"), Some(OsStr::new("png")), OutputMode::Beside, &|_| false)
                 .unwrap();
-        assert_eq!(out.file_name().unwrap(), "a.min (3).png");
-        assert_eq!(std::fs::read(dir.path().join("a.min.png")).unwrap(), b"keep");
-        assert_eq!(std::fs::read(dir.path().join("a.min (2).png")).unwrap(), b"keep2");
+        assert_eq!(out.file_name().unwrap(), "a.lighter (3).png");
+        assert_eq!(std::fs::read(dir.path().join("a.lighter.png")).unwrap(), b"keep");
+        assert_eq!(std::fs::read(dir.path().join("a.lighter (2).png")).unwrap(), b"keep2");
         assert_eq!(std::fs::read(&out).unwrap(), b"new");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3, "no temp left");
 
-        std::fs::write(dir.path().join("logs.min.tar.zst"), b"keep").unwrap();
+        std::fs::write(dir.path().join("logs.lighter.tar.zst"), b"keep").unwrap();
         let mut t = TempFile::create_in(dir.path()).unwrap();
         t.write_all(b"zst").unwrap();
         t.finish().unwrap();
         let (stem, in_ext) = split_name(OsStr::new("logs.tar.gz"));
         let ext = output_extension(in_ext, "zst");
         let out = publish_noclobber(t, dir.path(), stem, ext.as_deref(), OutputMode::Beside, &|_| false).unwrap();
-        assert_eq!(out.file_name().unwrap(), "logs.min (2).tar.zst");
+        assert_eq!(out.file_name().unwrap(), "logs.lighter (2).tar.zst");
     }
 
     #[test]
@@ -891,7 +913,7 @@ mod tests {
         t.write_all(b"y").unwrap();
         t.copy_metadata_from(&meta).unwrap();
         t.finish().unwrap();
-        let out = dir.path().join("o.min.png");
+        let out = dir.path().join("o.lighter.png");
         t.persist(&out, false).unwrap();
         assert_eq!(std::fs::metadata(&out).unwrap().modified().unwrap(), old);
     }
