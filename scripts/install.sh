@@ -14,7 +14,7 @@ MODE="auto"
 
 usage() {
   cat <<'EOF'
-Install Lighter via APT/DNF repositories or verified GitHub Releases.
+Install Lighter via APT/DNF/Pacman repositories or verified GitHub Releases.
 
 Usage:
   install.sh [options]
@@ -200,7 +200,7 @@ fi
 TMPDIR=$(mktemp -d 2>/dev/null || mktemp -d -t lighter-install)
 trap 'rm -rf "$TMPDIR"' EXIT INT TERM
 
-# Prefer the signed APT or RPM repository when available for automatic upgrades.
+# Prefer the signed APT, RPM or Pacman repository when available for automatic upgrades.
 if [ "$OS_KIND" = "linux" ] && [ "$MODE" = "auto" ] && [ -z "$VERSION" ]; then
   if need_cmd apt-get && need_cmd dpkg && url_ok "$PAGES_BASE/apt/lighter.gpg"; then
     say "Configuring signed Lighter APT repository..."
@@ -228,6 +228,21 @@ if [ "$OS_KIND" = "linux" ] && [ "$MODE" = "auto" ] && [ -z "$VERSION" ]; then
     run_root zypper --gpg-auto-import-keys refresh lighter-app
     run_root zypper install -y lighter-app
     say "Installed lighter-app via Zypper."
+    exit 0
+  elif need_cmd pacman && need_cmd pacman-key && url_ok "$PAGES_BASE/arch/$ARCH_GNU/lighter.db"; then
+    say "Configuring signed Lighter Arch repository..."
+    fetch_to "$PAGES_BASE/arch/lighter.gpg" "$TMPDIR/lighter.gpg"
+    fetch_to "$PAGES_BASE/arch/key-fingerprint.txt" "$TMPDIR/key-fingerprint.txt"
+    fpr=$(tr -d '[:space:]' < "$TMPDIR/key-fingerprint.txt")
+    [ -n "$fpr" ] || die "empty GPG fingerprint from $PAGES_BASE/arch/key-fingerprint.txt"
+    run_root pacman-key --add "$TMPDIR/lighter.gpg"
+    run_root pacman-key --lsign-key "$fpr"
+    if ! grep -qxF '[lighter]' /etc/pacman.conf 2>/dev/null; then
+      printf '\n[lighter]\nSigLevel = Required DatabaseRequired\nServer = %s/arch/$arch\n' "$PAGES_BASE" > "$TMPDIR/pacman-lighter.conf"
+      run_root sh -c "cat '$TMPDIR/pacman-lighter.conf' >> /etc/pacman.conf"
+    fi
+    run_root pacman -Sy --noconfirm lighter-app-bin
+    say "Installed lighter-app-bin via pacman (updates automatically with pacman -Syu)."
     exit 0
   fi
 fi

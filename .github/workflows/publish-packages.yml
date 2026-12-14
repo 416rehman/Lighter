@@ -51,6 +51,7 @@ jobs:
           fi
 
   apt-and-rpm:
+    name: Publish APT, DNF & Pacman repositories
     needs: resolve
     if: needs.resolve.outputs.is_stable == 'true'
     runs-on: ubuntu-24.04
@@ -73,17 +74,18 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "APT/RPM publishing skipped: set the \`APT_GPG_PRIVATE_KEY\` repository secret to publish signed APT and DNF repositories on GitHub Pages." >> "$GITHUB_STEP_SUMMARY"
+            echo "APT/RPM/Pacman publishing skipped: set the \`APT_GPG_PRIVATE_KEY\` repository secret to publish signed Linux repositories on GitHub Pages." >> "$GITHUB_STEP_SUMMARY"
           fi
       - name: Configure GitHub Pages
         id: pages
         if: steps.gpg_check.outputs.enabled == 'true'
         uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
-      - name: Build signed APT and RPM repositories
+      - name: Build signed APT, RPM and Pacman repositories
         if: steps.gpg_check.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
           PAGES_BASE_URL: ${{ steps.pages.outputs.base_url }}
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
           APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
@@ -94,10 +96,13 @@ jobs:
           mkdir -p pkg site/apt/pool/main/l/lighter-app \
             site/apt/dists/stable/main/binary-amd64 \
             site/apt/dists/stable/main/binary-arm64 \
-            site/rpm
+            site/rpm \
+            site/arch/x86_64 \
+            site/arch/aarch64
 
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir pkg \
-            -p "lighter-app_*.deb" -p "lighter-app-*.rpm"
+            -p "lighter-app_*.deb" -p "lighter-app-*.rpm" \
+            -p "lighter-*-linux-x86_64.tar.xz" -p "lighter-*-linux-aarch64.tar.xz"
 
           GNUPGHOME="$RUNNER_TEMP/gnupg"
           export GNUPGHOME
@@ -175,6 +180,45 @@ jobs:
           gpgkey=${base_url}/rpm/RPM-GPG-KEY-lighter
           EOF
 
+          gpg --armor --export "$key_id" > site/arch/lighter.gpg
+          printf '%s\n' "$key_id" > site/arch/key-fingerprint.txt
+          for arch in x86_64 aarch64; do
+            arch_dir="$RUNNER_TEMP/arch-$arch"
+            rm -rf "$arch_dir"
+            mkdir -p "$arch_dir"
+            cp packaging/arch/PKGBUILD-bin "$arch_dir/PKGBUILD"
+            sed -i "s/^pkgver=.*/pkgver=${VERSION}/" "$arch_dir/PKGBUILD"
+            sed -i "s/^pkgrel=.*/pkgrel=1/" "$arch_dir/PKGBUILD"
+            sed -i "s|^source_x86_64=.*|source_x86_64=('lighter-${VERSION}-linux-x86_64.tar.xz')|" "$arch_dir/PKGBUILD"
+            sed -i "s|^source_aarch64=.*|source_aarch64=('lighter-${VERSION}-linux-aarch64.tar.xz')|" "$arch_dir/PKGBUILD"
+            cp "pkg/lighter-${VERSION}-linux-${arch}.tar.xz" "$arch_dir/"
+            cat > "$arch_dir/build-pkg.sh" <<'ARCHSCRIPT'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          useradd -m b
+          chown -R b:b /build
+          cp /etc/makepkg.conf /tmp/makepkg.conf
+          sed -i "s/^CARCH=.*/CARCH=\"${TARGET_ARCH}\"/" /tmp/makepkg.conf
+          su b -c 'cd /build && makepkg --config /tmp/makepkg.conf --nodeps --skipchecksums --ignorearch'
+          ARCHSCRIPT
+            chmod 755 "$arch_dir/build-pkg.sh"
+            chmod 777 "$arch_dir"
+            docker run --rm -e "TARGET_ARCH=${arch}" -v "$arch_dir:/build" -w /build archlinux:base-devel /build/build-pkg.sh
+            cp "$arch_dir"/lighter-app-bin-*.pkg.tar.zst "site/arch/${arch}/"
+            for pkg_file in "site/arch/${arch}"/*.pkg.tar.zst; do
+              "${gpg_sign[@]}" --detach-sign -u "$key_id" -o "${pkg_file}.sig" "$pkg_file"
+            done
+            docker run --rm -v "$PWD/site/arch/${arch}:/repo" archlinux:base-devel \
+              bash -c 'repo-add /repo/lighter.db.tar.gz /repo/*.pkg.tar.zst'
+            "${gpg_sign[@]}" --detach-sign -u "$key_id" -o "site/arch/${arch}/lighter.db.tar.gz.sig" "site/arch/${arch}/lighter.db.tar.gz"
+            "${gpg_sign[@]}" --detach-sign -u "$key_id" -o "site/arch/${arch}/lighter.files.tar.gz.sig" "site/arch/${arch}/lighter.files.tar.gz"
+            rm -f "site/arch/${arch}/lighter.db" "site/arch/${arch}/lighter.files"
+            cp "site/arch/${arch}/lighter.db.tar.gz" "site/arch/${arch}/lighter.db"
+            cp "site/arch/${arch}/lighter.db.tar.gz.sig" "site/arch/${arch}/lighter.db.sig"
+            cp "site/arch/${arch}/lighter.files.tar.gz" "site/arch/${arch}/lighter.files"
+            cp "site/arch/${arch}/lighter.files.tar.gz.sig" "site/arch/${arch}/lighter.files.sig"
+          done
+
           cat > site/index.html <<EOF
           <!doctype html>
           <meta charset="utf-8">
@@ -202,10 +246,14 @@ jobs:
           persist-credentials: false
       - id: aur_check
         env:
+          AUR_PUBLISH_ENABLED: ${{ vars.AUR_PUBLISH_ENABLED }}
           AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
         run: |
-          if [ -n "$AUR_SSH_PRIVATE_KEY" ]; then
+          if [ "${AUR_PUBLISH_ENABLED:-false}" = "true" ] && [ -n "$AUR_SSH_PRIVATE_KEY" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [ "${AUR_PUBLISH_ENABLED:-false}" != "true" ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "AUR publishing is paused while new AUR account registration is closed. Signed Arch packages are published via GitHub Pages (\`site/arch/\`) instead. Set repository variable \`AUR_PUBLISH_ENABLED=true\` to re-enable AUR pushes." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "AUR publishing skipped: set \`AUR_SSH_PRIVATE_KEY\` in repository secrets to push \`lighter-app\` and \`lighter-app-bin\` to the AUR." >> "$GITHUB_STEP_SUMMARY"

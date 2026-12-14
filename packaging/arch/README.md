@@ -9,17 +9,21 @@ Two `PKGBUILD` recipes live here:
 
 Both recipes name the package `lighter-app` (providing and conflicting with `lighter`) and install the CLI, desktop app, sandboxed workers, GNOME Files extension, and desktop/file-manager integrations into `/usr/lib/lighter/` with symlinks in `/usr/bin/`.
 
-## AUR installation
+## Signed Pacman repository (recommended)
 
-When published to the Arch User Repository, install either package with your AUR helper:
+Add the signed GitHub Pages repository once to install with `pacman` and receive automatic updates via `pacman -Syu`:
 
 ```sh
-yay -S lighter-app       # slim source build using system ffmpeg + qpdf
-# or
-yay -S lighter-app-bin   # prebuilt self-contained bundle
+curl -fsSL https://blog.ahmadz.ai/Lighter/arch/lighter.gpg | sudo pacman-key --add -
+sudo pacman-key --lsign-key "$(curl -fsSL https://blog.ahmadz.ai/Lighter/arch/key-fingerprint.txt)"
+printf '\n[lighter]\nSigLevel = Required DatabaseRequired\nServer = https://blog.ahmadz.ai/Lighter/arch/$arch\n' | sudo tee -a /etc/pacman.conf >/dev/null
+sudo pacman -Sy lighter-app
 ```
 
-New releases are pushed automatically via `.github/workflows/publish-packages.yml` when `AUR_SSH_PRIVATE_KEY` is configured.
+(Or run the one-line installer `scripts/install.sh`, which configures this automatically.)
+
+> [!NOTE]
+> Automated AUR pushes in `.github/workflows/publish-packages.yml` are paused while new AUR account registration is closed. Once registration reopens and the public key is added to your AUR profile, set repository variable `AUR_PUBLISH_ENABLED=true` on GitHub to push `lighter-app` and `lighter-app-bin` automatically (`yay -S lighter-app`).
 
 ## Build and install locally
 

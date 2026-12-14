@@ -47,7 +47,7 @@ To upgrade, quit and replace the app or extract the new tarball to a new folder.
 curl -fsSL https://raw.githubusercontent.com/416rehman/Lighter/main/scripts/install.sh | sh
 ```
 
-When the signed APT or RPM repository on GitHub Pages is active, the script configures it automatically so future updates come through `sudo apt upgrade` or `sudo dnf upgrade`. Otherwise it downloads and verifies the `.deb` or `.rpm` from [GitHub Releases](https://github.com/416rehman/Lighter/releases/latest). Pass `--user` for a rootless home installation under `~/.local/lib/lighter`, or `--appimage` to install the AppImage into `~/.local/bin`.
+When the signed APT, RPM, or Arch Pacman repository on GitHub Pages is active, the script configures it automatically so future updates come through `sudo apt upgrade`, `sudo dnf upgrade`, or `sudo pacman -Syu`. Otherwise it downloads and verifies the package from [GitHub Releases](https://github.com/416rehman/Lighter/releases/latest). Pass `--user` for a rootless home installation under `~/.local/lib/lighter`, or `--appimage` to install the AppImage into `~/.local/bin`.
 
 ### Signed APT / DNF repositories & native packages (Debian, Ubuntu, Fedora, RHEL, openSUSE)
 
@@ -75,9 +75,17 @@ sudo dnf install --disablerepo='*' --setopt=install_weak_deps=False ./lighter-ap
 sudo zypper --no-refresh install --allow-unsigned-rpm ./lighter-app-1.0.0-1.x86_64.rpm
 ```
 
-### Arch Linux (slim `system-codecs` or prebuilt)
+### Arch Linux (signed Pacman repo or slim `system-codecs` build)
 
-Two `PKGBUILD` recipes live in [`packaging/arch/`](../packaging/arch/README.md):
+Install via the signed GitHub Pages Pacman repository (automated on release), or build locally from [`packaging/arch/`](../packaging/arch/README.md):
+
+```sh
+# Signed Pacman repository (precompiled package, updates with pacman -Syu)
+curl -fsSL https://blog.ahmadz.ai/Lighter/arch/lighter.gpg | sudo pacman-key --add -
+sudo pacman-key --lsign-key "$(curl -fsSL https://blog.ahmadz.ai/Lighter/arch/key-fingerprint.txt)"
+printf '\n[lighter]\nSigLevel = Required DatabaseRequired\nServer = https://blog.ahmadz.ai/Lighter/arch/$arch\n' | sudo tee -a /etc/pacman.conf >/dev/null
+sudo pacman -Sy lighter-app
+```
 
 - **`PKGBUILD` (`lighter-app`, slim)**: Builds from source with `--features system-codecs`, using your system `ffmpeg` and `qpdf` packages instead of bundling a 336 MB FFmpeg copy.
 - **`PKGBUILD-bin` (`lighter-app-bin`, self-contained)**: Repackages the prebuilt offline tarball.

@@ -41,10 +41,10 @@
 | **macOS** | [Download for Mac (.dmg)](https://github.com/416rehman/Lighter/releases/latest) | `brew install --cask 416rehman/tap/lighter` |
 | **Linux** | [Download `.deb`, `.rpm`, or `.AppImage`](https://github.com/416rehman/Lighter/releases/latest) | `curl -fsSL https://raw.githubusercontent.com/416rehman/Lighter/main/scripts/install.sh \| sh` |
 
-The quick Linux command sets up signed APT or DNF updates when available, or downloads and verifies the right package for Debian, Ubuntu, Fedora, openSUSE, or Arch.
+The quick Linux command sets up signed APT, DNF, or Arch Pacman updates when available, or downloads and verifies the right package for your distro.
 
 <details>
-<summary><strong>More package managers (APT, DNF, AUR, Scoop)</strong></summary>
+<summary><strong>More package managers (APT, DNF, Arch Pacman, Scoop)</strong></summary>
 
 ```sh
 # Debian / Ubuntu (signed APT repo for automatic apt upgrade)
@@ -56,10 +56,11 @@ sudo apt update && sudo apt install -y lighter-app
 sudo dnf config-manager addrepo --from-repofile=https://blog.ahmadz.ai/Lighter/rpm/lighter-app.repo
 sudo dnf install -y lighter-app
 
-# Arch Linux (AUR)
-yay -S lighter-app        # slim build using system codecs
-# or
-yay -S lighter-app-bin    # standalone prebuilt bundle
+# Arch Linux (signed Pacman repo)
+curl -fsSL https://blog.ahmadz.ai/Lighter/arch/lighter.gpg | sudo pacman-key --add -
+sudo pacman-key --lsign-key "$(curl -fsSL https://blog.ahmadz.ai/Lighter/arch/key-fingerprint.txt)"
+printf '\n[lighter]\nSigLevel = Required DatabaseRequired\nServer = https://blog.ahmadz.ai/Lighter/arch/$arch\n' | sudo tee -a /etc/pacman.conf >/dev/null
+sudo pacman -Sy lighter-app
 ```
 
 ```powershell
