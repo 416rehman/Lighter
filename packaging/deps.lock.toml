@@ -238,7 +238,7 @@ version = "12.4.3"
 url = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3-msvc-arm64.zip"
 sha256 = "b3dbb3a1e478b3cecdb9d0b35fefc5477e06eb3aeeede91443998c6885dc39b6"
 strip = "qpdf-12.4.3-msvc-arm64/"
-files = ["bin/qpdf.exe", "bin/*.dll"]
+files = ["bin/qpdf.exe", "bin/qpdf30.dll", "bin/concrt140.dll", "bin/msvcp140*.dll", "bin/vcruntime140.dll"]
 license = "Apache-2.0"
 source = "https://github.com/qpdf/qpdf/releases/download/v12.4.3/qpdf-12.4.3.tar.gz"
 
@@ -263,7 +263,7 @@ source = "https://github.com/madler/zlib"
 name = "Microsoft Visual C++ runtime"
 version = "14"
 license = "LicenseRef-Microsoft-Visual-Studio-Distributable-Code"
-files = ["bin/concrt140.dll", "bin/msvcp140*.dll", "bin/vcruntime140*.dll"]
+files = ["bin/concrt140.dll", "bin/msvcp140*.dll", "bin/vcruntime140.dll"]
 notice = "Redistributed as Distributable Code under the Microsoft Visual Studio license terms (https://visualstudio.microsoft.com/license-terms/)."
 source = "https://visualstudio.microsoft.com/license-terms/"
 

@@ -25,7 +25,11 @@ docker run --rm -i -v "$PWD:/src:ro" -w /src \
     -e GITHUB_REPOSITORY_OWNER_ID -e GITHUB_REPOSITORY_OWNER \
     -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_INCREMENTAL=0 -e TARGET="$target" \
     -e BUILDER="$(id -u):$(id -g)" "$image" bash -seu <<'CONTAINER'
-dnf install -y rpm-build
+if ! dnf install -y rpm-build; then
+    sed -i -E 's|^mirrorlist=|#mirrorlist=|; s|^#[[:space:]]*baseurl=|baseurl=|' /etc/yum.repos.d/almalinux*.repo
+    dnf clean all
+    dnf --refresh install -y rpm-build
+fi
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
 source "$HOME/.cargo/env"
 cargo fetch --locked

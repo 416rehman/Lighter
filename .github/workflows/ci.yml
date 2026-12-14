@@ -45,6 +45,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: 'true'
+          cache-workspace-crates: 'true'
       - name: Check dependency recipes and per-executable licenses
         run: |
           cargo run --locked -p xtask -- --locked deps plan
@@ -73,10 +74,10 @@ jobs:
       - run: node --test --test-concurrency=2 crates/lighter-server/web/test/*.test.mjs
       - run: node crates/lighter-server/web/test/probe/settings.mjs
 
-  windows:
-    name: Windows x64 · workers and workspace tests
+  windows-core:
+    name: Windows x64 · core and codec tests
     runs-on: windows-2025
-    timeout-minutes: 300
+    timeout-minutes: 180
     env:
       TARGET: x86_64-pc-windows-msvc
       LIGHTER_DEPS_CACHE: '${{ github.workspace }}\target\ci-deps'
@@ -94,6 +95,54 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: 'true'
+          cache-workspace-crates: 'true'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/ci-deps
+          key: ci-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packaging/deps.lock.toml') }}
+      - name: Prepare and verify the locked Windows tools
+        run: |
+          cargo run --locked -p xtask -- --locked fetch-deps --target "$TARGET"
+          cargo run --locked -p xtask -- --locked fetch-deps --target "$TARGET" --offline
+          nasm="target/lighter-build-tools/$TARGET/nasm"
+          "$nasm/nasm.exe" -v
+          cygpath -aw "$nasm" >> "$GITHUB_PATH"
+          tools="target/lighter-tools/$TARGET"
+          "$tools/ffmpeg/ffmpeg.exe" -version
+          "$tools/ffmpeg/ffprobe.exe" -version
+          "$tools/qpdf/qpdf.exe" --version
+      - name: Build each worker with its own engine features
+        run: |
+          mkdir -p target/test-workers
+          for worker in lighter-worker lighter-worker-gpl; do
+            cargo build --locked -p "$worker"
+            cp "target/debug/$worker.exe" "target/test-workers/$worker.exe"
+          done
+      - name: Test core, codecs, workers, server and xtask
+        run: cargo test --locked --no-fail-fast -p lighter-plugin-sdk -p lighter-core -p lighter-registry -p lighter-ipc -p codec-images -p codec-video -p codec-docs -p codec-audio -p codec-misc -p lighter-worker -p lighter-worker-gpl -p lighter-server -p xtask
+
+  windows-app:
+    name: Windows x64 · app, CLI and Explorer tests
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      TARGET: x86_64-pc-windows-msvc
+      LIGHTER_DEPS_CACHE: '${{ github.workspace }}\target\ci-deps'
+      LIGHTER_TOOLS_DIR: '${{ github.workspace }}\target\lighter-tools\x86_64-pc-windows-msvc'
+      LIGHTER_WORKER_DIR: '${{ github.workspace }}\target\test-workers'
+      LIGHTER_REQUIRE_TOOLS: '1'
+    steps:
+      - name: Preserve fixture bytes and support deep native build paths
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: 'true'
+          cache-workspace-crates: 'true'
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: target/ci-deps
@@ -118,8 +167,8 @@ jobs:
             cargo build --locked -p "$worker"
             cp "target/debug/$worker.exe" "target/test-workers/$worker.exe"
           done
-      - name: Test the full workspace with real workers, FFmpeg and qpdf
-        run: cargo test --locked --workspace --no-fail-fast
+      - name: Test desktop UI, CLI and Explorer integration
+        run: cargo test --locked --no-fail-fast -p lighter-ui -p lighter-cli -p lighter-shell-win
       - name: Test interactive clipboard and drag on an isolated desktop
         if: github.event_name == 'workflow_dispatch' && inputs.interactive
         run: cargo test --locked -p lighter-ui --lib platform::transfer::win::tests -- --ignored --test-threads=1
@@ -257,7 +306,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    needs: [lint, web, windows, package-windows, package-macos, package-linux]
+    needs: [lint, web, windows-core, windows-app, package-windows, package-macos, package-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 180
