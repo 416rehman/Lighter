@@ -1,9 +1,9 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lighter-logo-dark.svg" />
-  <source media="(prefers-color-scheme: light)" srcset="docs/brand/lighter-logo-light.svg" />
-  <img src="docs/brand/lighter-logo-light.svg" alt="Lighter" height="64" />
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/lighter-logo-light.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/brand/lighter-logo-dark.svg" />
+  <img src="docs/brand/lighter-logo-dark.svg" alt="Lighter" height="64" />
 </picture>
 
 <p><strong>A lightweight app that makes your files smaller in one click. Simple, private, and stays out of your way.</strong></p>

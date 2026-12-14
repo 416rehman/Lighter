@@ -357,16 +357,164 @@ jobs:
     steps:
       - id: winget_check
         env:
+          GH_TOKEN: ${{ github.token }}
           WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: |
-          if [ -n "$WINGET_TOKEN" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
+          if [ -z "$WINGET_TOKEN" ]; then
             echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
             echo "Winget publishing skipped: set \`WINGET_TOKEN\` in repository secrets to submit \`416rehman.Lighter\` to winget-pkgs." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
-      - name: Submit to winget-pkgs
-        if: steps.winget_check.outputs.enabled == 'true'
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+          if gh api "repos/microsoft/winget-pkgs/contents/manifests/4/416rehman/Lighter" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Submit initial manifest PR to winget-pkgs
+        if: steps.winget_check.outputs.enabled == 'true' && steps.winget_check.outputs.exists == 'false'
+        env:
+          RELEASE_GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          TAG: ${{ needs.resolve.outputs.tag }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+        run: |
+          owner="${GITHUB_REPOSITORY_OWNER}"
+          branch="416rehman.Lighter-${VERSION}"
+          existing_pr=$(gh pr list --repo microsoft/winget-pkgs --head "${owner}:${branch}" --state open --json url --jq '.[0].url // empty')
+          if [ -n "$existing_pr" ]; then
+            echo "Winget PR already open: $existing_pr" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          sudo apt-get update
+          sudo apt-get install -y msitools
+
+          mkdir -p "$RUNNER_TEMP/msi"
+          GH_TOKEN="$RELEASE_GH_TOKEN" gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/msi" \
+            -p SHA256SUMS -p "Lighter-${VERSION}-x64.msi" -p "Lighter-${VERSION}-arm64.msi"
+
+          x64_sha=$(awk -v f="Lighter-${VERSION}-x64.msi" '{name=$2; sub(/^\*/, "", name); if (name==f) {print toupper($1); exit}}' "$RUNNER_TEMP/msi/SHA256SUMS")
+          arm_sha=$(awk -v f="Lighter-${VERSION}-arm64.msi" '{name=$2; sub(/^\*/, "", name); if (name==f) {print toupper($1); exit}}' "$RUNNER_TEMP/msi/SHA256SUMS")
+          x64_code=$(msiinfo export "$RUNNER_TEMP/msi/Lighter-${VERSION}-x64.msi" Property | awk -F'\t' '$1=="ProductCode" {print $2; exit}' | tr -d '\r')
+          arm_code=$(msiinfo export "$RUNNER_TEMP/msi/Lighter-${VERSION}-arm64.msi" Property | awk -F'\t' '$1=="ProductCode" {print $2; exit}' | tr -d '\r')
+          test -n "$x64_sha" && test -n "$arm_sha" && test -n "$x64_code" && test -n "$arm_code"
+
+          gh repo sync "${owner}/winget-pkgs" --branch master || true
+          pkgs_dir="$RUNNER_TEMP/winget-pkgs"
+          git clone --depth=1 --branch master "https://x-access-token:${WINGET_TOKEN}@github.com/${owner}/winget-pkgs.git" "$pkgs_dir"
+          cd "$pkgs_dir"
+          git checkout -B "$branch"
+
+          manifest_dir="manifests/4/416rehman/Lighter/${VERSION}"
+          mkdir -p "$manifest_dir"
+          export MANIFEST_DIR="$manifest_dir" VERSION TAG REPO="$GITHUB_REPOSITORY" \
+            X64_SHA="$x64_sha" ARM_SHA="$arm_sha" X64_CODE="$x64_code" ARM_CODE="$arm_code"
+
+          python3 - <<'PY'
+          import datetime, os, pathlib
+
+          ver = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          repo = os.environ["REPO"]
+          out = pathlib.Path(os.environ["MANIFEST_DIR"])
+          today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+
+          (out / "416rehman.Lighter.yaml").write_text(
+              "# yaml-language-server: $schema=https://aka.ms/winget-manifest.version.1.9.0.schema.json\n\n"
+              "PackageIdentifier: 416rehman.Lighter\n"
+              f"PackageVersion: {ver}\n"
+              "DefaultLocale: en-US\n"
+              "ManifestType: version\n"
+              "ManifestVersion: 1.9.0\n",
+              encoding="utf-8",
+          )
+
+          (out / "416rehman.Lighter.locale.en-US.yaml").write_text(
+              "# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json\n\n"
+              "PackageIdentifier: 416rehman.Lighter\n"
+              f"PackageVersion: {ver}\n"
+              "PackageLocale: en-US\n"
+              "Publisher: The Lighter Authors\n"
+              f"PublisherUrl: https://github.com/{repo}\n"
+              f"PublisherSupportUrl: https://github.com/{repo}/issues\n"
+              "PackageName: Lighter\n"
+              f"PackageUrl: https://github.com/{repo}\n"
+              "License: MIT OR Apache-2.0\n"
+              f"LicenseUrl: https://github.com/{repo}/blob/{tag}/LICENSE-APACHE\n"
+              "ShortDescription: Lightweight offline compression, format conversion, trimming, and PDF page tools for 136 file types.\n"
+              "Tags:\n"
+              "- compression\n"
+              "- image-compression\n"
+              "- video-compression\n"
+              "- pdf\n"
+              "- converter\n"
+              "ManifestType: defaultLocale\n"
+              "ManifestVersion: 1.9.0\n",
+              encoding="utf-8",
+          )
+
+          def installer_entry(arch, scope, url, sha, code):
+              lines = [
+                  f"- Architecture: {arch}",
+                  f"  Scope: {scope}",
+                  f"  InstallerUrl: {url}",
+                  f"  InstallerSha256: {sha}",
+              ]
+              if scope == "machine":
+                  lines.extend(["  InstallerSwitches:", "    Custom: ALLUSERS=1"])
+              lines.extend([
+                  f"  ProductCode: '{code}'",
+                  "  AppsAndFeaturesEntries:",
+                  "  - DisplayName: Lighter",
+                  "    Publisher: The Lighter Authors",
+                  f"    DisplayVersion: {ver}",
+                  f"    ProductCode: '{code}'",
+                  "    UpgradeCode: '{5FFBB46D-C30A-4AA0-87B6-5C54556033DE}'",
+              ])
+              return "\n".join(lines)
+
+          x64_url = f"https://github.com/{repo}/releases/download/{tag}/Lighter-{ver}-x64.msi"
+          arm_url = f"https://github.com/{repo}/releases/download/{tag}/Lighter-{ver}-arm64.msi"
+          installers = "\n".join([
+              installer_entry("x64", "user", x64_url, os.environ["X64_SHA"], os.environ["X64_CODE"]),
+              installer_entry("x64", "machine", x64_url, os.environ["X64_SHA"], os.environ["X64_CODE"]),
+              installer_entry("arm64", "user", arm_url, os.environ["ARM_SHA"], os.environ["ARM_CODE"]),
+              installer_entry("arm64", "machine", arm_url, os.environ["ARM_SHA"], os.environ["ARM_CODE"]),
+          ])
+
+          (out / "416rehman.Lighter.installer.yaml").write_text(
+              "# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.9.0.schema.json\n\n"
+              "PackageIdentifier: 416rehman.Lighter\n"
+              f"PackageVersion: {ver}\n"
+              "InstallerLocale: en-US\n"
+              "MinimumOSVersion: 10.0.17763.0\n"
+              "InstallerType: wix\n"
+              "UpgradeBehavior: install\n"
+              "Commands:\n"
+              "- lighter\n"
+              f"ReleaseDate: {today}\n"
+              "Installers:\n"
+              f"{installers}\n"
+              "ManifestType: installer\n"
+              "ManifestVersion: 1.9.0\n",
+              encoding="utf-8",
+          )
+          PY
+
+          git config user.name "${owner}"
+          git config user.email "${owner}@users.noreply.github.com"
+          git add "$manifest_dir"
+          git commit -m "New package: 416rehman.Lighter version ${VERSION}"
+          git push --force origin "$branch"
+          pr_url=$(gh pr create --repo microsoft/winget-pkgs --base master --head "${owner}:${branch}" \
+            --title "New package: 416rehman.Lighter version ${VERSION}" \
+            --body "Initial Winget package submission for [Lighter ${VERSION}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}).")
+          echo "Opened initial Winget PR: $pr_url" >> "$GITHUB_STEP_SUMMARY"
+      - name: Update existing manifest in winget-pkgs
+        if: steps.winget_check.outputs.enabled == 'true' && steps.winget_check.outputs.exists == 'true'
         uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
         with:
           identifier: 416rehman.Lighter
