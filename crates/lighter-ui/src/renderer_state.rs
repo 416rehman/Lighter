@@ -6,6 +6,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -66,17 +67,55 @@ fn unavailable(message: &str) -> RenderError {
     RenderError::NoAdapter(message.into())
 }
 
+fn backend_from_identity(id: &str) -> Option<wgpu::Backends> {
+    if id.starts_with("Vulkan ") {
+        Some(wgpu::Backends::VULKAN)
+    } else if id.starts_with("Gl ") {
+        Some(wgpu::Backends::GL)
+    } else if id.starts_with("Dx12 ") {
+        Some(wgpu::Backends::DX12)
+    } else if id.starts_with("Metal ") {
+        Some(wgpu::Backends::METAL)
+    } else {
+        None
+    }
+}
+
+fn backends_for_eligible(eligible: &[String], allowed: wgpu::Backends) -> wgpu::Backends {
+    let mut selected = wgpu::Backends::empty();
+    for id in eligible {
+        if let Some(backend) = backend_from_identity(id) {
+            selected |= backend;
+        }
+    }
+    let matched = selected & allowed;
+    if matched.is_empty() { allowed } else { matched }
+}
+
+fn finalize_probe_reports(reports: &mut Vec<Report>, success: bool) {
+    if !success
+        && let Some(report) = reports.last_mut()
+        && report.detail == "opening"
+    {
+        report.passed = false;
+        report.detail = "probe process stopped".into();
+    }
+    reports.retain(|report| report.detail != "opening");
+}
+
 pub(crate) fn headless() -> Result<GpuContext, RenderError> {
     let mode = Mode::selected();
     if mode == Mode::Cpu {
         return Err(unavailable("LIGHTER_RENDERER=cpu"));
     }
-    let (instance, adapters) = GpuContext::candidates(None);
-    for adapter in adapters {
-        if mode.accepts(software(&adapter.get_info()), true) {
-            match GpuContext::from_adapter(instance.clone(), adapter) {
-                Ok(gpu) => return Ok(gpu),
-                Err(error) => tracing::warn!(%error,"skipping incompatible adapter"),
+    for stage in GpuContext::backend_stages(GpuContext::allowed_backends()) {
+        let (instance, adapters) = GpuContext::candidates_for(None, stage);
+        for adapter in adapters {
+            if mode.accepts(software(&adapter.get_info()), true) {
+                match GpuContext::from_adapter(instance.clone(), adapter) {
+                    Ok(gpu) => return Ok(gpu),
+                    Err(error) => tracing::warn!(%error, "skipping incompatible adapter"),
+                }
             }
         }
     }
@@ -163,30 +202,41 @@ pub fn gpu_probe() -> anyhow::Result<()> {
     if mode == Mode::Cpu {
         return Ok(());
     }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    let display = winit::event_loop::EventLoop::new().ok().map(|l| l.owned_display_handle());
-    #[cfg(any(windows, target_os = "macos"))]
-    let display = None;
-    let (instance, adapters) = GpuContext::candidates(display);
-    let mut out = std::io::stdout().lock();
-    for adapter in adapters {
-        let info = adapter.get_info();
-        let mut report = Report { adapter: identity(&info), passed: false, detail: "opening".into() };
-        if !mode.accepts(software(&info), false) {
-            report.detail = "excluded by renderer policy".into();
+    for stage in GpuContext::backend_stages(GpuContext::allowed_backends()) {
+        #[cfg(all(unix, not(target_os = "macos")))]
+        let display = if stage.intersects(wgpu::Backends::GL) {
+            winit::event_loop::EventLoop::new().ok().map(|l| l.owned_display_handle())
         } else {
+            None
+        };
+        #[cfg(not(all(unix, not(target_os = "macos"))))]
+        let display = None;
+        let (instance, adapters) = GpuContext::candidates_for(display, stage);
+        for adapter in adapters {
+            let info = adapter.get_info();
+            let mut report = Report { adapter: identity(&info), passed: false, detail: "opening".into() };
+            if !mode.accepts(software(&info), false) {
+                report.detail = "excluded by renderer policy".into();
+            } else {
+                let mut out = std::io::stdout().lock();
+                writeln!(out, "{}", serde_json::to_string(&report)?)?;
+                out.flush()?;
+                drop(out);
+                match GpuContext::from_adapter(instance.clone(), adapter).and_then(|gpu| check_adapter(&gpu)) {
+                    Ok(max) => {
+                        report.passed = true;
+                        report.detail = format!("maximum channel difference {max}");
+                    }
+                    Err(error) => report.detail = error.to_string(),
+                }
+            }
+            let mut out = std::io::stdout().lock();
             writeln!(out, "{}", serde_json::to_string(&report)?)?;
             out.flush()?;
-            match GpuContext::from_adapter(instance.clone(), adapter).and_then(|gpu| check_adapter(&gpu)) {
-                Ok(max) => {
-                    report.passed = true;
-                    report.detail = format!("maximum channel difference {max}");
-                }
-                Err(error) => report.detail = error.to_string(),
+            if report.passed {
+                return Ok(());
             }
         }
-        writeln!(out, "{}", serde_json::to_string(&report)?)?;
-        out.flush()?;
     }
     Ok(())
 }
@@ -194,6 +244,9 @@ pub fn gpu_probe() -> anyhow::Result<()> {
 fn probe() -> std::io::Result<Vec<Report>> {
     let mut command = Command::new(std::env::current_exe()?);
     command.arg("--gpu-probe").stdout(Stdio::piped()).stdin(Stdio::null());
+    if std::env::var_os("LIGHTER_LOG").is_none() {
+        command.stderr(Stdio::null());
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -201,33 +254,53 @@ fn probe() -> std::io::Result<Vec<Report>> {
     }
     let mut child = command.spawn()?;
     let stream = child.stdout.take().expect("piped output");
-    let reader = std::thread::spawn(move || {
-        BufReader::new(stream)
-            .lines()
-            .map_while(Result::ok)
-            .filter_map(|line| serde_json::from_str::<Report>(&line).ok())
-            .collect::<Vec<_>>()
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stream).lines().map_while(Result::ok) {
+            if let Ok(report) = serde_json::from_str::<Report>(&line)
+                && tx.send(report).is_err()
+            {
+                break;
+            }
+        }
     });
     let deadline = Instant::now() + Duration::from_secs(10);
+    let mut reports = Vec::new();
     let status = loop {
+        while let Ok(report) = rx.try_recv() {
+            reports.push(report);
+        }
         match child.try_wait() {
-            Ok(Some(status)) => break status,
+            Ok(Some(status)) => break Some(status),
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(15)),
             _ => {
                 let _ = child.kill();
-                break child.wait()?;
+                let reap_deadline = Instant::now() + Duration::from_millis(500);
+                break loop {
+                    match child.try_wait() {
+                        Ok(Some(status)) => break Some(status),
+                        Ok(None) if Instant::now() < reap_deadline => std::thread::sleep(Duration::from_millis(15)),
+                        _ => break None,
+                    }
+                };
             }
         }
     };
-    let mut reports = reader.join().unwrap_or_default();
-    if !status.success() {
-        tracing::warn!(%status,"GPU probe crashed or timed out");
-        if let Some(report) = reports.last_mut() {
-            report.passed = false;
-            report.detail = "probe process stopped".into();
+    let drain_end = Instant::now() + Duration::from_millis(250);
+    while let Ok(report) = rx.try_recv() {
+        reports.push(report);
+    }
+    while let Some(left) = drain_end.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(report) => reports.push(report),
+            Err(_) => break,
         }
     }
-    reports.retain(|report| report.detail != "opening");
+    let success = status.is_some_and(|s| s.success());
+    if !success {
+        tracing::warn!(?status, "GPU probe crashed or timed out");
+    }
+    finalize_probe_reports(&mut reports, success);
     Ok(reports)
 }
 
@@ -361,6 +434,8 @@ fn fingerprint() -> Option<String> {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(crate) struct Record {
+    #[serde(default)]
+    version: String,
     fingerprint: String,
     last_ok: Option<String>,
     attempt: Option<(u32, String)>,
@@ -378,12 +453,22 @@ impl Record {
         Self::path().and_then(|p| fs::read(p).ok()).and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
     }
 
+    fn matches_current(&self, fingerprint: &str) -> bool {
+        self.fingerprint == fingerprint && self.version == env!("CARGO_PKG_VERSION")
+    }
+
     fn read(fingerprint: String) -> Self {
-        let mut record = Self::load()
-            .filter(|r| r.fingerprint == fingerprint)
-            .unwrap_or_else(|| Self { fingerprint, ..Default::default() });
-        if let Some((pid, id)) = record.attempt.take()
-            && pid != std::process::id()
+        Self::from_cached(Self::load(), fingerprint, std::process::id())
+    }
+
+    fn from_cached(cached: Option<Self>, fingerprint: String, pid: u32) -> Self {
+        let mut record = cached.filter(|r| r.matches_current(&fingerprint)).unwrap_or_else(|| Self {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            fingerprint,
+            ..Default::default()
+        });
+        if let Some((attempt_pid, id)) = record.attempt.take()
+            && attempt_pid != pid
         {
             record.reject(id, false);
         }
@@ -442,6 +527,7 @@ pub(crate) fn initialize(display: OwnedDisplayHandle) -> Result<Prepared, Render
     if mode == Mode::Cpu {
         return Err(unavailable("forced CPU"));
     }
+    let allowed = GpuContext::allowed_backends();
     let mut eligible = Vec::new();
     let mut state = None;
     if mode == Mode::Auto {
@@ -451,8 +537,10 @@ pub(crate) fn initialize(display: OwnedDisplayHandle) -> Result<Prepared, Render
             return Err(unavailable("no eligible driver for this machine"));
         }
         if let Some(last) = &record.last_ok {
+            tracing::debug!(adapter = %last, "using cached GPU adapter");
             eligible.push(last.clone());
         } else {
+            tracing::debug!("running isolated GPU probe");
             for report in probe().map_err(|e| RenderError::Device(e.to_string()))? {
                 if report.passed && !record.bad.contains(&report.adapter) {
                     eligible.push(report.adapter);
@@ -461,6 +549,7 @@ pub(crate) fn initialize(display: OwnedDisplayHandle) -> Result<Prepared, Render
                     record.reject(report.adapter, true);
                 }
             }
+            tracing::debug!(eligible_count = eligible.len(), "isolated GPU probe finished");
         }
         if eligible.is_empty() {
             record.no_eligible = true;
@@ -473,32 +562,39 @@ pub(crate) fn initialize(display: OwnedDisplayHandle) -> Result<Prepared, Render
     } else if mode == Mode::Gpu
         && let Some(key) = fingerprint()
     {
-        state = Some(Record { fingerprint: key, ..Default::default() });
+        state = Some(Record { version: env!("CARGO_PKG_VERSION").to_owned(), fingerprint: key, ..Default::default() });
     }
-    let (instance, adapters) = GpuContext::candidates(Some(display));
-    for adapter in adapters {
-        let info = adapter.get_info();
-        let id = identity(&info);
-        if !mode.accepts(software(&info), false) || (mode == Mode::Auto && !eligible.contains(&id)) {
-            continue;
-        }
-        if let Some(record) = state.as_mut() {
-            record.attempt = Some((std::process::id(), id.clone()));
-            record.save();
-        }
-        crate::app::mark("gpu_adapter");
-        let opened = GpuContext::from_adapter(instance.clone(), adapter).and_then(|gpu| {
-            crate::app::mark("gpu_device");
-            let renderer = pipelines(&gpu, PREFERRED_FORMAT)?;
-            crate::app::mark("gpu_pipelines");
-            Ok((gpu, renderer))
-        });
-        match opened {
-            Ok((gpu, renderer)) => return Ok(Prepared { gpu, renderer, record: state }),
-            Err(error) => {
-                tracing::warn!(%error,%id,"GPU rejected");
-                if let Some(record) = state.as_mut() {
-                    record.reject(id, false);
+    let target_backends = if mode == Mode::Auto { backends_for_eligible(&eligible, allowed) } else { allowed };
+    let stages = GpuContext::backend_stages(target_backends);
+    tracing::debug!(?mode, ?target_backends, stage_count = stages.len(), "enumerating GPU adapters");
+    for stage in stages {
+        let stage_display = stage.intersects(wgpu::Backends::GL).then(|| display.clone());
+        let (instance, adapters) = GpuContext::candidates_for(stage_display, stage);
+        for adapter in adapters {
+            let info = adapter.get_info();
+            let id = identity(&info);
+            if !mode.accepts(software(&info), false) || (mode == Mode::Auto && !eligible.contains(&id)) {
+                continue;
+            }
+            if let Some(record) = state.as_mut() {
+                record.attempt = Some((std::process::id(), id.clone()));
+                record.save();
+            }
+            tracing::debug!(?stage, adapter = %id, "opening GPU adapter");
+            crate::app::mark("gpu_adapter");
+            let opened = GpuContext::from_adapter(instance.clone(), adapter).and_then(|gpu| {
+                crate::app::mark("gpu_device");
+                let renderer = pipelines(&gpu, PREFERRED_FORMAT)?;
+                crate::app::mark("gpu_pipelines");
+                Ok((gpu, renderer))
+            });
+            match opened {
+                Ok((gpu, renderer)) => return Ok(Prepared { gpu, renderer, record: state }),
+                Err(error) => {
+                    tracing::warn!(%error,%id,"GPU rejected");
+                    if let Some(record) = state.as_mut() {
+                        record.reject(id, false);
+                    }
                 }
             }
         }
@@ -533,5 +629,76 @@ mod tests {
         assert!(state.bad.is_empty());
         state.reject("gpu1".into(), false);
         assert_eq!(state.bad, ["gpu1"]);
+    }
+
+    #[test]
+    fn backends_for_eligible_selects_only_needed_backends() {
+        let linux_all = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+        assert_eq!(
+            backends_for_eligible(&["Vulkan 10de:2684 NVIDIA GeForce".into()], linux_all),
+            wgpu::Backends::VULKAN
+        );
+        assert_eq!(backends_for_eligible(&["Gl 0000:0000 Mesa Iris".into()], linux_all), wgpu::Backends::GL);
+        assert_eq!(
+            backends_for_eligible(&["Vulkan 1002:744c AMD Radeon".into(), "Gl 0000:0000 Mesa".into()], linux_all),
+            linux_all
+        );
+        assert_eq!(backends_for_eligible(&["Unknown".into()], linux_all), linux_all);
+    }
+
+    #[test]
+    fn finalize_probe_reports_marks_interrupted_adapter_without_clobbering_passed() {
+        let mut reports = vec![
+            Report { adapter: "gpu1".into(), passed: false, detail: "opening".into() },
+            Report { adapter: "gpu1".into(), passed: true, detail: "maximum channel difference 0".into() },
+            Report { adapter: "gpu2".into(), passed: false, detail: "opening".into() },
+        ];
+        finalize_probe_reports(&mut reports, false);
+        assert_eq!(reports.len(), 2);
+        assert!(reports[0].passed);
+        assert_eq!(reports[0].detail, "maximum channel difference 0");
+        assert!(!reports[1].passed);
+        assert_eq!(reports[1].detail, "probe process stopped");
+
+        let mut passed_only = vec![
+            Report { adapter: "gpu1".into(), passed: false, detail: "opening".into() },
+            Report { adapter: "gpu1".into(), passed: true, detail: "maximum channel difference 0".into() },
+        ];
+        finalize_probe_reports(&mut passed_only, false);
+        assert_eq!(passed_only.len(), 1);
+        assert!(passed_only[0].passed);
+        assert_eq!(passed_only[0].detail, "maximum channel difference 0");
+    }
+
+    #[test]
+    fn record_with_older_version_does_not_match_current() {
+        let old = Record {
+            version: "1.0.1-old".into(),
+            fingerprint: "fp".into(),
+            last_ok: Some("gpu1".into()),
+            no_eligible: true,
+            ..Default::default()
+        };
+        let fresh = Record::from_cached(Some(old), "fp".into(), 100);
+        assert_eq!(fresh.version, env!("CARGO_PKG_VERSION"));
+        assert!(!fresh.no_eligible);
+        assert!(fresh.last_ok.is_none());
+
+        let legacy: Record = serde_json::from_str(
+            r#"{"fingerprint":"fp","last_ok":null,"attempt":null,"bad":[],"no_eligible":true,"failed":null}"#,
+        )
+        .unwrap();
+        let migrated = Record::from_cached(Some(legacy), "fp".into(), 100);
+        assert_eq!(migrated.version, env!("CARGO_PKG_VERSION"));
+        assert!(!migrated.no_eligible);
+
+        let current = Record {
+            version: env!("CARGO_PKG_VERSION").into(),
+            fingerprint: "fp".into(),
+            last_ok: Some("gpu1".into()),
+            ..Default::default()
+        };
+        let kept = Record::from_cached(Some(current), "fp".into(), 100);
+        assert_eq!(kept.last_ok.as_deref(), Some("gpu1"));
     }
 }

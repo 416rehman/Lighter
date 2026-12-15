@@ -228,6 +228,10 @@ pub fn is_arranged(_window: &Window) -> bool {
 // -------------------------------------------------------------------------------------------
 // CPU frames before the GPU
 
+fn use_full_damage(first_frame: bool, damage: &[PxRect]) -> bool {
+    first_frame || damage.is_empty() || damage.len() > 32
+}
+
 /// Shows CPU frames until the GPU presents: `XPutImage` into the window on X11, a `wl_shm`
 /// buffer attached to its surface on Wayland. Both draw only once the window is mapped (X11)
 /// or configured (Wayland): the first `RedrawRequested`.
@@ -260,14 +264,15 @@ impl FramePresenter {
         self.present_damage(window, frame, &[]);
     }
 
-    pub fn present_damage(&mut self, _window: &Window, frame: &Frame, damage: &[PxRect]) {
+    pub fn present_damage(&mut self, window: &Window, frame: &Frame, damage: &[PxRect]) {
         match self {
             FramePresenter::X11 { x, shown_at } => {
-                if x.put_image(frame, damage) {
+                let rects = if use_full_damage(shown_at.is_none(), damage) { &[][..] } else { damage };
+                if x.put_image(frame, rects) {
                     shown_at.get_or_insert_with(Instant::now);
                 }
             }
-            FramePresenter::Wayland(s) => s.present(frame, damage),
+            FramePresenter::Wayland(s) => s.present(window, frame, damage),
         }
     }
 
@@ -433,7 +438,7 @@ impl ShmSurface {
         Some(ShmSurface { conn, queue, state, surface, buffer: None, configured: false, shown_at: None })
     }
 
-    fn present(&mut self, frame: &Frame, damage: &[PxRect]) {
+    fn present(&mut self, window: &Window, frame: &Frame, damage: &[PxRect]) {
         let (w, h) = (frame.width as i32, frame.height as i32);
         if !self.configured || w <= 0 || h <= 0 {
             return;
@@ -455,13 +460,16 @@ impl ShmSurface {
         self.surface.attach(Some(&buffer), 0, 0);
         if self.surface.version() < 4 {
             self.surface.damage(0, 0, i32::MAX, i32::MAX);
-        } else if damage.is_empty() || damage.len() > 32 {
+        } else if use_full_damage(self.shown_at.is_none(), damage) {
             self.surface.damage_buffer(0, 0, w, h);
         } else {
             for r in damage {
                 self.surface.damage_buffer(r.x0, r.y0, r.x1 - r.x0, r.y1 - r.y0);
             }
         }
+        // Request the frame callback only when a commit follows immediately;
+        // an uncommitted wl_surface.frame leaves winit suppressing RedrawRequested.
+        window.pre_present_notify();
         self.surface.commit();
         self.shown_at.get_or_insert_with(Instant::now);
         if let Some((old_pool, old_buffer)) = self.buffer.replace((pool, buffer)) {
@@ -542,5 +550,15 @@ mod tests {
         let work = DesktopRect::new(0.0, 32.0, 4480.0, 1408.0);
         assert_eq!(intersect(left, work), DesktopRect::new(0.0, 32.0, 1920.0, 1048.0));
         assert_eq!(intersect(right, work), DesktopRect::new(1920.0, 32.0, 2560.0, 1408.0));
+    }
+
+    #[test]
+    fn full_damage_is_used_for_first_frame_empty_or_many_rects() {
+        let one = [PxRect { x0: 0, y0: 0, x1: 10, y1: 10 }];
+        assert!(use_full_damage(true, &one));
+        assert!(!use_full_damage(false, &one));
+        assert!(use_full_damage(false, &[]));
+        let many = vec![one[0]; 33];
+        assert!(use_full_damage(false, &many));
     }
 }

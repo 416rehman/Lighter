@@ -245,6 +245,20 @@ impl Probe {
 
 type GpuInit = mpsc::Receiver<GpuResult>;
 
+enum GpuPoll {
+    Pending(GpuInit),
+    Ready(Result<Box<Prepared>, String>),
+}
+
+fn poll_gpu_init(rx: GpuInit) -> GpuPoll {
+    match rx.try_recv() {
+        Ok(Ok(prepared)) => GpuPoll::Ready(Ok(Box::new(prepared))),
+        Ok(Err(err)) => GpuPoll::Ready(Err(err.to_string())),
+        Err(mpsc::TryRecvError::Empty) => GpuPoll::Pending(rx),
+        Err(mpsc::TryRecvError::Disconnected) => GpuPoll::Ready(Err("GPU thread stopped".to_string())),
+    }
+}
+
 const A11Y_INTERVAL: Duration = Duration::from_millis(250);
 /// Back-off before asking a busy or hidden swapchain for another image.
 const SURFACE_RETRY: Duration = Duration::from_millis(100);
@@ -647,9 +661,8 @@ impl App {
         mark("window_visible");
         self.visible_at = platform::since_process_start();
         self.note_first_pixels();
-        // The first frame is up: device creation overlaps the activation below.
+        // The first frame is up: show any launch paths, bind transfers, then overlap GPU init with activation.
         self.startup = None;
-        self.start_gpu(event_loop);
         if let Some(ui) = self.ui.as_mut()
             && !self.open_paths.is_empty()
         {
@@ -661,6 +674,7 @@ impl App {
         self.placement_monitor = platform::window_monitor(&window);
         self.after_show(&window);
         self.transfer = Some(Transfer::new(&window));
+        self.start_gpu(event_loop);
         #[cfg(unix)]
         if self.probe.is_none() {
             spawn("lighter-shell", platform::register_shell);
@@ -744,7 +758,6 @@ impl App {
         let reduced = ui.options().reduced_motion;
         let (cells, perm) = ui.raster_data();
         let damage = raster.draw_session(&self.scene, cells, perm, reduced);
-        window.pre_present_notify();
         presenter.present_damage(window, raster.frame(), &damage);
         self.handover_time = Some(self.scene.time);
         self.note_first_pixels();
@@ -801,14 +814,21 @@ impl App {
         let display = event_loop.owned_display_handle();
         let proxy = self.proxy.clone();
         let (tx, rx) = mpsc::channel();
-        self.gpu_init = Some(rx);
-        spawn("lighter-gpu-init", move || {
+        match std::thread::Builder::new().name("lighter-gpu-init".into()).spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| renderer_state::initialize(display)))
                 .unwrap_or_else(|_| Err(RenderError::Device("driver initialization panicked".into())));
             if tx.send(result).is_ok() {
                 let _ = proxy.send_event(AppEvent::GpuReady);
             }
-        });
+        }) {
+            Ok(_) => {
+                tracing::debug!("starting background GPU initialization");
+                self.gpu_init = Some(rx);
+            }
+            Err(err) => {
+                tracing::error!(%err, name = "lighter-gpu-init", "cannot start thread");
+            }
+        }
     }
 
     fn init_gpu(&mut self, prepared: Prepared) -> Result<(), String> {
@@ -883,16 +903,19 @@ impl App {
         let Some(rx) = self.gpu_init.take() else {
             return;
         };
-        let result = rx
-            .recv()
-            .map_err(|_| "GPU thread stopped".to_string())
-            .and_then(|result| result.map_err(|e| e.to_string()))
-            .and_then(|prepared| {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.init_gpu(prepared)))
-                    .unwrap_or_else(|_| Err("GPU surface initialization panicked".to_string()))
-            });
+        let ready = match poll_gpu_init(rx) {
+            GpuPoll::Pending(rx) => {
+                self.gpu_init = Some(rx);
+                return;
+            }
+            GpuPoll::Ready(result) => result,
+        };
+        let result = ready.and_then(|prepared| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.init_gpu(*prepared)))
+                .unwrap_or_else(|_| Err("GPU surface initialization panicked".to_string()))
+        });
         if let Err(error) = result {
-            tracing::info!(%error,"using the CPU renderer");
+            tracing::info!(%error, "using the CPU renderer");
             if self.gpu_record.is_some() {
                 self.recover_device(event_loop);
             } else if self.presenter.is_none() {
@@ -1167,6 +1190,7 @@ impl App {
         }
         if self.gpu_init.is_none()
             && (self.gpu.is_none() || self.gpu_frames >= 2)
+            && (self.gpu.is_some() || self.cpu_frame_shown)
             && let Some(p) = self.probe.as_mut()
             && p.started.is_none()
         {
@@ -2072,9 +2096,7 @@ impl ApplicationHandler<AppEvent> for App {
             tracing::error!(%err, "cannot open the window");
             self.error = Some(err);
             event_loop.exit();
-            return;
         }
-        self.try_finish_startup(event_loop);
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, mut event: WindowEvent) {
@@ -2123,6 +2145,9 @@ impl ApplicationHandler<AppEvent> for App {
                     self.resized_at = Some(Instant::now());
                 }
                 if changed && !self.hidden() {
+                    if let Some(p) = self.presenter.as_mut() {
+                        p.exposed();
+                    }
                     // Render inside the event so the OS shows the new size with its content;
                     // the swapchain was reconfigured only if the size really changed.
                     self.render(event_loop);
@@ -2450,8 +2475,11 @@ impl ApplicationHandler<AppEvent> for App {
     }
 
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
-        // Its Wayland buffer lives on winit's display connection, which ends with the loop.
+        // Wayland surfaces, buffers, and seat proxies live on winit's display connection,
+        // which closes when the loop exits.
+        self.surface = None;
         self.presenter = None;
+        self.transfer = None;
         if let Some(p) = self.probe.as_mut().filter(|p| p.kind == ProbeKind::Resize && !p.done) {
             p.finish_resize();
         }
@@ -2547,5 +2575,26 @@ mod tests {
         assert_eq!(shortcut_char('я', PhysicalKey::Code(KeyCode::KeyZ)), 'z', "Cyrillic layout");
         assert_eq!(shortcut_char('ß', PhysicalKey::Code(KeyCode::Minus)), '-');
         assert_eq!(shortcut_char('é', PhysicalKey::Code(KeyCode::Digit2)), 'é', "no shortcut there");
+    }
+
+    #[test]
+    fn poll_gpu_init_never_blocks_when_pending_and_reports_errors() {
+        let (_tx, rx) = mpsc::channel();
+        let pending = match poll_gpu_init(rx) {
+            GpuPoll::Pending(rx) => rx,
+            GpuPoll::Ready(_) => panic!("empty channel must stay pending"),
+        };
+        drop(_tx);
+        match poll_gpu_init(pending) {
+            GpuPoll::Ready(Err(err)) => assert_eq!(err, "GPU thread stopped"),
+            _ => panic!("disconnected channel must report stop"),
+        }
+
+        let (tx, rx) = mpsc::channel();
+        tx.send(Err(RenderError::NoAdapter("none".into()))).unwrap();
+        match poll_gpu_init(rx) {
+            GpuPoll::Ready(Err(err)) => assert!(err.contains("none"), "{err}"),
+            _ => panic!("error result must surface"),
+        }
     }
 }

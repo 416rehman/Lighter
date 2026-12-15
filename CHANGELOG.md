@@ -4,6 +4,13 @@ All notable changes to Lighter are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-14
+
+### Fixed
+
+- **Linux Startup Hang on Wayland**: Fixed an issue where Lighter could fail to open or hang on startup on Linux Wayland desktops (such as CachyOS, Arch, KDE Plasma, and Hyprland).
+- **Linux Graphics Detection**: Improved startup graphics detection and fallback on Linux so the window opens immediately without stalling, and automatically rechecks graphics support after updating.
+
 ## [1.0.1] - 2026-12-14
 
 ### Fixed

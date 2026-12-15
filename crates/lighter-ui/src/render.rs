@@ -44,6 +44,26 @@ fn backends() -> wgpu::Backends {
     }
 }
 
+fn backend_stages_for(allowed: wgpu::Backends, split_vulkan_gl: bool) -> Vec<wgpu::Backends> {
+    if allowed.is_empty() {
+        return Vec::new();
+    }
+    if !split_vulkan_gl {
+        return vec![allowed];
+    }
+    let mut stages = Vec::with_capacity(2);
+    if allowed.contains(wgpu::Backends::VULKAN) {
+        stages.push(wgpu::Backends::VULKAN);
+    }
+    if allowed.contains(wgpu::Backends::GL) {
+        stages.push(wgpu::Backends::GL);
+    }
+    if stages.is_empty() {
+        stages.push(allowed);
+    }
+    stages
+}
+
 /// Device, queue and adapter facts shared by the window and headless renderers.
 pub struct GpuContext {
     pub instance: wgpu::Instance,
@@ -65,20 +85,30 @@ impl GpuContext {
         crate::renderer_state::headless()
     }
 
-    pub(crate) fn candidates(
+    pub(crate) fn allowed_backends() -> wgpu::Backends {
+        let base = backends();
+        base.with_env() & base
+    }
+
+    pub(crate) fn backend_stages(allowed: wgpu::Backends) -> Vec<wgpu::Backends> {
+        backend_stages_for(allowed, cfg!(all(unix, not(target_os = "macos"))))
+    }
+
+    pub(crate) fn candidates_for(
         display: Option<winit::event_loop::OwnedDisplayHandle>,
+        selected: wgpu::Backends,
     ) -> (wgpu::Instance, Vec<wgpu::Adapter>) {
-        let mut desc = match display {
+        // Vulkan enumerates without a window display handle; only GL needs it for EGL.
+        let mut desc = match display.filter(|_| selected.intersects(wgpu::Backends::GL)) {
             Some(display) => wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display)),
             None => wgpu::InstanceDescriptor::new_without_display_handle(),
         };
-        desc.backends = backends().with_env() & backends();
+        desc.backends = selected;
         desc.flags =
             if cfg!(debug_assertions) { wgpu::InstanceFlags::debugging() } else { wgpu::InstanceFlags::empty() };
         desc.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::Fxc;
-        let enabled = desc.backends;
         let instance = wgpu::Instance::new(desc);
-        let mut adapters = pollster::block_on(instance.enumerate_adapters(enabled));
+        let mut adapters = pollster::block_on(instance.enumerate_adapters(selected));
         adapters.sort_by_key(|adapter| {
             let info = adapter.get_info();
             use wgpu::DeviceType::*;
@@ -1194,5 +1224,15 @@ mod tests {
         let ((w, h), _) = surface_extent((40, 30000), 8192);
         assert_eq!((w, h), (11, 8192));
         assert_eq!(surface_extent((20000, 1), 8192).0, (8192, 1));
+    }
+
+    #[test]
+    fn linux_backend_stages_try_vulkan_before_gl() {
+        let both = wgpu::Backends::VULKAN | wgpu::Backends::GL;
+        assert_eq!(backend_stages_for(both, true), vec![wgpu::Backends::VULKAN, wgpu::Backends::GL]);
+        assert_eq!(backend_stages_for(wgpu::Backends::VULKAN, true), vec![wgpu::Backends::VULKAN]);
+        assert_eq!(backend_stages_for(wgpu::Backends::GL, true), vec![wgpu::Backends::GL]);
+        assert_eq!(backend_stages_for(wgpu::Backends::empty(), true), Vec::<wgpu::Backends>::new());
+        assert_eq!(backend_stages_for(both, false), vec![both]);
     }
 }
