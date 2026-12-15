@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - The desktop distinguishes pending edits from completed results and shows the actual saved format, size, and dimensions when available.
 - Stopped and paused visual files retain their preview. The comparison keeps the proportions of cropped results.
 - Maximizing or resizing during a panel transition cancels pending window size changes.
+- The web server reports oversized uploads more reliably on Windows. The next upload starts on a fresh connection.
 
 ## [1.0.2] - 2026-12-14
 

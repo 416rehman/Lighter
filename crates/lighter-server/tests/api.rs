@@ -508,10 +508,15 @@ async fn limits_are_enforced() {
         o.limits.max_sessions = 1;
     })
     .await;
-    let big = Form::new().part("file", part("big.json", pretty_json(1).repeat(40)));
-    let res = srv.upload("/api/v1/compress", big).await;
-    assert_eq!(res.status(), 413);
-    assert!(res.json::<Value>().await.unwrap()["error"].as_str().unwrap().contains("larger than this server accepts"));
+    for path in ["/api/v1/compress", "/api/v1/sessions"] {
+        let big = Form::new().part("file", part("big.json", pretty_json(1).repeat(40)));
+        let res = srv.upload(path, big).await;
+        assert_eq!(res.status(), 413);
+        assert_eq!(res.headers()["connection"], "close");
+        let body = res.json::<Value>().await.unwrap();
+        assert!(body["error"].as_str().unwrap().contains("larger than this server accepts"));
+    }
+    assert!(srv.session_dirs().is_empty());
 
     let mut four = Form::new();
     for i in 0..4 {
@@ -529,6 +534,37 @@ async fn limits_are_enforced() {
     assert_eq!(srv.get(&format!("/api/v1/sessions/{first}")).await.status(), 404);
     srv.wait_done(&second).await;
     assert!(eventually(10, || srv.session_dirs().len() == 1).await, "{:?}", srv.session_dirs());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn oversized_uploads_do_not_require_a_complete_body() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let srv = TestServer::start_with(|o| o.limits.max_upload_bytes = 64 * 1024).await;
+    for expect in ["Expect: 100-continue\r\n", ""] {
+        let mut connection = tokio::net::TcpStream::connect(srv.addr).await.unwrap();
+        let headers = format!(
+            "POST /api/v1/sessions HTTP/1.1\r\nHost: {}\r\n{expect}\
+             Content-Type: multipart/form-data; boundary=test\r\nContent-Length: 131072\r\n\r\n",
+            srv.addr
+        );
+        connection.write_all(headers.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        tokio::time::timeout(Duration::from_secs(5), connection.read_to_string(&mut response)).await.unwrap().unwrap();
+        assert!(response.starts_with("HTTP/1.1 413 "), "{response}");
+        assert!(response.contains("larger than this server accepts"));
+    }
+    assert!(srv.session_dirs().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn uploads_without_a_content_length_still_obey_the_size_limit() {
+    let srv = TestServer::start_with(|o| o.limits.max_upload_bytes = 1024).await;
+    let bytes = futures_util::stream::once(async { Ok::<_, std::io::Error>(pretty_json(1)) });
+    let file = reqwest::multipart::Part::stream(reqwest::Body::wrap_stream(bytes)).file_name("large.json");
+    let res = srv.upload("/api/v1/compress", Form::new().part("file", file)).await;
+    assert_eq!(res.status(), 413);
+    assert!(eventually(10, || srv.session_dirs().is_empty()).await);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

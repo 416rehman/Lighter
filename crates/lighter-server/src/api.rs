@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path as FsPath;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::multipart::MultipartRejection;
 use axum::extract::rejection::PathRejection;
 use axum::extract::ws::rejection::WebSocketUpgradeRejection;
-use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, FromRequest, Multipart, Path, Query, Request, State, WebSocketUpgrade};
 use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::http::{Method, StatusCode, Uri};
 use axum::middleware;
@@ -42,6 +42,8 @@ const MAX_CLIENT_MESSAGE: usize = 64 << 10;
 const FILES_PAGE: u32 = 64;
 const FILES_PAGE_MAX: u32 = 1000;
 const READ_BUFFER: usize = 256 << 10;
+const MAX_DRAIN_BYTES: u64 = 1 << 20;
+const DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 
 type Shared = State<Arc<AppState>>;
 
@@ -84,19 +86,28 @@ fn path_error(e: PathRejection) -> ApiError {
     ApiError::bad_request(e.body_text())
 }
 
-/// Refuses uploads that are too large or cannot fit on disk before reading them.
-async fn precheck(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+async fn checked_upload(state: &AppState, request: Request) -> Result<Multipart, ApiError> {
     if state.is_stopping() {
         return Err(ApiError::shutting_down());
     }
+    let headers = request.headers();
     let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
-    if let Some(len) = length {
-        if len > state.limits.max_upload_bytes {
-            return Err(ApiError::too_large(state.limits.max_upload_bytes));
+    if let Some(len) = length
+        && len > state.limits.max_upload_bytes
+    {
+        // Closing mid-upload can reset the socket before the client sees 413.
+        // With Expect, the client is still waiting for permission to send the body.
+        if len <= MAX_DRAIN_BYTES && !headers.contains_key(header::EXPECT) {
+            let mut body = request.into_body().into_data_stream();
+            let _ = tokio::time::timeout(DRAIN_TIMEOUT, async { while let Some(Ok(_)) = body.next().await {} }).await;
         }
+        return Err(ApiError::too_large(state.limits.max_upload_bytes));
+    }
+    let multipart = Multipart::from_request(request, &()).await.map_err(|e| ApiError::bad_request(e.body_text()))?;
+    if let Some(len) = length {
         state.ensure_space(len).await?;
     }
-    Ok(())
+    Ok(multipart)
 }
 
 /// A file as a streamed download; `keep` lives until the body is dropped.
@@ -165,13 +176,8 @@ impl Drop for SingleJob {
     }
 }
 
-async fn compress(
-    State(state): Shared,
-    headers: HeaderMap,
-    multipart: Result<Multipart, MultipartRejection>,
-) -> Result<Response, ApiError> {
-    let multipart = multipart.map_err(|e| ApiError::bad_request(e.body_text()))?;
-    precheck(&state, &headers).await?;
+async fn compress(State(state): Shared, request: Request) -> Result<Response, ApiError> {
+    let multipart = checked_upload(&state, request).await?;
     let received = upload::receive(&state, multipart, Kind::Single).await?;
     let entry = received.files[0].clone();
     let job = SingleJob { core: received.core, dir: received.dir };
@@ -230,13 +236,8 @@ async fn compress(
 
 // ---- /sessions ----------------------------------------------------------------------------
 
-async fn create_session(
-    State(state): Shared,
-    headers: HeaderMap,
-    multipart: Result<Multipart, MultipartRejection>,
-) -> Result<Response, ApiError> {
-    let multipart = multipart.map_err(|e| ApiError::bad_request(e.body_text()))?;
-    precheck(&state, &headers).await?;
+async fn create_session(State(state): Shared, request: Request) -> Result<Response, ApiError> {
+    let multipart = checked_upload(&state, request).await?;
     let slot = state.sessions.reserve(state.limits.max_sessions).await?;
     let received = upload::receive(&state, multipart, Kind::Batch).await?;
     let held = !received.overrides.is_empty();
