@@ -189,6 +189,16 @@ async fn small_part(field: &mut Field<'_>, name: &str, limit: usize, upload_limi
     serde_json::from_slice(&buf).map_err(|e| ApiError::bad_request(format!("The {name} part is not valid JSON: {e}")))
 }
 
+/// Reads and drops the rest of a refused upload, up to `budget` bytes. A response sent before
+/// the body is read makes the server close the socket mid-request, and the client sees a reset
+/// instead of the error.
+async fn discard_rest(field: &mut Field<'_>, budget: &mut u64) {
+    while let Ok(Some(chunk)) = field.chunk().await {
+        let Some(left) = budget.checked_sub(chunk.len() as u64) else { return };
+        *budget = left;
+    }
+}
+
 /// Receives the multipart body of `/compress` or `/sessions`.
 pub(crate) async fn receive(state: &AppState, mut multipart: Multipart, kind: Kind) -> Result<Received, ApiError> {
     let limits = &state.limits;
@@ -241,6 +251,14 @@ pub(crate) async fn receive(state: &AppState, mut multipart: Multipart, kind: Ki
 
         let index = files.len() as u32;
         if index >= max_files {
+            let mut budget = limits.max_upload_bytes.saturating_sub(received);
+            discard_rest(&mut field, &mut budget).await;
+            drop(field);
+            while budget > 0
+                && let Ok(Some(mut rest)) = multipart.next_field().await
+            {
+                discard_rest(&mut rest, &mut budget).await;
+            }
             return Err(match kind {
                 Kind::Single => ApiError::bad_request("Send one file to /compress; use /sessions for several"),
                 Kind::Batch => {
