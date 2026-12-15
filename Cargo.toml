@@ -80,13 +80,28 @@ todo = "deny"
 unimplemented = "deny"
 
 [profile.dev.package."*"]
-# Codecs are unusably slow unoptimized; keep our own crates fast to rebuild.
-opt-level = 3
+# Keep third-party compiles fast in dev/test while optimizing heavy pure-Rust codecs.
+opt-level = 1
+
+[profile.dev.package.rav1e]
+opt-level = 2
+
+[profile.dev.package.oxipng]
+opt-level = 2
+
+[profile.dev.package.resvg]
+opt-level = 2
+
+[profile.dev.package.tiny-skia]
+opt-level = 2
+
+[profile.dev.package.ssimulacra2]
+opt-level = 2
 
 [profile.release]
 opt-level = 3
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 16
 strip = true
 # Unwind (not abort) so an in-process codec panic fails one file instead of the app.
 panic = "unwind"
@@ -95,3 +110,5 @@ panic = "unwind"
 # Used for `lighter` (core CLI) to hold the < 15 MB budget.
 inherits = "release"
 opt-level = "s"
+lto = "fat"
+codegen-units = 1

@@ -94,12 +94,22 @@ pub struct Workspace {
     pub locked: bool,
 }
 
+fn locate_root(manifest_parent: Option<&Path>, cwd: &Path) -> Option<PathBuf> {
+    if let Some(dir) = manifest_parent.filter(|p| p.join("Cargo.toml").is_file()) {
+        return Some(dir.to_path_buf());
+    }
+    cwd.ancestors()
+        .find(|p| p.join("Cargo.toml").is_file() && p.join("xtask/Cargo.toml").is_file())
+        .map(Path::to_path_buf)
+}
+
 impl Workspace {
     /// Finds the workspace (this crate's parent), cargo's target directory (honouring
     /// `CARGO_TARGET_DIR` and `build.target-dir`) and the host triple.
     pub fn locate() -> Result<Workspace> {
-        let root =
-            Path::new(env!("CARGO_MANIFEST_DIR")).parent().context("xtask has no parent directory")?.to_path_buf();
+        let cwd = std::env::current_dir().context("reading current directory")?;
+        let root = locate_root(Path::new(env!("CARGO_MANIFEST_DIR")).parent(), &cwd)
+            .context("cannot locate Lighter workspace root")?;
         let output = Command::new(cargo())
             .args(["metadata", "--no-deps", "--format-version", "1", "--offline"])
             .current_dir(&root)
@@ -334,5 +344,24 @@ mod tests {
         replace_dir(&staging, &dest).unwrap();
         assert_eq!(std::fs::read(dest.join("lighter.exe")).unwrap(), b"new");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn locate_root_falls_back_to_cwd_when_compile_time_path_is_missing() {
+        let dir = crate::testutil::dir("locate-root");
+        std::fs::create_dir_all(dir.join("xtask")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[workspace]\n").unwrap();
+        std::fs::write(dir.join("xtask/Cargo.toml"), "[package]\n").unwrap();
+        let nested = dir.join("crates");
+        std::fs::create_dir_all(&nested).unwrap();
+
+        let missing = dir.join("nonexistent-runner/Lighter");
+        assert_eq!(locate_root(Some(&missing), &nested), Some(dir.clone()));
+
+        let elsewhere = crate::testutil::dir("locate-elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        assert_eq!(locate_root(Some(&dir), &elsewhere), Some(dir.clone()));
+        let _ = std::fs::remove_dir_all(&elsewhere);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

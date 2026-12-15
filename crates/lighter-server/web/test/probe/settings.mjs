@@ -178,14 +178,27 @@ async function checkSingle() {
   await page.eval(`$('#p-max_size-label').click()`);
   assert.match(await page.eval(`$('.c-guide').textContent`), /1% to 100%.*exceed.*Lossless/);
   await page.waitFor(`$('.c-guide').getBoundingClientRect().bottom <= $('#compartment').getBoundingClientRect().bottom`);
-  const { x, y } = await page.eval(`(() => {
-    const box = $('[data-key=max_size] .value').getBoundingClientRect();
-    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
-  })()`);
+  const { x, y } = await page.eval(`new Promise((resolve) => {
+    const el = $('[data-key=max_size] .value');
+    let prev = null;
+    const check = () => {
+      const box = el.getBoundingClientRect();
+      const cur = Math.round(box.x) + ',' + Math.round(box.y);
+      if (cur === prev && box.width > 0 && box.height > 0) {
+        resolve({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+        return;
+      }
+      prev = cur;
+      requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
+  })`);
   await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', buttons: 1, clickCount: 1 });
-  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + 50, y, button: 'left', buttons: 1 });
+  for (const dx of [15, 35, 55]) {
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + dx, y, button: 'left', buttons: 1 });
+  }
   await sleep(350);
-  await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x + 50, y, button: 'left' });
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x + 55, y, button: 'left' });
   await page.waitFor(`!$('.c-actions').hidden`);
   await sleep(350);
   assert.equal(uploads.length, 1, 'scrubbing must not submit');

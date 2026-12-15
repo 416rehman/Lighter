@@ -49,7 +49,7 @@ jobs:
           cargo fmt --all --check
       - uses: Swatinem/rust-cache@v2
         with:
-          key: v1-${{ hashFiles('Cargo.toml') }}
+          shared-key: ci-lint
           cache-on-failure: 'true'
           cache-workspace-crates: 'true'
       - name: Check dependency recipes and per-executable licenses
@@ -57,13 +57,24 @@ jobs:
           cargo run --locked -p xtask -- --locked deps plan
           cargo run --locked -p xtask -- --locked license-check
       - name: Check workspace and packaged CLI feature sets
+        env:
+          RUSTFLAGS: -C link-arg=-fuse-ld=mold
         run: |
           sudo apt-get update
-          sudo apt-get install -y nasm ninja-build libwayland-dev libxkbcommon-dev
+          sudo apt-get install -y nasm ninja-build libwayland-dev libxkbcommon-dev mold
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo clippy --locked -p lighter-cli --no-default-features --features bundled-host -- -D warnings
       - name: Test GIF trimming and conversion without GPL engines
+        env:
+          RUSTFLAGS: -C link-arg=-fuse-ld=mold
         run: cargo test --locked -p codec-images --features engine-native --lib gif
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        if: startsWith(github.ref, 'refs/tags/v')
+        with:
+          name: xtask-linux-x64
+          path: target/debug/xtask
+          compression-level: 0
+          if-no-files-found: error
 
   web:
     name: Browser settings and downloads
@@ -102,7 +113,7 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
-          key: v1-${{ hashFiles('Cargo.toml') }}
+          shared-key: ci-win-core
           cache-on-failure: 'true'
           cache-workspace-crates: 'true'
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -128,7 +139,10 @@ jobs:
             cp "target/debug/$worker.exe" "target/test-workers/$worker.exe"
           done
       - name: Test core, codecs, workers, and xtask
-        run: cargo test --locked --no-fail-fast -p lighter-plugin-sdk -p lighter-core -p lighter-registry -p lighter-ipc -p codec-images -p codec-video -p codec-docs -p codec-audio -p lighter-worker -p lighter-worker-gpl -p xtask
+        run: |
+          cargo test --locked -p lighter-worker
+          cargo test --locked -p lighter-worker-gpl
+          cargo test --locked --no-fail-fast -p lighter-plugin-sdk -p lighter-core -p lighter-registry -p lighter-ipc -p codec-images -p codec-video -p codec-docs -p codec-audio -p xtask
 
   windows-app:
     name: Windows x64 · app, CLI and Explorer tests
@@ -151,7 +165,7 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
-          key: v1-${{ hashFiles('Cargo.toml') }}
+          shared-key: ci-win-app
           cache-on-failure: 'true'
           cache-workspace-crates: 'true'
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -194,6 +208,7 @@ jobs:
     timeout-minutes: 240
     env:
       TARGET: ${{ matrix.arch }}-pc-windows-msvc
+      LIGHTER_DEPS_CACHE: '${{ github.workspace }}\target\ci-deps'
     steps:
       - name: Preserve fixture bytes and support deep native build paths
         run: |
@@ -204,8 +219,12 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
-          key: rel-win-${{ matrix.arch }}
+          shared-key: rel-win-${{ matrix.arch }}
           cache-on-failure: 'true'
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/ci-deps
+          key: ci-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packaging/deps.lock.toml') }}
       - run: |
           rustup target add "$TARGET"
           cargo xtask fetch-deps --target "$TARGET"
@@ -219,30 +238,47 @@ jobs:
           path: target/dist
           compression-level: 0
           if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        if: matrix.arch == 'x86_64'
+        with:
+          name: xtask-windows-x64
+          path: target/debug/xtask.exe
+          compression-level: 0
+          if-no-files-found: error
 
   package-windows:
     needs: package-windows-build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-2025
     timeout-minutes: 120
+    env:
+      LIGHTER_DEPS_CACHE: '${{ github.workspace }}\target\ci-deps'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/ci-deps
+          key: ci-deps-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packaging/deps.lock.toml') }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
         with:
           pattern: dist-*
           path: target/dist
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
+        with:
+          name: xtask-windows-x64
+          path: target/debug
       - run: |
-          cargo xtask fetch-deps --target x86_64-pc-windows-msvc
+          ./target/debug/xtask.exe fetch-deps --target x86_64-pc-windows-msvc
           for dir in target/dist/*-pc-windows-msvc; do
             target=$(basename "$dir")
-            cargo xtask sign --target "$target"
-            cargo xtask audit --dist "$dir"
-            cargo xtask package-windows --target "$target"
+            ./target/debug/xtask.exe sign --target "$target"
+            ./target/debug/xtask.exe audit --dist "$dir"
+            ./target/debug/xtask.exe package-windows --target "$target"
           done
-          cargo xtask audit
+          ./target/debug/xtask.exe audit
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
         with:
           name: packages-windows
@@ -250,32 +286,76 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
-  package-macos:
+  package-macos-build:
     if: startsWith(github.ref, 'refs/tags/v')
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     runs-on: macos-15
-    timeout-minutes: 300
+    timeout-minutes: 180
     env:
       MACOSX_DEPLOYMENT_TARGET: '12.0'
+      TARGET: ${{ matrix.target }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
-          key: rel-macos
+          shared-key: rel-macos-${{ matrix.target }}
           cache-on-failure: 'true'
       - run: |
           command -v nasm || brew install nasm
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            rustup target add "$target"
-            cargo xtask fetch-deps --target "$target"
-            cargo xtask dist --locked --target "$target"
-            cargo xtask audit --dist "target/dist/$target"
-            cargo xtask size-check --target "$target"
-            cargo xtask sign --target "$target"
+          rustup target add "$TARGET"
+          cargo xtask fetch-deps --target "$TARGET"
+          cargo xtask dist --locked --target "$TARGET"
+          cargo xtask audit --dist "target/dist/$TARGET"
+          cargo xtask size-check --target "$TARGET"
+          cargo xtask sign --target "$TARGET"
+          tar -cf "$RUNNER_TEMP/dist-${TARGET}.tar" -C target/dist "$TARGET"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        with:
+          name: dist-macos-${{ matrix.target }}
+          path: ${{ runner.temp }}/dist-${{ matrix.target }}.tar
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
+        if: matrix.target == 'aarch64-apple-darwin'
+        with:
+          name: xtask-macos-arm64
+          path: target/debug/xtask
+          compression-level: 0
+          if-no-files-found: error
+
+  package-macos:
+    needs: package-macos-build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
+        with:
+          pattern: dist-macos-*
+          path: ${{ runner.temp }}/dist-tars
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
+        with:
+          name: xtask-macos-arm64
+          path: target/debug
+      - run: |
+          mkdir -p target/dist
+          for archive in "$RUNNER_TEMP"/dist-tars/dist-*.tar; do
+            tar -xf "$archive" -C target/dist
           done
-          cargo xtask package-macos
-          cargo xtask audit
+          chmod +x target/debug/xtask
+          ./target/debug/xtask package-macos
+          ./target/debug/xtask audit
           bash .github/scripts/check-host.sh aarch64-apple-darwin
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.0
         with:
@@ -300,7 +380,7 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@v2
         with:
-          key: rel-linux-${{ matrix.os }}
+          shared-key: rel-linux-${{ matrix.os }}
           cache-on-failure: 'true'
       - run: |
           sudo apt-get update
@@ -351,14 +431,19 @@ jobs:
         with:
           pattern: packages-*
           path: incoming
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.1
+        with:
+          name: xtask-linux-x64
+          path: target/debug
       - name: Collect artifacts and build checksums
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          chmod +x target/debug/xtask
           mkdir -p "$ROOT/collected"
           find incoming -type f -exec cp -t "$ROOT/collected" {} +
-          cargo xtask fetch-deps --sources
-          cargo xtask release --locked --in "$ROOT/collected" --source
+          ./target/debug/xtask fetch-deps --sources
+          ./target/debug/xtask release --locked --in "$ROOT/collected" --source
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         id: provenance
         if: "!github.event.repository.private"
@@ -375,7 +460,7 @@ jobs:
             jq -c . "$BUNDLE" > "$RUNNER_TEMP/attestation.jsonl"
             args=(--attestation "$RUNNER_TEMP/attestation.jsonl")
           fi
-          cargo xtask release --locked --in "$ROOT/collected" --in "$ROOT/source" --offline-bundles "${args[@]}"
+          ./target/debug/xtask release --locked --in "$ROOT/collected" --in "$ROOT/source" --offline-bundles "${args[@]}"
           (cd "$ROOT/release" && sha256sum -c SHA256SUMS)
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         if: "!github.event.repository.private"
