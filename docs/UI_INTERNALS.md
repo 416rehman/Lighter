@@ -165,7 +165,9 @@ layer order (`Layer::ORDER`), so z-order is the upload order.
   (`set_present_lead`, one refresh interval). `app.rs` takes the request
   (`take_frame_request`) before building the frame and applies it in one call (`SetWindowPos`,
   `setFrame:display:`, `XMoveResizeWindow`; Wayland only resizes), then builds at the new
-  size. The `Resized` that follows is recognised as an echo. A user resize while open freezes
+  size. The `Resized` that follows is recognised as an echo. Maximizing, snapping or resizing by hand
+  cancels unapplied frame requests. Fixed windows also skip minimum-size changes that could
+  trigger another Windows resize. A user resize while open freezes
   the window height (the slab takes the change, a rung change during it is absorbed by the
   slab) and reconciles 150 ms after the last resize. A request unanswered for 150 ms switches
   to inset until the compartment closes. Closing returns to the opening frame when the window
@@ -434,17 +436,25 @@ Scopes: `Global { group }` (Global Defaults: All or a group), `Shell` and `Perfo
 save automatically for future jobs. Other changes remain in one session draft
 across compartment switches. Scrubbing, typing, Enter, and Tab never start a
 rerun. Invalid text stays open for correction. Escape cancels that entry.
-**Apply all** validates the active field and commits the draft. The selected file
-calls this **Recompress** and shows the count if multiple files need work.
+**Apply all** validates the active field and commits the draft. For a selected
+file, the action names the pending work (such as **Save GIF** or **Resize**).
+Hover or focus it to inspect the steps, affected files and output location.
 **Discard** restores the last applied values. Disabled buttons in the file
 footer keep the other controls in place.
 
-The file summary shows the original name and a type glyph. The primary actions
-open and reveal the saved file. The overflow menu exposes the remaining paths.
+The file summary shows the original and the last saved result. The result name
+and adjacent plus form one button. It selects a ready input for the next edit,
+including all parts of a multi-file result. Open and Reveal still use the saved
+path while new settings are pending. The toolbar's Add files button opens the
+picker without clearing the current selection or edits.
 The file tabs keep each control's original schema index across layout changes.
-Compress groups the quality and size settings, Resize and Trim appear only
-for supported codecs, and Advanced holds the remaining codec options.
-Output stays in the footer. Clicking its label or value cycles the two choices.
+Compress groups quality and size settings. Pages and Convert share the PDF
+selection. The export job assembles pages in order, converts the selection and
+optimizes the outputs before publishing. A preview request renders just the
+first selected page on a worker. The Windows helper isolates the PDF renderer.
+Resize and Trim appear only for supported codecs. Advanced holds the remaining
+codec options. Output stays in the footer. It cycles between destinations
+when both are available. Conversions that require a copy lock this control.
 The tooltip and screen reader describe the current choice and how to switch back.
 In a short fixed window, scroll or use More settings
 to reach subsequent pages.
@@ -460,7 +470,17 @@ Every built-in setting has help on its label and value, shared with keyboard
 focus and screen readers. The tooltip sits six logical pixels from the control
 and uses the space below when there is too little room above. Resize has its
 own row. Its modes keep Scale, Width, Height and Smaller only in fixed slots.
-Inactive fields stay dim, explain themselves on hover and skip keyboard focus.
+Resolution shortcuts set the same mode, width and height as manual edits.
+The projected dimensions use the encoder's sizing rules. Inactive fields stay
+dim, explain themselves on hover and skip keyboard focus.
+
+The selected visual file can show a source frame while ready, paused or stopped.
+Imported copies reuse the thumbnails from the batch loader. One selected GIF can
+play from disk, including the actual saved output of a video conversion.
+The worker composites GIF frames and sends thumbnails through a two-frame queue.
+It caches up to 32 MiB of thumbnails for short loops. Longer animations decode
+again on each loop. The panel schedules the next paint from the encoded delay.
+Reduced motion holds the first frame. Changing files closes the queue.
 
 Intensity selects a quality preset. Max size accepts bytes or a whole percentage
 of each original, from `1%` to `100%`. Output may exceed the target. Some codecs

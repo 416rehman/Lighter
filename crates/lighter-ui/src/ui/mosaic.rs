@@ -4,8 +4,8 @@
 //! the animated band rectangles, the aggregate labels and the hover readout. No per-file scene
 //! nodes exist here: one band = one `MosaicBand`, whatever its file count.
 
-use crate::measured::{format_size, format_transition};
-use lighter_plugin_sdk::bytesize::{format_count_grouped, format_savings};
+use crate::measured::{format_change, format_size, format_transition};
+use lighter_plugin_sdk::bytesize::format_count_grouped;
 
 use crate::backend::{FileIndex, FileInfo, GroupSummary, Totals};
 use crate::cells::{Cell, CellMirror, CellState, VALUE_ERROR};
@@ -369,7 +369,7 @@ impl MosaicModel {
         };
         let any_done = infos.iter().any(|i| i.bytes_out.is_some());
         let sizes = if any_done { format_transition(bytes_in, bytes_out) } else { format_size(bytes_in) };
-        let pct = if any_done { format_savings(bytes_in, bytes_out) } else { String::new() };
+        let pct = if any_done { format_change(bytes_in, bytes_out) } else { String::new() };
         self.hover_text = Some(Lines::new(title, sizes, pct));
     }
 
@@ -414,7 +414,7 @@ impl MosaicModel {
     /// The aggregate label (render 07): `{N} files` over `before → after  −pct`.
     pub fn aggregate_lines(totals: &Totals) -> Lines {
         let sizes = format_transition(totals.bytes_in, totals.bytes_out);
-        let pct = if totals.finished > 0 { format_savings(totals.bytes_in, totals.bytes_out) } else { String::new() };
+        let pct = if totals.finished > 0 { format_change(totals.bytes_in, totals.bytes_out) } else { String::new() };
         Lines::new(format!("{} files", format_count_grouped(totals.files)), sizes, pct)
     }
 
@@ -430,7 +430,7 @@ impl MosaicModel {
             let name = summary.map_or_else(|| group_display_name(b.group).to_owned(), |g| capitalize(&g.name));
             (name, summary.map(|g| (g.bytes_in, g.bytes_out)))
         };
-        let pct = bytes.map(|(i, o)| format_savings(i, o)).unwrap_or_default();
+        let pct = bytes.map(|(i, o)| format_change(i, o)).unwrap_or_default();
         Lines::new(format!("{} {}", format_count_grouped(b.count), name), "", pct)
     }
 

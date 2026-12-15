@@ -2,8 +2,8 @@
 
 use std::sync::Arc;
 
-use crate::measured::{format_size, format_transition};
-use lighter_plugin_sdk::bytesize::{format_savings, savings_percent};
+use crate::measured::{format_change, format_size, format_transition};
+use lighter_plugin_sdk::bytesize::savings_percent;
 
 use crate::backend::{FileIndex, FileInfo, Preview, QUEUED_PAUSED, QUEUED_STOPPED, SurfaceKind};
 use crate::cells::{Cell, CellMirror, CellState, DECAY_MAX, Outcome};
@@ -29,6 +29,7 @@ const QUEUED_MARK: &str = "\u{00B7}\u{00B7}\u{00B7}";
 /// settled cell have different meanings, so never inspect the value alone.
 pub(super) fn held_status(cell: Cell) -> Option<&'static str> {
     match (cell.state(), cell.value()) {
+        (CellState::Queued, crate::backend::QUEUED_READY) => Some("Ready"),
         (CellState::Queued, QUEUED_PAUSED) => Some("Paused"),
         (CellState::Queued, QUEUED_STOPPED) => Some("Stopped"),
         _ => None,
@@ -162,14 +163,24 @@ impl Tile {
     }
 
     fn halo(&self, store: &PreviewStore, cell: Cell) -> Halo {
-        if self.info.as_ref().is_some_and(|i| i.kind.is_visual())
-            && (store.contains(self.index) || matches!(cell.outcome(), Outcome::Running { .. }))
+        if store.contains(self.index)
+            || (self.info.as_ref().is_some_and(|i| i.kind.is_visual())
+                && matches!(cell.outcome(), Outcome::Running { .. }))
         {
             Halo::Text
         } else {
             Halo::None
         }
     }
+}
+
+/// A source or result shown at its own aspect ratio.
+#[derive(Clone, Copy)]
+pub struct SelectedPreview<'a> {
+    pub file: FileIndex,
+    pub image: &'a Preview,
+    pub aspect: f32,
+    pub crop_aspect: Option<f32>,
 }
 
 /// Inputs for drawing the tile set.
@@ -198,8 +209,8 @@ pub struct TileFrame<'a> {
     pub dim: f32,
     /// What the open compartment selects.
     pub selection: Option<TileSelection<'a>>,
-    /// The trim panel's playhead, only while it owns the color preview slots.
-    pub trim_frame: Option<(FileIndex, &'a Preview)>,
+    /// The selected file uses the same color slots as the split comparison.
+    pub selected_preview: Option<SelectedPreview<'a>>,
 }
 
 /// What the open compartment highlights among the tiles.
@@ -332,12 +343,33 @@ fn draw_generic(scene: &mut Scene, r: Rect, alpha: f32) {
 
 /// Show the whole source frame, including the edges the user is about to keep.
 /// On very small tiles the filename has already yielded to the hover label.
-fn trim_bounds(r: Rect, label: f32, image: &Preview) -> Rect {
+fn preview_bounds(r: Rect, label: f32, aspect: f32) -> Rect {
     let room = if r.h >= label + 20.0 { r.h - label } else { r.h };
-    let aspect = image.width as f32 / image.height as f32;
     let w = (room * aspect).min(r.w);
     let h = w / aspect;
     Rect::new(r.x + (r.w - w) * 0.5, r.y + (room - h) * 0.5, w, h)
+}
+
+/// The encoder trims an equal amount from opposite edges. Keep them visible
+/// behind a veil so switching between Fit and Crop never moves the source.
+fn shade_crop(scene: &mut Scene, frame: Rect, aspect: f32, alpha: f32) {
+    let keep = preview_bounds(frame, 0., aspect).snapped(scene.scale);
+    let shade = color::CONTROL_COMPARTMENT.fade(0.72 * alpha);
+    if keep.w < frame.w {
+        scene.rect(Layer::Content, Rect::new(frame.x, frame.y, keep.x - frame.x, frame.h), shade, 0.);
+        scene.rect(Layer::Content, Rect::new(keep.right(), frame.y, frame.right() - keep.right(), frame.h), shade, 0.);
+    } else if keep.h < frame.h {
+        scene.rect(Layer::Content, Rect::new(frame.x, frame.y, frame.w, keep.y - frame.y), shade, 0.);
+        scene.rect(
+            Layer::Content,
+            Rect::new(frame.x, keep.bottom(), frame.w, frame.bottom() - keep.bottom()),
+            shade,
+            0.,
+        );
+    } else {
+        return;
+    }
+    scene.stroke_rect(Layer::Content, keep, color::PRIMARY_INK.fade(0.8 * alpha), scene.hairline_px(), 0.);
 }
 
 impl Tile {
@@ -384,15 +416,21 @@ impl Tile {
         let group = self.info.as_ref().map_or(cell.group(), |i| i.group);
         let base = if state == CellState::Queued { color::CONTROL_COMPARTMENT } else { tinted_surface(group) };
         f.scene.rect(Layer::Surface, r, base.fade(alpha), 0.0);
-        if let Some((file, image)) = f.trim_frame
-            && file == self.index
+        if let Some(preview) = f.selected_preview
+            && preview.file == self.index
         {
-            let bounds = trim_bounds(r, self.label_height(f), image).snapped(f.scene.scale);
-            f.scene.color_image_on(Layer::Surface, 1, image, bounds, false, alpha);
+            let margin = (r.w.min(r.h) * 0.035).min(14.);
+            let inner = r.inset(margin);
+            let bounds = preview_bounds(inner, self.label_height(f), preview.aspect).snapped(f.scene.scale);
+            f.scene.color_image_on(Layer::Surface, 1, preview.image, bounds, false, alpha);
+            if let Some(crop) = preview.crop_aspect {
+                shade_crop(f.scene, bounds, crop, alpha);
+            }
             return;
         }
         let pulse = PULSE * f32::from(cell.decay()) / f32::from(DECAY_MAX);
-        let image = if kind.is_visual() {
+        let visual = kind.is_visual() || (kind == SurfaceKind::Document && f.previews.contains(self.index));
+        let image = if visual {
             match (self.crop_for(f.previews, r, f.settled), f.previews.resident(self.index)) {
                 (Some((veil, crop)), Some(atlas)) => {
                     // Level-0 texels per device pixel picks the copy (≤ 2 texels/px).
@@ -404,8 +442,8 @@ impl Tile {
         } else {
             None
         };
-        match (kind.is_visual(), state) {
-            (_, CellState::Queued) => {}
+        match (visual, state) {
+            (_, CellState::Queued) if held_status(cell).is_none() => {}
             (true, CellState::Active) => {
                 let progress = match cell.outcome() {
                     Outcome::Running { progress } => f32::from(progress) / 100.0,
@@ -471,17 +509,17 @@ impl Tile {
             Outcome::Pending => (held_status(cell).unwrap_or(QUEUED_MARK).to_owned(), color::MUTED_TEXT),
             Outcome::Running { .. } => (self.percent.text().to_owned(), color::PRIMARY_INK),
             Outcome::Saved { percent } => {
-                let pct = self
-                    .info
-                    .as_ref()
-                    .and_then(|i| i.bytes_out.map(|out| savings_percent(i.bytes_in, out)))
-                    .unwrap_or(percent);
                 let counting = self.done_at.is_some_and(|d| now < d + duration::COUNT_UP);
-                let label = match self.info.as_ref().and_then(|i| i.bytes_out.map(|out| (i.bytes_in, out))) {
-                    Some((i, o)) if !counting => format_savings(i, o),
-                    _ => self.counted_savings(pct, now),
-                };
-                (label, color::SAVINGS_ACCENT)
+                if let Some((before, after)) = self.info.as_ref().and_then(|i| Some((i.bytes_in, i.bytes_out?))) {
+                    if after >= before {
+                        return (format_change(before, after), color::PRIMARY_INK);
+                    }
+                    if !counting {
+                        return (format_change(before, after), color::SAVINGS_ACCENT);
+                    }
+                    return (self.counted_savings(savings_percent(before, after), now), color::SAVINGS_ACCENT);
+                }
+                (self.counted_savings(percent, now), color::SAVINGS_ACCENT)
             }
             Outcome::Optimal => ("0%".to_owned(), color::MUTED_TEXT),
             Outcome::Error => ("Error".to_owned(), ERROR_INK),
@@ -900,7 +938,7 @@ pub fn entrance_times(count: usize, start: f64, reduced: bool) -> impl Iterator<
 pub fn accessible_name(info: &FileInfo, cell: Cell) -> String {
     match (cell.outcome(), info.bytes_out) {
         (Outcome::Saved { .. } | Outcome::Optimal, Some(out)) => {
-            format!("{}, {}, {}", info.name, format_transition(info.bytes_in, out), format_savings(info.bytes_in, out))
+            format!("{}, {}, {}", info.name, format_transition(info.bytes_in, out), format_change(info.bytes_in, out))
         }
         (Outcome::Running { progress }, _) => {
             format!("{}, {}, compressing {progress}%", info.name, format_size(info.bytes_in))
@@ -1010,10 +1048,9 @@ mod tests {
 
     #[test]
     fn trim_preview_fits_the_tile_and_leaves_label_space() {
-        let image = Preview { width: 16, height: 9, rgba: vec![0; 16 * 9 * 4].into() };
         for (w, h, label) in [(920., 320., 58.), (94., 300., 64.), (60., 45., 0.)] {
             let r = Rect::new(21., 42., w, h);
-            let fitted = trim_bounds(r, label, &image);
+            let fitted = preview_bounds(r, label, 16. / 9.);
             assert_eq!(fitted.center().x, r.center().x);
             assert!(fitted.x >= r.x && fitted.right() <= r.right());
             assert!(fitted.y >= r.y && fitted.bottom() <= r.bottom() - label);
@@ -1032,6 +1069,18 @@ mod tests {
             assert!(wash.color[0] > wash.color[1] && (0.03..=0.05).contains(&wash.color[3]));
             assert!(scene.layer(Layer::Overlay).is_empty());
         }
+    }
+
+    #[test]
+    fn a_larger_conversion_is_not_painted_as_zero_savings() {
+        let mut tile = Tile::new(0, Rect::new(0., 0., 168., 300.), 0.);
+        let mut file = info("animation.mp4");
+        file.bytes_in = 1000;
+        file.bytes_out = Some(1510);
+        let done = Cell::pack(0, CellState::Done, false, 0, 0, 0);
+        assert!(accessible_name(&file, done).ends_with("+51%"));
+        tile.info = Some(file);
+        assert_eq!(tile.status(done, 0.), ("+51%".into(), color::PRIMARY_INK));
     }
 
     #[test]

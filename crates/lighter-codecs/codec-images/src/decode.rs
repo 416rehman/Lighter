@@ -431,17 +431,12 @@ fn decode_gif(data: &[u8], opts: DecodeOptions) -> Result<(Picture, SourceTraits
         .into_iter()
         .map(|(px, delay_ms)| Ok(Frame { rgba: rgba_image(info.width, info.height, px)?, delay_ms }))
         .collect::<Result<Vec<_>, CodecError>>()?;
+    let loop_count = info.plays();
     let mut meta = Metadata::new();
     if let Some(icc) = info.icc {
         meta.set_icc(icc);
     }
     meta.xmp = info.xmp;
-    let loop_count = match info.repeat {
-        Some(gif::Repeat::Infinite) => 0,
-        None => 1,
-        // NETSCAPE specifies repetitions after the first play. Other formats use total plays.
-        Some(gif::Repeat::Finite(n)) => u32::from(n) + 1,
-    };
     let traits = SourceTraits { lossless: true, cmyk: false };
     Ok((Picture { frames, loop_count, rgba16: None, meta }, traits))
 }

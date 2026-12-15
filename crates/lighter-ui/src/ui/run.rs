@@ -7,18 +7,21 @@ use crate::theme::{Rgba, color};
 
 #[derive(Clone, Copy)]
 enum ToolbarHint {
+    AddFiles,
     Batch(RunAction),
     RemoveSelected,
     GroupToggle,
 }
 
 impl ToolbarHint {
-    fn text(self, grouped: bool) -> &'static str {
+    fn text(self, ui: &Ui) -> &'static str {
         match self {
-            ToolbarHint::Batch(action) => help(action, false),
+            ToolbarHint::AddFiles if cfg!(target_os = "macos") => "Add files · ⌘O",
+            ToolbarHint::AddFiles => "Add files · Ctrl+O",
+            ToolbarHint::Batch(action) => ui.batch_help(action),
             ToolbarHint::RemoveSelected => "Remove selected files from the batch. Files on disk stay unchanged.",
             ToolbarHint::GroupToggle => {
-                if grouped {
+                if ui.grouped_tiles {
                     "Show flat grid without group sections."
                 } else {
                     "Group files by type and show group filter chips."
@@ -82,9 +85,37 @@ pub(super) fn icon(scene: &mut Scene, layer: Layer, action: RunAction, center: P
 }
 
 impl Ui {
+    pub(super) fn has_pending_edits(&self) -> bool {
+        self.panel.pending().is_some() || self.backend.has_pending_changes(&super::Scope::SessionAll)
+    }
+
+    pub(super) fn batch_help(&self, action: RunAction) -> &'static str {
+        if action == RunAction::Start && self.has_pending_edits() {
+            "Apply pending edits and start all waiting or stopped files."
+        } else {
+            help(action, false)
+        }
+    }
+
     pub(super) fn run_action(&mut self, action: RunAction, file: Option<FileIndex>) {
         if !actions(self.backend.run_state(file)).contains(&action) {
             return;
+        }
+        // The engine queue commits pending edits before releasing the waiting files.
+        if action == RunAction::Start && file.is_none() {
+            if !self.panel.finish_edit(&mut *self.backend) {
+                return;
+            }
+            if self.backend.has_pending_changes(&super::Scope::SessionAll) {
+                if self.panel.save_blocked() {
+                    self.show_notice("Check the selected file's settings before starting.".into());
+                    return;
+                }
+                if let Err(e) = self.backend.apply(super::Scope::SessionAll) {
+                    self.report(Err(e));
+                    return;
+                }
+            }
         }
         if action == RunAction::Clear && file.is_none() {
             let remaining = self.totals.files.saturating_sub(self.totals.finished);
@@ -125,6 +156,14 @@ impl Ui {
             let center = rect.center();
             let s = scene.scale;
             let (focused, hover, pressed, danger, active, hint_kind) = match item {
+                chrome::ToolbarItem::AddFiles => (
+                    self.focus_visible && self.focus == Some(Focus::AddFiles),
+                    self.hit == Hit::AddFiles,
+                    self.press.is_some_and(|p| p.hit == Hit::AddFiles),
+                    false,
+                    false,
+                    ToolbarHint::AddFiles,
+                ),
                 chrome::ToolbarItem::Batch(action) => (
                     self.focus_visible && self.focus == Some(Focus::Batch(action)),
                     self.hit == Hit::Batch(action),
@@ -167,6 +206,17 @@ impl Ui {
             }
             let alpha = if hover || pressed || focused || active { 1. } else { 0.7 };
             match item {
+                chrome::ToolbarItem::AddFiles => {
+                    let line = (1.25 * s).round().max(1.);
+                    let snap = |v: f32| ((v * s - line * 0.5).round() + line * 0.5) / s;
+                    let point = |dx: f32, dy: f32| Point::new(snap(center.x + dx), snap(center.y + dy));
+                    let path = [(0., 5.), (-8., 5.), (-8., -6.), (-3., -6.), (-1., -4.), (7., -4.), (7., 0.)];
+                    for pair in path.windows(2) {
+                        let [(x, y), (u, v)] = [pair[0], pair[1]];
+                        scene.line(Layer::Chrome, point(x, y), point(u, v), line, ink.fade(alpha));
+                    }
+                    chrome::draw_plus(scene, Layer::Chrome, point(5., 4.), 7., ink.fade(alpha));
+                }
                 chrome::ToolbarItem::Batch(action) => icon(scene, Layer::Chrome, action, center, ink.fade(alpha)),
                 chrome::ToolbarItem::RemoveSelected => {
                     let line = (1.4 * s).round().max(1.);
@@ -205,15 +255,8 @@ impl Ui {
         }
         if let Some((kind, rect)) = hint {
             let area = Rect::new(0., 0., self.size.0, self.size.1);
-            panel::help::draw_tip(
-                scene,
-                &mut self.text,
-                kind.text(self.grouped_tiles),
-                rect,
-                area,
-                self.text_scale,
-                Layer::Chrome,
-            );
+            let message = kind.text(self);
+            panel::help::draw_tip(scene, &mut self.text, message, rect, area, self.text_scale, Layer::Chrome);
         }
         caption
     }

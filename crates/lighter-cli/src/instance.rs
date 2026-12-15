@@ -122,63 +122,18 @@ fn export_pdf_to_images(
 }
 
 #[cfg(feature = "bundled-host")]
-#[derive(serde::Serialize)]
-#[serde(tag = "action")]
-enum PdfActionRequest<'a> {
-    #[serde(rename = "combine_pdf")]
-    CombinePdf { images: &'a [PathBuf], output: &'a Path },
-    #[serde(rename = "pdf_to_images")]
-    PdfToImages { pdf: &'a Path, out_dir: &'a Path, jpeg: bool, dpi: u32 },
-}
+use lighter_ipc::pdf_action::Request as PdfActionRequest;
 
 #[cfg(feature = "bundled-host")]
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum PdfActionResponse {
-    Ok { ok: Vec<PathBuf> },
-    Err { err: String },
-}
-
-#[cfg(feature = "bundled-host")]
-fn invoke_pdf_action(request: &PdfActionRequest<'_>) -> Result<Vec<PathBuf>, String> {
-    use std::io::Write as _;
-    use std::process::{Command, Stdio};
-
+fn invoke_pdf_action(request: PdfActionRequest) -> Result<Vec<PathBuf>, String> {
     let exe = std::env::current_exe()
         .map_err(|e| e.to_string())?
         .with_file_name(format!("lighter-app{}", std::env::consts::EXE_SUFFIX));
-    let mut command = Command::new(&exe);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command
-        .arg("--pdf-action")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("starting {}: {e}", exe.display()))?;
-    let body = serde_json::to_vec(request).map_err(|e| e.to_string())?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(&body).map_err(|e| e.to_string())?;
-    }
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(if err.is_empty() { format!("{} exited with {}", exe.display(), output.status) } else { err });
-    }
-    match serde_json::from_slice::<PdfActionResponse>(&output.stdout) {
-        Ok(PdfActionResponse::Ok { ok }) => Ok(ok),
-        Ok(PdfActionResponse::Err { err }) => Err(err),
-        Err(e) => Err(format!("invalid reply from {}: {e}", exe.display())),
-    }
+    request.invoke(&exe, |_| {}, || false)
 }
-
 #[cfg(feature = "bundled-host")]
 fn combine_images_to_pdf(images: &[PathBuf], output: &Path) -> Result<PathBuf, String> {
-    invoke_pdf_action(&PdfActionRequest::CombinePdf { images, output })?
+    invoke_pdf_action(PdfActionRequest::CombinePdf { images: images.to_vec(), output: output.to_owned() })?
         .into_iter()
         .next()
         .ok_or_else(|| "missing PDF output path".to_owned())
@@ -191,9 +146,11 @@ fn export_pdf_to_images(
     out_dir: &Path,
     format: PdfImageFormat,
 ) -> Result<Vec<PathBuf>, String> {
-    invoke_pdf_action(&PdfActionRequest::PdfToImages {
-        pdf,
-        out_dir,
+    invoke_pdf_action(PdfActionRequest::PdfToImages {
+        pdf: pdf.to_owned(),
+        out_dir: out_dir.to_owned(),
+        progress: false,
+        preview_page: None,
         jpeg: matches!(format, PdfImageFormat::Jpeg),
         dpi: 150,
     })
@@ -459,6 +416,7 @@ fn synthetic_done(
         output_extension,
         error: None,
         notes,
+        replaced_original: false,
         has_override: false,
         in_memory: false,
         undone: false,
@@ -481,6 +439,7 @@ fn synthetic_failed(path: PathBuf, size_before: u64, error: String) -> FileInfo 
         output_extension: None,
         error: Some(error),
         notes: Vec::new(),
+        replaced_original: false,
         has_override: false,
         in_memory: false,
         undone: false,

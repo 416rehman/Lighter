@@ -27,6 +27,17 @@ pub(crate) struct GifInfo {
     pub icc: Option<Vec<u8>>,
 }
 
+impl GifInfo {
+    pub fn plays(&self) -> u32 {
+        match self.repeat {
+            Some(Repeat::Infinite) => 0,
+            None => 1,
+            // NETSCAPE stores repetitions after the first play.
+            Some(Repeat::Finite(n)) => u32::from(n) + 1,
+        }
+    }
+}
+
 fn decode_error(e: gif::DecodingError) -> CodecError {
     match e {
         gif::DecodingError::Io(e) => CodecError::from(e),

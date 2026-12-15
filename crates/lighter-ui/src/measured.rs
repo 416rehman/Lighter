@@ -7,6 +7,8 @@ pub(crate) use lighter_plugin_sdk::bytesize::{format_si as format_size, format_t
 #[cfg(windows)]
 pub(crate) use explorer_size as format_size;
 
+pub(crate) use lighter_core::format::{change_percent, format_result as format_change};
+
 /// English Explorer formatting (StrFormatByteSizeW) without calling the shell
 /// in every frame. Units use powers of 1024, but the next label starts at
 /// 1000 of the current unit. Up to three significant digits, truncated.

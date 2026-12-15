@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use lighter_plugin_sdk::common::MetadataMode;
+use lighter_plugin_sdk::resize::{Plan, Request};
 
 use crate::SourceKind;
 use crate::ffmpeg;
@@ -699,6 +700,7 @@ pub(crate) struct VideoSpec {
     /// Prefix for two-pass statistics files in the scratch directory.
     pub stats: PathBuf,
     pub ten_bit: bool,
+    pub resize: Request,
     /// Uniform downscale factor (0 < f < 1) for target sizes out of reach at full size.
     pub scale: Option<f64>,
     pub threads: usize,
@@ -963,7 +965,14 @@ fn video_args(
         filters.push("bwdif=mode=send_frame:parity=auto:deint=interlaced".to_owned());
     }
     let mut scale = Vec::new();
-    if let Some(f) = spec.scale {
+    let resize = frame_plan(v, spec.resize);
+    if let Some(plan) = resize {
+        let (w, h) = plan.size;
+        if plan.crop {
+            filters.push(crop_filter(v, plan.size, false));
+        }
+        scale.push(format!("{w}:{h}:flags=lanczos"));
+    } else if let Some(f) = spec.scale {
         let (w, h) = scaled(v.width, v.height, f);
         scale.push(format!("{w}:{h}:flags=lanczos"));
     }
@@ -972,6 +981,9 @@ fn video_args(
     }
     if !scale.is_empty() {
         filters.push(format!("scale={}", scale.join(":")));
+    }
+    if resize.is_some() {
+        filters.push("setsar=1".into());
     }
     filters.push(format!("format={pix_fmt}"));
     if rgb {
@@ -1054,7 +1066,7 @@ fn software_args(
             push(args, [format!("-c:{j}"), "libsvtav1".to_owned()]);
             push(args, [format!("-preset:{j}"), if spec.thorough { "6" } else { "8" }.to_owned()]);
             rate_args(args, j, spec.rate, |crf| av1_crf(crf).to_string());
-            let (w, h) = encoded_dimensions(v, spec.scale);
+            let (w, h) = frame_size(v, spec.resize, spec.scale);
             let level = svt_parallelism(threads, u64::from(w) * u64::from(h));
             push(args, [format!("-svtav1-params:{j}"), format!("lp={level}")]);
         }
@@ -1125,6 +1137,38 @@ pub(crate) fn memory_limit(spec: Option<&VideoSpec>, width: u32, height: u32) ->
     let estimate = GIB / 2 + per_pixel * pixels;
     // Linux caps address space rather than commit: thread stacks and malloc arenas need room.
     (estimate / 2 * 3 + 2 * GIB).clamp(4 * GIB, 64 * GIB)
+}
+
+/// Encoding preserves the display matrix. Translate the requested display size back to
+/// storage axes and use square pixels for an explicit resize.
+fn frame_plan(v: &VideoProps, resize: Request) -> Option<Plan> {
+    let mut plan = resize.video_plan(v.display_size())?;
+    if v.transform.is_some_and(|t| t.is_quarter_turn()) {
+        plan.size = (plan.size.1, plan.size.0);
+    }
+    Some(plan)
+}
+
+pub(crate) fn frame_size(v: &VideoProps, resize: Request, scale: Option<f64>) -> (u32, u32) {
+    frame_plan(v, resize).map_or_else(|| encoded_dimensions(v, scale), |plan| plan.size)
+}
+
+/// Center-crop before scaling to avoid a large intermediate frame. GIF decodes with
+/// auto-rotation, while video keeps the original axes until the finishing pass.
+pub(crate) fn crop_filter(v: &VideoProps, (w, h): (u32, u32), autorotate: bool) -> String {
+    let (mut sw, mut sh) = v.display_size();
+    let (mut iw, mut ih) = (v.width, v.height);
+    if v.transform.is_some_and(|t| t.is_quarter_turn()) {
+        if autorotate {
+            (iw, ih) = (ih, iw);
+        } else {
+            (sw, sh) = (sh, sw);
+        }
+    }
+    let ratio = (f64::from(w) / f64::from(h)) / (f64::from(sw) / f64::from(sh));
+    let cw = ((f64::from(iw) * ratio.min(1.)).round() as u32).max(1);
+    let ch = ((f64::from(ih) / ratio.max(1.)).round() as u32).max(1);
+    format!("crop={cw}:{ch}:exact=1")
 }
 
 /// Size of the encoded frames: 4:2:0 needs even dimensions, so ffmpeg drops an odd last row or
@@ -1495,6 +1539,7 @@ mod tests {
             pass: None,
             stats: PathBuf::from("/scratch/2pass"),
             ten_bit: false,
+            resize: Request::Off,
             scale: None,
             threads: 15,
             thorough: false,
@@ -1581,6 +1626,7 @@ mod tests {
             pass: None,
             stats: PathBuf::from("s"),
             ten_bit: true,
+            resize: Request::Off,
             scale: Some(0.5),
             threads: 4,
             thorough: true,
@@ -1714,6 +1760,7 @@ mod tests {
             pass: None,
             stats: PathBuf::new(),
             ten_bit: true,
+            resize: Request::Off,
             scale: None,
             threads: 15,
             thorough: true,

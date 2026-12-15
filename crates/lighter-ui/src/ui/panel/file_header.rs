@@ -2,6 +2,7 @@
 //! paths the backend can actually resolve, including unchanged and replaced originals.
 
 use super::*;
+use crate::backend::RunState;
 use crate::measured::format_size;
 use crate::ui::ResultAction;
 
@@ -73,7 +74,36 @@ impl Builder {
                 0,
             );
         }
-        let name = m.middle(&file.name, Face::FileName, room.max(0.));
+        // A pending format change must never relabel an earlier export.
+        let saved = h.result.as_ref().filter(|r| !r.original && h.original.is_some());
+        let plus = icons::plus_target(detail, self.min);
+        let show_name = saved.is_some() && room > 16. * detail + plus;
+        let max_name = if show_name {
+            room * 0.5
+        } else if saved.is_some() {
+            room - plus - 6.
+        } else {
+            room
+        };
+        let name = m.middle(&file.name, Face::FileName, max_name.max(0.));
+        if let Some(result) = saved {
+            let face = Face::FileDetail;
+            let base = name_center + detail * 0.36;
+            let mut x = left + m.w(&name, Face::FileName) + 6.;
+            let (output, width) = if show_name {
+                let arrow = "→";
+                self.push(arrow.into(), face, x + 6., base, Ink::Detail, Role::Plain, None, false, 0);
+                x += m.w(arrow, face) + 14.;
+                let label = if result.count > 1 { format!("{} files", result.count) } else { result.name.clone() };
+                let output = m.middle(&label, face, left + room - x - plus);
+                let width = m.w(&output, face) + icons::result_advance(detail);
+                (output, width)
+            } else {
+                (String::new(), plus)
+            };
+            let action = ResultAction::UseResult;
+            self.button(output, face, x, width, base, true, Target::Result(action), Stop::Result(action), 0);
+        }
         self.push(
             name,
             Face::FileName,
@@ -121,16 +151,23 @@ impl Builder {
         end - top
     }
 
-    /// Drop the redundant captions first at narrow widths. At high text zoom keep the full
-    /// measured sizes by wrapping the runs onto additional lines.
+    /// Keep completion and file sizes readable at high text zoom by wrapping detail runs.
     fn file_sizes(&mut self, m: &mut Measure<'_>, file: &FileSummary, result: Option<&FileResult>, row: Rect) -> f32 {
         let face = Face::FileDetail;
         let size = self.size(face);
         let mut base = row.y + size * 0.36;
         let input = format_size(file.bytes_in);
         let Some(output) = file.bytes_out else {
+            let phase = match file.state {
+                Some(RunState::Running) => "Processing…",
+                Some(RunState::Queued) => "Queued",
+                Some(RunState::Ready) => "Ready",
+                Some(RunState::Paused) => "Paused",
+                Some(RunState::Stopped) => "Stopped",
+                _ => "Original",
+            };
             self.push(
-                m.end(&format!("Original {input}"), face, row.w),
+                m.end(&format!("{phase} · {input}"), face, row.w),
                 face,
                 row.x,
                 base,
@@ -143,33 +180,41 @@ impl Builder {
             return 1.;
         };
         let output_size = format_size(output);
-        let (change, ink) = if file.bytes_in == output || result.is_some_and(|r| r.original) {
-            ("Unchanged".to_owned(), Ink::Detail)
-        } else if file.bytes_in == 0 {
+        if result.is_some_and(|r| r.original) {
+            let text = format!("Done · Unchanged   {input}");
+            self.push(m.end(&text, face, row.w), face, row.x, base, Ink::Detail, Role::Plain, None, false, 0);
+            return 1.;
+        }
+        let (change, ink) = if file.bytes_in == 0 || file.bytes_in == output {
             (String::new(), Ink::Detail)
         } else {
-            let bytes = u128::from(file.bytes_in);
-            let rounded = (u128::from(file.bytes_in.abs_diff(output)) * 100 + bytes / 2) / bytes;
-            // Never imply that a non-empty result saved every byte.
-            let pct = if output > 0 && output < file.bytes_in { rounded.min(99) } else { rounded };
-            let pct = if pct == 0 { "<1".into() } else { pct.to_string() };
+            let pct = crate::measured::change_percent(file.bytes_in, output);
             if output < file.bytes_in {
                 (format!("{pct}% smaller"), Ink::Saved)
             } else {
                 (format!("{pct}% larger"), Ink::Detail)
             }
         };
-        let long = format!("Original {input}   →   Result");
-        let gap = size * 1.25;
-        let compact = m.w(&long, face) + m.w(&output_size, face) + m.w(&change, face) + gap + 6. > row.w;
-        let prefix = if compact { format!("{input} →") } else { long };
+        let status = match result {
+            Some(r) if r.count > 1 => format!("Saved {} files", r.count),
+            Some(r) => match std::path::Path::new(&r.name).extension().and_then(|s| s.to_str()) {
+                Some(ext) if ext.eq_ignore_ascii_case("jpg") => "Saved JPEG".into(),
+                Some(ext) if !ext.is_empty() && ext.len() <= 8 => format!("Saved {}", ext.to_ascii_uppercase()),
+                _ => "Saved".into(),
+            },
+            None => "Done".into(),
+        };
+        let gap = size;
+        let dims = file.saved_size.map_or_else(String::new, |(w, h)| format!("{w} × {h} px"));
         let mut x = row.x;
         let mut lines = 1.;
         let notice = result.and_then(|r| r.size.split_once(" · ")).map_or("", |(_, note)| note);
         for (value, ink, before) in [
-            (prefix, Ink::Detail, 0.),
+            (status, Ink::Primary, 0.),
+            (format!("{input} →"), Ink::Detail, gap),
             (output_size, Ink::Primary, 5.),
             (change, ink, gap),
+            (dims, Ink::Detail, gap),
             (notice.to_owned(), Ink::Detail, gap),
         ] {
             if value.is_empty() {

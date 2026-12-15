@@ -108,6 +108,8 @@ pub mod flags {
     pub const RESUMING: u16 = 1 << 11;
     /// User stopped an active encode; its pending cancellation is terminal.
     pub const STOPPING: u16 = 1 << 12;
+    /// A saved result brought back for further editing. Keep its source on disk.
+    pub const FROM_RESULT: u16 = 1 << 13;
 }
 
 /// No codec assigned (yet).

@@ -1,4 +1,4 @@
-//! On-demand media for the trim panel. One selected source, a narrow filmstrip and
+//! On-demand media for the selected file. One source frame, a narrow filmstrip and
 //! two short windows of video. All file access and sandbox calls stay off the UI thread.
 
 use std::ffi::OsString;
@@ -157,6 +157,62 @@ struct Control {
     seek: AtomicU64,
 }
 
+/// A thumbnail may be smaller than the source or missing with Auto start off.
+pub(crate) struct SizeProbe {
+    control: Arc<Control>,
+    result: mpsc::Receiver<(u32, u32)>,
+    pub size: Option<(u32, u32)>,
+}
+
+impl SizeProbe {
+    pub fn start(backend: &dyn Backend, file: FileIndex, video: bool, wake: Waker) -> Self {
+        let host = backend.host_services();
+        let original = backend.original_path(file);
+        let bytes = backend.input_bytes(file);
+        let control = Arc::new(Control { cancelled: AtomicBool::new(false), seek: AtomicU64::new(NONE) });
+        let (send, result) = mpsc::channel();
+        let probe = Self { control: control.clone(), result, size: None };
+        let _ = std::thread::Builder::new().name("lighter-dimensions".into()).spawn(move || {
+            let read = || {
+                if video {
+                    let temp;
+                    let path = if let Some(path) = original() {
+                        path
+                    } else {
+                        temp = spool(&bytes?, &control)?;
+                        temp.path().to_owned()
+                    };
+                    return Decoder::new(host.as_deref()?, &path, &control).dimensions();
+                }
+                if let Some(bytes) = bytes {
+                    return codec_images::display::dimensions(&bytes);
+                }
+                let mut header = Vec::new();
+                std::fs::File::open(original()?).ok()?.take(1 << 20).read_to_end(&mut header).ok()?;
+                codec_images::display::dimensions(&header)
+            };
+            if let Some(size) = read()
+                && send.send(size).is_ok()
+            {
+                wake.wake();
+            }
+        });
+        probe
+    }
+
+    pub fn poll(&mut self) -> Option<(u32, u32)> {
+        let size = self.result.try_recv().ok()?;
+        self.size = Some(size);
+        Some(size)
+    }
+}
+
+impl Drop for SizeProbe {
+    fn drop(&mut self) {
+        self.control.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
 impl ProgressSink for Control {
     fn progress(&self, _: u8) {}
     fn is_cancelled(&self) -> bool {
@@ -288,6 +344,19 @@ impl<'a> Decoder<'a> {
         }
         let out = self.host.run_tool(&cmd, self.control, None).ok()?;
         (out.exit_code == 0 && !out.stdout.is_empty()).then_some(out.stdout)
+    }
+
+    fn dimensions(&self) -> Option<(u32, u32)> {
+        let cmd = self.input(ToolInvocation::new("ffprobe").args([
+            "-v",
+            "error",
+            "-select_streams",
+            "V",
+            "-show_streams",
+            "-of",
+            "json",
+        ]))?;
+        codec_video::display_dimensions(&self.run(cmd)?)
     }
 
     fn duration(&self, video: bool) -> Option<u64> {

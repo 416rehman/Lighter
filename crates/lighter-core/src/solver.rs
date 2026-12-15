@@ -144,6 +144,10 @@ pub fn solve(
         discard(smallest.meta);
         return Err(CodecError::Cancelled);
     }
+    // An explicit pixel edit takes precedence over the last-resort automatic downscale.
+    if matches!(base.get("resize"), Some(ParamValue::Enum(1..=3))) {
+        return Ok(finish(smallest, None, target, passes));
+    }
     let scale = (target as f64 / smallest.len as f64).sqrt().clamp(0.01, 0.999);
     let cfg = base
         .clone()

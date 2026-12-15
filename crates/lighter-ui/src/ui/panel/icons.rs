@@ -6,6 +6,20 @@ use crate::layout::Point;
 use crate::scene::{Layer, Scene};
 use crate::theme::Rgba;
 
+pub(super) const RESULT_GAP: f32 = 6.;
+
+pub(super) fn plus_size(font: f32) -> f32 {
+    font * 0.6
+}
+
+pub(super) fn plus_target(font: f32, min: f32) -> f32 {
+    min.max(28.).max(plus_size(font) + 2. * RESULT_GAP)
+}
+
+pub(super) fn result_advance(font: f32) -> f32 {
+    RESULT_GAP + plus_size(font)
+}
+
 pub(super) fn size(font: f32) -> f32 {
     (font * 1.35).round()
 }
@@ -43,6 +57,12 @@ fn strokes(target: Target) -> &'static [Path] {
 }
 
 pub(super) fn draw(scene: &mut Scene, target: Target, at: Point, font: f32, ink: Rgba) {
+    if target == Target::Result(ResultAction::UseResult) {
+        let side = plus_size(font);
+        let center = Point::new(at.x + side * 0.5, at.y - font * 0.36);
+        crate::ui::chrome::draw_plus(scene, Layer::Compartment, center, side, ink);
+        return;
+    }
     if target == Target::ResultMore {
         let unit = size(font) / 16.;
         for x in [2., 8., 14.] {
@@ -106,6 +126,29 @@ mod tests {
     use super::*;
     use crate::scene::WindowShape;
     use crate::theme::color;
+
+    #[test]
+    fn result_plus_tracks_the_label_and_has_four_equal_arms() {
+        let mut scene = Scene::new();
+        let origin = Point::new(25.25, 41.75);
+        for scale in [1., 1.25, 1.5, 1.75, 2., 2.5] {
+            for font in [15., 18.75, 22.5, 30., 45.] {
+                scene.begin((400, 240), scale, 0., WindowShape::Os);
+                draw(&mut scene, Target::Result(ResultAction::UseResult), origin, font, color::PRIMARY_INK);
+                let lines = scene.layer(Layer::Compartment);
+                let [x0, y, x1, _] = lines[0].p0;
+                let [x, y0, _, y1] = lines[1].p0;
+                let arm = x - x0;
+                for other in [x1 - x, y - y0, y1 - y] {
+                    assert!((arm - other).abs() < 0.001);
+                }
+                assert!((x - (origin.x + plus_size(font) * 0.5) * scale).abs() <= 0.501);
+                assert!((y - (origin.y - font * 0.36) * scale).abs() <= 0.501);
+                let span = x1 - x0 + lines[0].p1[0];
+                assert!((span - font * 0.6 * scale).abs() <= 1.5);
+            }
+        }
+    }
 
     #[test]
     fn icons_share_file_action_geometry_and_snap_strokes_at_fractional_dpi() {

@@ -61,30 +61,7 @@ pub const FORMAT: ParamDef = ParamDef::new(
      GIF uses up to 256 colors per frame and on/off transparency. PNG, GIF and PDF can also convert vector SVG.",
 );
 
-/// Raster geometry is opt-in. The same definitions drive the CLI, desktop, and web controls.
-pub const RESIZE: ParamDef =
-    ParamDef::new("resize", "RESIZE", ParamKind::Enum { options: &["Off", "Percent", "Fit", "Crop"], default_idx: 0 })
-        .with_help(
-            "Percent scales both sides. Fit keeps the whole image inside the box. Crop fills the box from the center.",
-        );
-
-pub const RESIZE_PERCENT: ParamDef = ParamDef::new(
-    "resize_percent",
-    "SCALE",
-    ParamKind::Number { min: 1.0, max: 400.0, step: 1.0, default: 60.0, unit: "%" },
-)
-.with_help("Percentage of the original width and height, from 1 to 400.");
-
-pub const RESIZE_WIDTH: ParamDef = side("resize_width", "WIDTH", 1920.0);
-pub const RESIZE_HEIGHT: ParamDef = side("resize_height", "HEIGHT", 1080.0);
-
-const fn side(key: &'static str, label: &'static str, default: f64) -> ParamDef {
-    ParamDef::new(key, label, ParamKind::Number { min: 1.0, max: 16_384.0, step: 1.0, default, unit: "px" })
-        .with_help("Box size in pixels for Fit or Crop.")
-}
-
-pub const SMALLER_ONLY: ParamDef = ParamDef::new("smaller_only", "SMALLER ONLY", ParamKind::Bool { default: true })
-    .with_help("Prevents enlargement. Crop can still trim the edges to the requested shape.");
+pub use lighter_plugin_sdk::resize::{RESIZE, RESIZE_HEIGHT, RESIZE_PERCENT, RESIZE_WIDTH, SMALLER_ONLY};
 
 const IMAGES_SCHEMA: &[ParamDef] = &[FORMAT, RESIZE, RESIZE_PERCENT, RESIZE_WIDTH, RESIZE_HEIGHT, SMALLER_ONLY];
 

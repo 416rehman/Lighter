@@ -75,9 +75,10 @@ let t = session.totals();
 println!("{}", lighter_core::format::format_batch_summary(t.done, t.bytes_before, t.bytes_after));
 ```
 
-`SessionOptions { auto_start, priority, discovery }`: `auto_start: false` identifies files but
-waits for `start()`; `Priority::Interactive` puts every file ahead of batch work (single file,
-shell "instant" mode); `discovery: DiscoveryOptions { include_hidden, follow_links }`.
+Use `SessionOptions::default()` for a live batch that preserves exported copies.
+Set `auto_start: false` to identify files and wait for `start()` or an explicit file save.
+`Priority::Interactive` favors single-file or shell work. `discovery` controls hidden files
+and links. Reserve `reuse_outputs: true` for disposable private upload directories.
 
 Adding files
 - `add_paths(iter)` walks folders in the background. Files arrive in natural order, depth
@@ -87,10 +88,13 @@ Adding files
   only files that are new. Empty files count as unsupported (nothing to save).
 - `add_bytes(name, bytes) -> FileId` for clipboard, stdin or uploads. Results stay in memory:
   `output_bytes(id) -> (bytes, extension)`.
+- `import_results(&[id])` reads all saved paths for the selected exports and returns ready input IDs in
+  output order. It reuses existing inputs. Run this off the UI thread because it reads file headers.
 
 Queries (all cheap; none waits for work)
 - `len()`, `totals()`, `group_totals(group)`, `codec_counts()`: incremental, O(groups).
 - `file(id) -> FileInfo` (name, path, group, codec, status, sizes, SSIMULACRA2, output path,
+  output dimensions when available, additional output paths, whether it replaced the original,
   error, notes such as `target not reachable` or `downscaled to 71%`, override pip, undone),
   `files(range)`, `name(id)`, `path(id)`, `errors()` (files still in the session).
 - `preview(id) -> PreviewData` (RGBA, waveform, page aspect), budget 64 MB per session, oldest
@@ -135,6 +139,12 @@ reruns. Refresh the draft with `refresh_defaults()` when global defaults change
 and call `forget(id)` for removed files. The desktop saves global defaults
 automatically for future jobs.
 
+`draft.set_export(id, Some(plan))` stages an `ExportPlan` with the file settings.
+Its `prepare` method runs in a normal job and can call `ExportJob::optimize` for each
+staged destination. Use `output_count(id)` or `output_paths(id)` for the latest set.
+Use `update.apply_and_start(&[id])` to start the edited file with Auto start off.
+Other queued originals keep waiting for Start.
+
 The direct override API retains its live and deferred modes for other callers.
 ```rust
 use lighter_core::cascade::{Scope, Target};
@@ -147,14 +157,14 @@ match plan.mode {
 session.set_override_text(Target::File { file, group, codec }, "max_size", "500KB")?;
 session.reset_override(target, Some("max_size"));         // None: every override of the target
 ```
-Queued files always run with the current settings. Re-running a file replaces its earlier
-output; an overwritten file is re-encoded from the original in the trash, never from the
-compressed copy.
+Queued files pick up the latest settings when started. Each new **Beside** export keeps
+the earlier copies. An overwritten file is re-encoded from the original in the trash.
 
-### Resizing raster images
+### Resizing images, video and GIFs
 
-The images group exposes the same settings to the desktop, web interface, and
-CLI. Choose a mode in the image group or on an individual raster image.
+Images and video share the same resize settings across the desktop, web interface and
+CLI. Use the `--video.resize` options for video input, including conversion to GIF.
+The encoder accounts for orientation and rounds video dimensions to even pixels.
 
 | Mode | Behavior | CLI example |
 |---|---|---|
@@ -169,14 +179,13 @@ a smaller box with the requested aspect ratio. Use `--images.smaller-only off`
 to allow enlargement. Pixel, frame and memory limits still apply. Dimensions
 refer to the displayed image after orientation. Animated images use the same
 crop on every frame. Multi-page TIFF resizing is rejected to avoid page loss.
-HEIC resizing requires a writable output format. SVG stays vector-based.
+HEIC resizing requires a writable output format. SVG resizing requires rendering to PNG, GIF or PDF.
 
 An intentional resize or crop sets `OutputMeta.transformed` and may produce
-a larger file. An unchanged image keeps normal size checks. **Max size** is
-a separate per-file target and may cause further downscaling. Pass `"2MB"`
-for an absolute size or `"60%"` for a budget of 60% of each input's bytes.
-The percentage must be a whole number from 1 through 100. Leave Max size
-off for precise output dimensions.
+a larger file. An unchanged image keeps normal size checks. **Max size** can lower quality
+but preserves explicit resize dimensions. With resize off, the solver can also downscale.
+Pass `"2MB"` for an absolute size or `"60%"` for a budget of 60% of each input's bytes.
+The percentage must be a whole number from 1 through 100.
 
 ### Trimming audio and video
 
@@ -246,7 +255,7 @@ reloads with `snapshot_into`.
 - Writes go to a sibling `.lighter.<uuid>.tmp`, are flushed, then renamed in one step
   (`MoveFileExW … WRITE_THROUGH`; `renameat2(RENAME_NOREPLACE)` / `renamex_np(RENAME_EXCL)` plus a
   directory fsync on Unix). Timestamps (and Unix permissions) are copied from the original.
-- Zero regression: an output that is not smaller is discarded and the file is marked optimal.
+- Zero regression: a compression-only output that is not smaller is discarded and the file is marked optimal.
   So is a file whose codec returns `CodecError::AlreadyOptimal`. Any error a codec returns
   after its job was cancelled (a stopped tool's exit code, say) marks the file cancelled.
 - A codec that returns its result as a file must write it inside its scratch directory

@@ -75,6 +75,64 @@ fn explicit_video_formats_choose_compatible_encoders_and_keep_all_soundtracks() 
 }
 
 #[test]
+fn resize_uses_display_pixels_for_video_and_gif_even_when_the_edit_grows_the_file() {
+    let Some(tools) = common::setup(Gpu::Real) else { return };
+    let dir = common::fixtures();
+    let src = source(&tools, dir.path(), true);
+    for (format, mode, width, height, smaller, expected) in [
+        (1, 1, 0, 0, true, (160, 120)),
+        (1, 2, 180, 100, true, (132, 100)),
+        (1, 3, 161, 91, true, (160, 90)),
+        (9, 3, 159, 89, true, (159, 89)),
+        (9, 2, 800, 600, false, (800, 600)),
+    ] {
+        let config = convert(format)
+            .set("hardware", ParamValue::Enum(1))
+            .set("resize", ParamValue::Enum(mode))
+            .set("resize_percent", ParamValue::Number(50.))
+            .set("resize_width", ParamValue::Number(width.into()))
+            .set("resize_height", ParamValue::Number(height.into()))
+            .set("smaller_only", ParamValue::Bool(smaller))
+            .set("trim_end", ParamValue::Number(0.5));
+        let (_scratch, result) = common::compress(&MP4, &src, &config, &NullSink);
+        let meta = result.unwrap();
+        assert!(meta.transformed);
+        assert_eq!((meta.width.unwrap(), meta.height.unwrap()), expected);
+        let after = common::probe(&tools, &common::output_path(&meta));
+        let video = common::streams(&after, "video")[0];
+        assert_eq!(video["width"], expected.0);
+        assert_eq!(video["height"], expected.1);
+        assert_eq!(common::streams(&after, "audio").len(), if format == 9 { 0 } else { 2 });
+    }
+}
+
+#[test]
+fn resize_does_not_fall_back_to_stream_copy_or_silently_shrink_to_a_byte_target() {
+    let Some(tools) = common::setup(Gpu::Real) else { return };
+    let dir = common::fixtures();
+    let src = source(&tools, dir.path(), false);
+    let scale = || {
+        convert(1)
+            .set("hardware", ParamValue::Enum(1))
+            .set("resize", ParamValue::Enum(1))
+            .set("resize_percent", ParamValue::Number(200.))
+            .set("smaller_only", ParamValue::Bool(false))
+    };
+    let (_, err) = common::compress(&MP4, &src, &scale().intensity(0), &NullSink);
+    assert!(matches!(err, Err(CodecError::Unsupported(m)) if m.contains("resize")));
+    for target in [None, Some(900)] {
+        let config = scale().set("max_size", ParamValue::ByteSize(target));
+        let (_scratch, result) = common::compress(&MP4, &src, &config, &NullSink);
+        let meta = result.unwrap();
+        assert!(meta.transformed);
+        let after = common::probe(&tools, &common::output_path(&meta));
+        let video = common::streams(&after, "video")[0];
+        assert_eq!(video["width"], 640);
+        assert_eq!(video["height"], 480);
+    }
+}
+
+#[test]
 fn same_format_selection_never_exceeds_input_size() {
     let Some(tools) = common::setup(Gpu::Real) else { return };
     let dir = common::fixtures();

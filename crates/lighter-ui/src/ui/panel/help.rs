@@ -1,6 +1,6 @@
 //! Parameter explanations shared by pointer, keyboard and screen reader users.
 
-use super::{DrawFrame, Panel, Scope, Stop, Target};
+use super::{DrawFrame, Panel, ParamValue, Scope, Setting, Stop, Target, controls, file, resize};
 use crate::layout::{Point, Rect};
 use crate::scene::{Layer, Scene};
 use crate::text::TextSystem;
@@ -39,14 +39,14 @@ impl Panel {
                 return "Auto and Keep optimize the vector file. PNG and GIF render a still image with the selected Resize settings.";
             }
             if row.def.key == "resize" {
-                return "Choose PNG or GIF in Convert to resize this SVG. Fit keeps the whole image. Crop trims the edges to fill the box.";
+                return "Choose PNG, GIF or PDF in Convert to resize this SVG. Fit keeps the whole image. Crop trims the edges to fill the box.";
             }
         }
         if row.def.key == "output" && matches!(self.scope(), Some(Scope::File(_))) {
             return if row.value == super::ParamValue::Enum(1) {
-                "Save changes to replace the original. Click to save a separate copy instead. Format changes require a copy."
+                "Apply to replace the original. Click to save a separate copy instead."
             } else {
-                "Save a copy beside the original. Click to switch to Overwrite. Format changes require a copy."
+                "Each export saves a new copy. Matching names are numbered. Click to switch to Overwrite."
             };
         }
         explanation(row.def.key).unwrap_or(row.def.help)
@@ -66,33 +66,127 @@ impl Panel {
         }
     }
 
-    fn action_help(&self, target: Target) -> Option<(&'static str, Rect)> {
+    /// The same description goes to the pointer, keyboard and screen reader.
+    /// Compute once per layout so hovering never inspects files or walks a batch.
+    pub(crate) fn save_hint(&self) -> &str {
+        &self.save_hint
+    }
+
+    pub(super) fn describe_save(&self, rows: &[Setting]) -> String {
+        if self.pending().is_none() && self.rerun_label().is_none() {
+            return String::new();
+        }
+        let row = |key: &str| rows.iter().find(|r| r.def.key == key);
+        let count = self.pending().filter(|&n| n > 0).unwrap_or(match &self.scope {
+            Scope::Selection { files, .. } => files.len() as u64,
+            _ => 1,
+        });
+        let n = lighter_plugin_sdk::bytesize::format_count_grouped(count);
+        let single = matches!(self.scope, Scope::File(_));
+        if single && self.pending.is_some() && !self.header.pending_here && self.edit.is_none() {
+            return if count == 1 {
+                "Apply pending changes to another file".into()
+            } else {
+                format!("Apply to {n} files · This file stays unchanged")
+            };
+        }
+        let plural = count > 1 && !single;
+        let mut steps = Vec::new();
+        if count > 1 {
+            steps.push(if single { format!("Apply to {n} files · This file") } else { format!("{n} files") });
+        }
+        if self.header.has_document_plan || self.header.document_tab() {
+            steps.push(self.documents.summary(rows));
+        } else {
+            let [start, end] = file::range(rows, 0);
+            if start > 0 || end > 0 {
+                let to = if end > 0 { file::clock(end, false) } else { "end".into() };
+                steps.push(format!("Trim {}–{to}", file::clock(start, false)));
+            }
+            let destination = row("video_format").or_else(|| row("format"));
+            if let Some(format) = destination {
+                if format.mixed {
+                    steps.push("Mixed formats".into());
+                } else if controls::is_destination(format.def.key, format.value) {
+                    steps.push(controls::row_display(format));
+                } else if format.value == ParamValue::Enum(1) {
+                    steps.push("Keep format".into());
+                }
+            }
+            if let Some(video) = row("video_format").filter(|r| !r.mixed) {
+                match video.value {
+                    ParamValue::Enum(9) => steps.push("Silent".into()),
+                    ParamValue::Enum(6..=8) => steps.push("Audio only".into()),
+                    _ => {
+                        if let Some(audio) = row("audio").filter(|r| !r.mixed && r.value != ParamValue::Enum(0)) {
+                            let label = controls::row_display(audio);
+                            steps.push(if audio.value == ParamValue::Enum(4) {
+                                "Mute audio".into()
+                            } else {
+                                format!("Audio {label}")
+                            });
+                        }
+                    }
+                }
+            }
+            if let Some(size) = resize::save_hint(&self.header, rows) {
+                steps.push(size);
+            }
+            if let Some(intensity) = row("intensity").filter(|r| !r.mixed) {
+                steps.push(controls::row_display(intensity));
+            }
+            if let Some(size) = row("max_size").filter(|r| !r.mixed && !controls::is_unset(r.value)) {
+                let target = controls::row_display(size);
+                steps.push(if plural { format!("Target {target} each") } else { format!("Target {target}") });
+            }
+        }
+        let output = row("output").filter(|_| !self.header.plan.copy);
+        if output.is_some_and(|r| r.mixed) {
+            steps.push("Some originals will be replaced".into());
+        } else if output.is_some_and(|r| r.value == ParamValue::Enum(1)) {
+            steps.push(if plural { "Replace originals" } else { "Replace original" }.into());
+        } else {
+            let action = if plural { "New copies" } else { "New copy" };
+            steps.push(match &self.header.output_folder {
+                Some(folder) => format!("{action} in {folder}"),
+                None => action.into(),
+            });
+        }
+        steps.join(" · ")
+    }
+
+    fn action_help(&self, target: Target) -> Option<(&str, Rect)> {
         let message = match target {
             Target::Reset => return Some((self.reset_help(), self.stop_rect(Stop::Reset)?)),
             Target::PlayTrim if self.playing_trim() => "Pause silent preview.",
             Target::PlayTrim => "Play the selected range without sound.",
             Target::FileTab(tab) => tab.help(),
             Target::Tool(tool) => tool.help(),
-            Target::Apply => "Apply pending edits or re-run finished, stopped, failed, or ready files.",
+            Target::Resolution(i) => super::resize::PRESETS.get(i)?.help,
+            Target::Apply => self.save_hint(),
             Target::Discard => "Discard pending changes and keep the last applied settings.",
             Target::ResultMore => "More file actions",
             Target::About(super::AboutItem::Formats) => {
                 "Show or hide the input extensions supported by this installation, grouped by type."
             }
+            Target::Result(super::ResultAction::UseResult) if self.saved_count() > 1 => {
+                "Edit all saved files in Lighter."
+            }
+            Target::Result(super::ResultAction::UseResult) => "Edit this copy in Lighter.",
             Target::Result(action) => action.label(),
             _ => return None,
         };
         Some((message, self.target_rect(target)?))
     }
 
-    pub(super) fn help_target(&self, f: &DrawFrame) -> Option<(&'static str, Rect)> {
+    pub(super) fn help_target(&self, f: &DrawFrame) -> Option<(&str, Rect)> {
         if self.header.more {
             return None;
         }
         let focus = f.focus.filter(|_| f.focus_visible);
         if self.press.is_none()
-            && self.edit.is_none()
             && let Some(target) = self.focused_target(focus).or(self.hover)
+            && (self.edit.is_none() || target == Target::Apply)
             && let Some((message, mut anchor)) = self.action_help(target)
         {
             anchor.y += f.area.y;

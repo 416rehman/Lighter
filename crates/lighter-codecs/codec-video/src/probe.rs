@@ -9,7 +9,7 @@ use crate::SourceKind;
 use crate::ffmpeg::{self, Job};
 
 /// Largest frame the encoders and the memory budget are sized for.
-const MAX_DIMENSION: u32 = 16_384;
+pub(crate) const MAX_DIMENSION: u32 = 16_384;
 /// More streams than any real file has; each costs a few dozen bytes of command line, which
 /// Windows caps at 32 767 characters.
 const MAX_STREAMS: usize = 256;

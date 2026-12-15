@@ -27,7 +27,7 @@ impl Session {
                         RunState::Paused
                     } else if v == QUEUED_STOPPED {
                         RunState::Stopped
-                    } else if held {
+                    } else if held || v == crate::cells::QUEUED_READY {
                         RunState::Ready
                     } else {
                         RunState::Queued
@@ -50,6 +50,8 @@ impl Session {
             Some(RunState::Ready)
         } else if queued_waiting != 0 || (walking && !store.pause_new) {
             Some(RunState::Queued)
+        } else if store.ready_results != 0 && store.ready_results == store.paused {
+            Some(RunState::Ready)
         } else if store.paused != 0 || (walking && store.pause_new) {
             Some(RunState::Paused)
         } else if t.cancelled != 0 {

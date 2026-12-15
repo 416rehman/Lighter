@@ -139,28 +139,19 @@ fn absolute(path: PathBuf) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
 }
 
-#[derive(serde::Deserialize)]
-#[serde(tag = "action")]
-enum PdfAction {
-    #[serde(rename = "combine_pdf")]
-    CombinePdf { images: Vec<PathBuf>, output: PathBuf },
-    #[serde(rename = "pdf_to_images")]
-    PdfToImages { pdf: PathBuf, out_dir: PathBuf, jpeg: bool, dpi: u32 },
-}
-
-#[derive(serde::Serialize)]
-#[serde(untagged)]
-enum PdfActionResult {
-    Ok { ok: Vec<PathBuf> },
-    Err { err: String },
-}
-
 fn run_pdf_action() -> anyhow::Result<()> {
+    use lighter_ipc::pdf_action::{Reply as PdfActionResult, Request as PdfAction};
     use std::io::Write as _;
 
-    struct NoopSink;
-    impl lighter_plugin_sdk::ProgressSink for NoopSink {
-        fn progress(&self, _percent: u8) {}
+    struct Reporter(bool);
+    impl lighter_plugin_sdk::ProgressSink for Reporter {
+        fn progress(&self, percent: u8) {
+            if self.0 {
+                let mut out = std::io::stdout().lock();
+                let _ = serde_json::to_writer(&mut out, &PdfActionResult::Progress { progress: percent });
+                let _ = out.flush();
+            }
+        }
         fn is_cancelled(&self) -> bool {
             false
         }
@@ -169,20 +160,22 @@ fn run_pdf_action() -> anyhow::Result<()> {
     let request: PdfAction = serde_json::from_reader(std::io::stdin().lock())?;
     let outcome = match request {
         PdfAction::CombinePdf { images, output } => {
-            codec_docs::pdf::pages::write_images_pdf(&images, &output, &NoopSink).map(|p| vec![p])
+            codec_docs::pdf::pages::write_images_pdf(&images, &output, &lighter_plugin_sdk::NullSink).map(|p| vec![p])
         }
-        PdfAction::PdfToImages { pdf, out_dir, jpeg, dpi } => {
+        PdfAction::PdfToImages { pdf, out_dir, jpeg, dpi, progress, preview_page } => {
             let engine = lighter_core::session::Engine::new(lighter_core::session::EngineOptions {
                 load_plugins: false,
                 ..Default::default()
             })?;
             let host = engine.host_services();
-            let format = if jpeg {
-                codec_docs::pdf::render::ImageFormat::Jpeg
+            use codec_docs::pdf::render::{self, ImageFormat};
+            let sink = Reporter(progress);
+            if let Some(page) = preview_page {
+                render::preview_page(host.as_ref(), &sink, &pdf, &out_dir, page)
             } else {
-                codec_docs::pdf::render::ImageFormat::Png
-            };
-            codec_docs::pdf::render::pdf_to_images(host.as_ref(), &NoopSink, &pdf, &out_dir, format, dpi)
+                let format = if jpeg { ImageFormat::Jpeg } else { ImageFormat::Png };
+                render::pdf_to_images(host.as_ref(), &sink, &pdf, &out_dir, format, dpi)
+            }
         }
     };
     let reply = match outcome {

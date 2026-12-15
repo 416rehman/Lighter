@@ -173,6 +173,22 @@ pub fn is_output_name_with_pattern(name: &[u8], pattern: &str) -> bool {
     [last, extension_dot(name)].into_iter().flatten().any(|i| matches_pattern_stem(&name[..i], pattern))
 }
 
+/// Reuse a saved name when editing a result so a chain gets a single suffix
+/// and a fresh collision number, e.g. photo.lighter (2).jpg.
+pub(crate) fn chained_stem<'a>(stem: &'a OsStr, pattern: &str) -> Option<&'a OsStr> {
+    let text = stem.to_str()?;
+    let matches = if pattern == DEFAULT_SUFFIX {
+        has_stem_suffix(text.as_bytes(), DEFAULT_SUFFIX.as_bytes())
+    } else {
+        matches_pattern_stem(text.as_bytes(), pattern)
+    };
+    if !matches {
+        return None;
+    }
+    let base = strip_collision_suffix(text.as_bytes());
+    Some(OsStr::new(&text[..base.len()]))
+}
+
 fn strip_collision_suffix(stem: &[u8]) -> &[u8] {
     if let Some(open) = stem.iter().rposition(|&b| b == b'(')
         && stem.last() == Some(&b')')
@@ -636,6 +652,24 @@ pub fn make_writable(path: &Path) -> io::Result<()> {
         fs::set_permissions(path, perm)?;
     }
     Ok(())
+}
+
+/// Move an in-place result aside before restoring the original. Never adopt a user's file as
+/// a temporary file: dropping a temp on an error would delete it.
+pub(crate) fn keep_as_copy(path: &Path, taken: &dyn Fn(&Path) -> bool) -> io::Result<PathBuf> {
+    let (stem, ext) = split_name(path.file_name().unwrap_or_default());
+    for n in 1..=MAX_COLLISION_INDEX {
+        let copy = path.with_file_name(candidate_name(stem, ext, OutputMode::Beside, n));
+        if taken(&copy) {
+            continue;
+        }
+        match rename_noreplace(path, &copy) {
+            Ok(()) => return Ok(copy),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free name for the previous result"))
 }
 
 /// Picks a free name in `dir` and publishes `temp` there without ever replacing an existing

@@ -20,6 +20,7 @@ pub(super) struct Loupe {
     comparison: Option<Comparison>,
     before: u64,
     after: u64,
+    output_dimensions: Option<(u32, u32)>,
     touch: bool,
     held: bool,
     fade: Fade,
@@ -41,6 +42,7 @@ impl Ui {
             Some(
                 Focus::Control(_)
                 | Focus::Gear
+                | Focus::AddFiles
                 | Focus::GroupToggle
                 | Focus::RemoveSelected
                 | Focus::Panel(_)
@@ -79,6 +81,7 @@ impl Ui {
             comparison: None,
             before: info.bytes_in,
             after,
+            output_dimensions: self.backend.output_dimensions(index),
             touch,
             held: true,
             fade: Fade::with_durations(0.0, 0.1, 0.1),
@@ -219,20 +222,34 @@ impl Loupe {
         }
         let original = &comparison.images[0];
         let size = (f64::from(original.width), f64::from(original.height));
-        let fit = loupe::loupe_fit(size, (f64::from(slab.w), f64::from(slab.h)));
+        let output = &comparison.images[1];
+        let output_size = (f64::from(output.width), f64::from(output.height));
+        let viewport = (f64::from(slab.w), f64::from(slab.h));
+        let fit = if loupe::loupe_fit(output_size, viewport) == Fit::Contain {
+            Fit::Contain
+        } else {
+            loupe::loupe_fit(size, viewport)
+        };
         let anchor = (f64::from(self.anchor.x), f64::from(self.anchor.y));
         let rect = |fit| loupe::image_rect(size, slab, fit, self.zoom, anchor);
         let image = rect(Fit::Cover).lerp(rect(fit), self.fit.value().clamp(0.0, 1.0));
+        // Keep a center crop aligned with the same region of the original.
+        let result = loupe::image_rect(output_size, image, Fit::Contain, 1., anchor);
         let d = loupe::divider(image, slab, self.divider.value());
         scene.push_clip(slab);
         scene.rect(Layer::Loupe, slab, color::CANVAS_BASE.fade(alpha), 0.0);
         let split = (d.x * scene.scale).round() / scene.scale;
-        for (side, (x0, x1)) in [(slab.x, split), (split, slab.right())].into_iter().enumerate() {
+        for (side, (x0, x1, bounds)) in [(slab.x, split, image), (split, slab.right(), result)].into_iter().enumerate()
+        {
             scene.push_clip(Rect::new(x0, slab.y, (x1 - x0).max(0.0), slab.h));
-            scene.color_image(side, &comparison.images[side], image, self.zoom > 2.0, alpha);
+            scene.color_image(side, &comparison.images[side], bounds, self.zoom > 2.0, alpha);
             scene.pop_clip();
         }
-        let labels = Labels::new(self.before, self.after, comparison.score);
+        let detail = match (comparison.score, self.output_dimensions) {
+            (None, Some((w, h))) => format!("{w} × {h} px"),
+            (score, _) => format_ssim(score),
+        };
+        let labels = Labels::new(self.before, self.after, detail);
         let boxes = labels.draw(scene, text, slab, t, &mut self.form, alpha);
         let ink = color::PRIMARY_INK.fade(alpha);
         let stroke = scene.hairline_px();
@@ -249,7 +266,7 @@ struct Labels {
 }
 
 impl Labels {
-    fn new(before: u64, after: u64, score: Option<f32>) -> Self {
+    fn new(before: u64, after: u64, detail: String) -> Self {
         Self {
             words: [
                 "ORIGINAL".into(),
@@ -257,7 +274,7 @@ impl Labels {
                 "LIGHTER".into(),
                 format_size(after),
                 format_result(before, after),
-                format_ssim(score),
+                detail,
             ],
         }
     }
@@ -309,7 +326,11 @@ impl Labels {
                 let rect = Rect::new(x, y - 12.0 * scale, w, 15.0 * scale);
                 bounds = Some(bounds.map_or(rect, |b| b.union(rect)));
                 for &i in *words {
-                    let ink = if i == 4 && self.words[i] != "0%" { color::SAVINGS_ACCENT } else { color::PRIMARY_INK };
+                    let ink = if i == 4 && self.words[i].starts_with('−') {
+                        color::SAVINGS_ACCENT
+                    } else {
+                        color::PRIMARY_INK
+                    };
                     let style = style(i, scale);
                     for (dy, color) in [(1.0, color::BLACK.fade(0.75)), (0.0, ink)] {
                         text.draw(

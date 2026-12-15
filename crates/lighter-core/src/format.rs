@@ -24,13 +24,28 @@ pub fn format_batch_summary(files: u64, before: u64, after: u64) -> String {
         "{} \u{b7} {} ({})",
         format_file_count(files),
         format_transition(before, after),
-        format_savings(before, after)
+        format_result(before, after)
     )
 }
 
-/// Savings of a finished file or aggregate: `−88%`, or `0%` for already-optimal output.
+/// Magnitude of the relative size change, without a sign or percent symbol.
+pub fn change_percent(before: u64, after: u64) -> String {
+    if before == 0 || before == after {
+        return "0".into();
+    }
+    let bytes = u128::from(before);
+    let rounded = (u128::from(before.abs_diff(after)) * 100 + bytes / 2) / bytes;
+    let pct = if after > 0 && after < before { rounded.min(99) } else { rounded };
+    if pct == 0 { "<1".into() } else { pct.to_string() }
+}
+
+/// Signed size change for a finished file or batch, including larger conversions.
 pub fn format_result(before: u64, after: u64) -> String {
-    format_savings(before, after)
+    if before == 0 || before == after {
+        return "0%".into();
+    }
+    let sign = if before < after { "+" } else { "−" };
+    format!("{sign}{}%", change_percent(before, after))
 }
 
 /// SSIMULACRA2 score as the loupe shows it (`SSIM 94`); `···` while unknown.
@@ -91,6 +106,11 @@ mod tests {
         assert_eq!(format_count_and_size(12, 184_000_000, false), "12 files · 184.0 MB");
         assert_eq!(format_count_and_size(1, 2_000_000, true), "1+ files · 2.0 MB");
         assert_eq!(format_result(100, 100), "0%");
+        assert_eq!(format_result(100, 153), "+53%");
+        assert_eq!(format_result(1000, 1001), "+<1%");
+        assert_eq!(format_result(1000, 999), "−<1%");
+        assert_eq!(format_result(1000, 1), "−99%");
+        assert_eq!(format_batch_summary(1, 100, 153), "1 file · 100 B → 153 B (+53%)");
         assert_eq!(format_ssim(Some(93.6)), "SSIM 94");
         assert_eq!(format_ssim(None), "SSIM ···");
     }

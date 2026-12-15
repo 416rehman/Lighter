@@ -1,17 +1,17 @@
 //! AccessKit tree: window, controls, the slab, tiles or bands, and a polite live
 //! region that announces progress and batch completion.
 
-use crate::measured::format_transition;
+use crate::measured::{format_change, format_transition};
 use accesskit::{
     Action, ActionData, ActionRequest, HasPopup, Live, Node, NodeId, Rect as AkRect, Role, Toggled, TreeId, TreeInfo,
     TreeUpdate,
 };
 use lighter_core::format::format_file_count;
-use lighter_plugin_sdk::bytesize::{format_count_grouped, format_savings};
+use lighter_plugin_sdk::bytesize::format_count_grouped;
 use lighter_plugin_sdk::{ParamKind, ParamValue};
 
 use super::panel::{AboutItem, FileTab, Stop, Target, Tool};
-use super::{Focus, ResultAction, Ui, chrome, run};
+use super::{Focus, ResultAction, Ui, chrome};
 use crate::backend::Scope;
 use crate::layout::Rect;
 use crate::theme::group_display_name;
@@ -25,6 +25,7 @@ pub const PROGRESS: NodeId = NodeId(8);
 pub const COMPARTMENT: NodeId = NodeId(9);
 pub const GROUP_TOGGLE: NodeId = NodeId(10);
 pub const REMOVE_SELECTED: NodeId = NodeId(11);
+pub const ADD_FILES: NodeId = NodeId(12);
 const BAND_BASE: u64 = 0x100;
 const BATCH_BASE: u64 = 0x10;
 const TILE_BASE: u64 = 0x1000;
@@ -43,8 +44,8 @@ const CHIPS: u64 = 7;
 const CHIP_MORE: u64 = 8;
 const ABOUT_BASE: u64 = 0x10;
 const RESULT_NAME: u64 = 0x20;
-const COPY_ERROR: u64 = 0x28;
-const ORIGINAL_NAME: u64 = 0x29;
+const COPY_ERROR: u64 = 0x30;
+const ORIGINAL_NAME: u64 = 0x31;
 const RESULT_MORE: u64 = 0x2a;
 const PLAY_TRIM: u64 = 0x2b;
 const FILE_TABS: u64 = 0x2d;
@@ -54,6 +55,8 @@ const RESULT_BASE: u64 = RESULT_NAME + 1;
 const TAB_BASE: u64 = 0x40;
 const CHIP_BASE: u64 = 0x1000;
 const TOOL_BASE: u64 = 0x7000;
+const RESIZE_SUMMARY: u64 = 0x7800;
+const RESOLUTION_BASE: u64 = RESIZE_SUMMARY + 1;
 const PARAM_BASE: u64 = 0x8000;
 const PARAM_IDS: u64 = 64;
 const ABOUT_ITEMS: [AboutItem; 6] = [
@@ -121,6 +124,10 @@ fn panel_node(id: NodeId) -> Option<PanelNode> {
             let action = Tool::ALL[(o - TOOL_BASE) as usize];
             PanelNode::Stop(Stop::Tool(action), Some(Target::Tool(action)))
         }
+        o if (RESOLUTION_BASE..RESOLUTION_BASE + super::panel::resize::PRESETS.len() as u64).contains(&o) => {
+            let i = (o - RESOLUTION_BASE) as usize;
+            PanelNode::Stop(Stop::Resolution(i), Some(Target::Resolution(i)))
+        }
         o if (CHIP_BASE..TOOL_BASE).contains(&o) => PanelNode::Chip((o - CHIP_BASE) as usize),
         o if o >= PARAM_BASE => {
             let p = ((o - PARAM_BASE) / PARAM_IDS) as usize;
@@ -133,7 +140,7 @@ fn panel_node(id: NodeId) -> Option<PanelNode> {
     })
 }
 
-// File-level Recompress commits the entire pending draft, just like Apply in session settings.
+// A file action commits the whole draft, including changes on other tabs.
 fn apply_label(count: u64) -> String {
     match count {
         0 => "Apply all changes".to_owned(),
@@ -157,6 +164,7 @@ impl Ui {
         match self.focus {
             Some(Focus::Control(c)) => CONTROLS[chrome::Control::ALL.iter().position(|&x| x == c).unwrap_or(0)],
             Some(Focus::Gear) => GEAR,
+            Some(Focus::AddFiles) => ADD_FILES,
             Some(Focus::GroupToggle) => GROUP_TOGGLE,
             Some(Focus::RemoveSelected) => REMOVE_SELECTED,
             Some(Focus::Batch(a)) => NodeId(BATCH_BASE + a as u64),
@@ -177,6 +185,7 @@ impl Ui {
                 Stop::FileTab(tab) => panel_id(FILE_TAB_BASE + tab as u64),
                 Stop::Tool(tool) => panel_id(TOOL_BASE + tool as u64),
                 Stop::PlayTrim => panel_id(PLAY_TRIM),
+                Stop::Resolution(i) => panel_id(RESOLUTION_BASE + i as u64),
                 Stop::CopyError => panel_id(COPY_ERROR),
                 Stop::Param(p) => param_id(p, None),
             },
@@ -289,15 +298,32 @@ impl Ui {
             label.set_value(format!("{}, {}, {}", result.heading, result.name, result.size));
             push(nodes, panel_id(if result.original { ORIGINAL_NAME } else { RESULT_NAME }), label);
         }
-        if primary.is_some() {
+        if primary.is_some() || self.panel.saved_count() > 0 {
             for action in ResultAction::ALL {
                 let Some(rect) = self.panel.stop_rect(Stop::Result(action)) else { continue };
                 let in_menu = self.panel.more_open()
+                    && action != ResultAction::UseResult
                     && !primary.is_some_and(|[open, reveal, _]| action == open || action == reveal);
                 let mut button = Node::new(if in_menu { Role::MenuItem } else { Role::Button });
-                button.set_label(action.label());
-                if let Some(res) = if action.original() { self.panel.original() } else { self.panel.result() } {
-                    button.set_description(res.name.clone());
+                let group = action == ResultAction::UseResult && primary.is_none();
+                button.set_label(if group { "Use saved results" } else { action.label() });
+                if group {
+                    let count = self.panel.saved_count();
+                    button.set_description(format!(
+                        "Edit {} saved {} in Lighter",
+                        count,
+                        if count == 1 { "file" } else { "files" }
+                    ));
+                } else if let Some(res) = if action.original() { self.panel.original() } else { self.panel.result() } {
+                    if action == ResultAction::UseResult {
+                        button.set_description(if res.count > 1 {
+                            format!("Edit all {} saved files in Lighter", res.count)
+                        } else {
+                            format!("Edit {} in Lighter", res.name)
+                        });
+                    } else {
+                        button.set_description(res.name.clone());
+                    }
                 }
                 button.set_bounds(at(rect));
                 button.add_action(Action::Click);
@@ -350,7 +376,7 @@ impl Ui {
         }
         if matches!(self.panel.scope(), Some(Scope::File(_))) {
             let play = if self.panel.playing_trim() { "Pause trim preview" } else { "Play trim preview" };
-            let info = self.panel.document_status();
+            let info = self.panel.plan_status();
             if !info.is_empty() {
                 let mut status = Node::new(Role::Label);
                 status.set_value(info);
@@ -381,6 +407,26 @@ impl Ui {
                 push(nodes, panel_id(PLAY_TRIM), button);
             }
         }
+        for (i, preset) in super::panel::resize::PRESETS.iter().enumerate() {
+            let Some(rect) = self.panel.stop_rect(Stop::Resolution(i)) else { continue };
+            let mut button = Node::new(Role::Button);
+            button.set_label(preset.name);
+            button.set_description(preset.help);
+            button.set_toggled(if self.panel.resolution_selected() == Some(i) {
+                Toggled::True
+            } else {
+                Toggled::False
+            });
+            button.set_bounds(at(rect));
+            button.add_action(Action::Click);
+            button.add_action(Action::Focus);
+            push(nodes, panel_id(RESOLUTION_BASE + i as u64), button);
+        }
+        if let Some(summary) = self.panel.resize_summary() {
+            let mut label = Node::new(Role::Label);
+            label.set_value(summary);
+            push(nodes, panel_id(RESIZE_SUMMARY), label);
+        }
         if self.panel.stop_rect(Stop::Reset).is_some() {
             let mut reset = Node::new(Role::Button);
             reset.set_label(self.panel.reset_label());
@@ -409,8 +455,8 @@ impl Ui {
                 let Some(rect) = self.panel.stop_rect(stop) else { continue };
                 let mut node = Node::new(Role::Button);
                 if categorized && stop == Stop::Apply {
-                    node.set_label("Apply");
-                    node.set_description(label);
+                    node.set_label(self.panel.apply_label());
+                    node.set_description(self.panel.save_hint());
                 } else {
                     node.set_label(label);
                 }
@@ -424,6 +470,7 @@ impl Ui {
         {
             let mut node = Node::new(Role::Button);
             node.set_label(rerun);
+            node.set_description(self.panel.save_hint());
             node.set_bounds(at(rect));
             node.add_action(Action::Click);
             node.add_action(Action::Focus);
@@ -583,6 +630,9 @@ impl Ui {
             };
         }
         let files = format_file_count(t.files);
+        if super::caption::show_pending(*t, self.batch) && self.has_pending_edits() {
+            return "Unsaved changes".into();
+        }
         match self.batch {
             Some(crate::backend::RunState::Paused) => return format!("Paused. {files}"),
             Some(crate::backend::RunState::Ready) => return format!("Ready. {files}"),
@@ -592,10 +642,13 @@ impl Ui {
         // The live region announces only phase changes; running progress lives on the
         // progress node, which screen readers read on demand instead of every tick.
         if t.finished >= t.files && !t.discovering {
+            if t.failed > 0 {
+                return format!("{files}, {} failed", t.failed);
+            }
             format!(
                 "Done. {files}, {}, {}",
                 format_transition(t.bytes_in, t.bytes_out),
-                format_savings(t.bytes_in, t.bytes_out)
+                format_change(t.bytes_in, t.bytes_out)
             )
         } else {
             format!("Compressing {files}")
@@ -637,10 +690,19 @@ impl Ui {
         g.add_action(Action::Focus);
         nodes.push((GEAR, g));
         children.push(GEAR);
+        if let Some(r) = chrome::add_files_target(self.size, self.hit_params()) {
+            let mut button = Node::new(Role::Button);
+            button.set_label("Add files");
+            button.set_bounds(self.ak_rect(r));
+            button.add_action(Action::Click);
+            button.add_action(Action::Focus);
+            nodes.push((ADD_FILES, button));
+            children.push(ADD_FILES);
+        }
         for (action, r) in chrome::batch_targets(self.size, self.hit_params()) {
             let id = NodeId(BATCH_BASE + action as u64);
             let mut button = Node::new(Role::Button);
-            button.set_label(run::help(action, false));
+            button.set_label(self.batch_help(action));
             button.set_bounds(self.ak_rect(r));
             button.add_action(Action::Click);
             button.add_action(Action::Focus);
@@ -713,7 +775,7 @@ impl Ui {
                 let summary = self.groups.iter().find(|s| s.group == g);
                 let name = summary.map_or_else(|| group_display_name(g).to_owned(), |s| s.name.clone());
                 let savings =
-                    summary.map(|s| format!(", {}", format_savings(s.bytes_in, s.bytes_out))).unwrap_or_default();
+                    summary.map(|s| format!(", {}", format_change(s.bytes_in, s.bytes_out))).unwrap_or_default();
                 b.set_label(format!("{} {name}{savings}", format_count_grouped(count)));
                 if let Some((_, r)) = self.mosaic.band_rects().find(|&(group, _)| group == g) {
                     b.set_bounds(self.ak_rect(r));
@@ -768,8 +830,15 @@ impl Ui {
         };
         // A screen reader can still send an action for the previous tab or a closed menu.
         if let Some(stop) = focus
-            && (matches!(stop, Stop::FileTab(_) | Stop::Tool(_) | Stop::Result(_) | Stop::ResultMore | Stop::PlayTrim)
-                || matches!(stop, Stop::Param(_)) && matches!(self.panel.scope(), Some(Scope::File(_))))
+            && (matches!(
+                stop,
+                Stop::Resolution(_)
+                    | Stop::FileTab(_)
+                    | Stop::Tool(_)
+                    | Stop::Result(_)
+                    | Stop::ResultMore
+                    | Stop::PlayTrim
+            ) || matches!(stop, Stop::Param(_)) && matches!(self.panel.scope(), Some(Scope::File(_))))
             && self.panel.stop_rect(stop).is_none()
         {
             return;
@@ -870,6 +939,8 @@ impl Ui {
             Some(Focus::Control(chrome::Control::ALL[i]))
         } else if target == GEAR {
             Some(Focus::Gear)
+        } else if target == ADD_FILES && chrome::add_files_target(self.size, self.hit_params()).is_some() {
+            Some(Focus::AddFiles)
         } else if target == REMOVE_SELECTED && chrome::remove_selected_target(self.size, self.hit_params()).is_some() {
             Some(Focus::RemoveSelected)
         } else if target == GROUP_TOGGLE && chrome::group_toggle_target(self.size, self.hit_params()).is_some() {
@@ -948,7 +1019,7 @@ mod tests {
         }
         let apply = find(APPLY).unwrap();
         assert_eq!(apply.label(), Some("Apply"));
-        assert_eq!(apply.description(), Some("Apply all changes to 2 files"));
+        assert!(apply.description().is_some_and(|s| s.contains("2 files")));
         let click = |offset| ActionRequest {
             action: Action::Click,
             target_tree: TreeId::ROOT,

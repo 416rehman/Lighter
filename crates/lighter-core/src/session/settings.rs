@@ -37,6 +37,26 @@ impl SettingsDraft {
         self.saved.lookup(view, key) != self.edited.lookup(view, key)
     }
 
+    /// A job plan is staged and discarded together with the rest of the settings.
+    /// Reuse the saved allocation when a user edits back to the initial plan.
+    pub fn set_export<T: ExportPlan + PartialEq>(&mut self, file: FileId, plan: Option<T>) {
+        let edited = Arc::make_mut(&mut self.edited);
+        if let Some(plan) = plan {
+            let saved = self.saved.exports.get(&file).filter(|old| old.downcast_ref::<T>() == Some(&plan));
+            edited.exports.insert(file, saved.cloned().unwrap_or_else(|| Arc::new(plan)));
+        } else {
+            edited.exports.remove(&file);
+        }
+    }
+
+    pub fn export<T: ExportPlan>(&self, file: FileId) -> Option<&T> {
+        self.edited.exports.get(&file)?.downcast_ref()
+    }
+
+    pub fn export_changed(&self, file: FileId) -> bool {
+        !self.saved.same_export(&self.edited, file)
+    }
+
     pub fn set(&mut self, target: Target, key: &str, value: ParamValue) -> Result<(), CascadeError> {
         let view = match target {
             Target::File { file, group, codec } => View::File { file, group, codec },
@@ -140,7 +160,9 @@ impl Changes {
         let mut files = HashMap::new();
         for id in before.overridden_files().chain(after.overridden_files()) {
             if id.0 < table.len() && !table.has_flag(id, flags::REMOVED) {
-                files.entry(id).or_insert_with(|| changed(id, table.group(id), table.codec(id)));
+                files
+                    .entry(id)
+                    .or_insert_with(|| !before.same_export(after, id) || changed(id, table.group(id), table.codec(id)));
             }
         }
         Self { codecs, files }
@@ -151,8 +173,16 @@ impl SettingsUpdate {
     /// Commit all scopes together, then run each affected file at most once.
     /// Queued files pick up the new settings when they start.
     pub fn apply(self) -> usize {
+        self.apply_and_start(&[])
+    }
+
+    /// A file's explicit Save also starts that edited file with Auto start off.
+    /// Other queued files still wait for Start. A paused job stays paused.
+    pub fn apply_and_start(self, selected: &[FileId]) -> usize {
         let core = &self.session.0;
+        let start = core.held.load(Ordering::Acquire).then(|| selected.iter().copied().collect::<HashSet<_>>());
         let mut next = Arc::unwrap_or_clone(self.settings);
+        let mut ready = Vec::new();
         {
             let mut live = write(&core.cascade);
             next.inherit_globals(&live);
@@ -166,25 +196,34 @@ impl SettingsUpdate {
             }
             for i in 0..t.len() {
                 let id = FileId(i);
-                if t.has_flag(id, flags::REMOVED)
-                    || !matches!(
-                        t.status(id),
-                        FileStatus::Active
-                            | FileStatus::Done
-                            | FileStatus::Optimal
-                            | FileStatus::Failed
-                            | FileStatus::Cancelled
-                    )
-                {
+                if t.has_flag(id, flags::REMOVED) {
                     continue;
                 }
                 let Some(codec) = t.codec(id) else { continue };
-                if *changes.files.get(&id).unwrap_or(&changes.codecs[codec as usize]) {
-                    core.set_dirty(t, id, true);
+                if !*changes.files.get(&id).unwrap_or(&changes.codecs[codec as usize]) {
+                    continue;
+                }
+                match t.status(id) {
+                    FileStatus::Queued
+                        if core.cells.get(id.0).is_some_and(|c| c.value() == crate::cells::QUEUED_READY)
+                            || (start.as_ref().is_some_and(|set| set.contains(&id))
+                                && !t.has_flag(id, flags::PAUSED)) =>
+                    {
+                        ready.push(id);
+                    }
+                    FileStatus::Active
+                    | FileStatus::Done
+                    | FileStatus::Optimal
+                    | FileStatus::Failed
+                    | FileStatus::Cancelled => {
+                        core.set_dirty(t, id, true);
+                    }
+                    _ => {}
                 }
             }
             *live = next;
         }
-        self.session.apply()
+        self.session.rerun(&ready);
+        self.session.apply() + ready.len()
     }
 }

@@ -16,6 +16,22 @@ const LADDER_MAX: u64 = 100_000_000_000;
 const LADDER_MIN: u64 = 10_000;
 pub(super) const SVG_FORMATS: [usize; 5] = [0, 1, 6, 7, 8];
 
+/// Image and audio have Auto and Keep. Video has only Auto before the destinations.
+pub(super) fn is_destination(key: &str, value: ParamValue) -> bool {
+    matches!((key, value), ("format", ParamValue::Enum(2..)) | ("video_format", ParamValue::Enum(1..)))
+}
+
+/// Once an export that requires a new file is selected, don't offer an
+/// overwrite toggle the encoder would reject. An inherited Overwrite stays
+/// editable until the user changes it or picks a different destination.
+pub(super) fn fixed_copy(rows: &[crate::backend::Setting], svg: bool) -> bool {
+    let selected = |key, range: std::ops::RangeInclusive<u16>| {
+        rows.iter()
+            .any(|r| !r.mixed && r.def.key == key && matches!(r.value, ParamValue::Enum(i) if range.contains(&i)))
+    };
+    selected("output", 0..=0) && (selected("video_format", 6..=9) || (svg && selected("format", 6..=8)))
+}
+
 /// Keep the geometry controls together regardless of mode.
 pub(super) fn resize_control(key: &str) -> bool {
     matches!(key, "resize" | "resize_percent" | "resize_width" | "resize_height" | "smaller_only")
@@ -24,6 +40,9 @@ pub(super) fn resize_control(key: &str) -> bool {
 pub(super) fn available(rows: &[crate::backend::Setting], p: usize) -> bool {
     let Some(row) = rows.get(p) else { return false };
     if let Some(vf) = rows.iter().find(|r| r.def.key == "video_format") {
+        if resize_control(row.def.key) && (vf.mixed || matches!(vf.value, ParamValue::Enum(6..=8))) {
+            return false;
+        }
         if vf.mixed && matches!(row.def.key, "audio" | "codec" | "crf" | "hardware") {
             return false;
         }
@@ -238,6 +257,31 @@ pub fn row_display(row: &crate::backend::Setting) -> String {
     } else {
         row.def.display(row.value)
     }
+}
+
+pub(super) fn input_text(row: &crate::backend::Setting, text: &str) -> String {
+    if row.def.key == "max_size" && text.trim().is_empty() {
+        return "off".into();
+    }
+    super::file::parse_time(row.def.key, text.to_owned())
+}
+
+/// Reject out-of-range typed dimensions. The scrubber can still clamp to the
+/// nearest step without turning a typo into an unexpectedly large export.
+pub(super) fn parse_scalar(row: &crate::backend::Setting, text: &str) -> Result<ParamValue, String> {
+    if let ParamKind::Number { min, max, unit, .. } = row.def.kind
+        && (resize_control(row.def.key) || row.def.key == "dpi")
+    {
+        let number = text.trim().parse::<u32>().ok().map(f64::from);
+        return match number {
+            Some(n) if (min..=max).contains(&n) => Ok(ParamValue::Number(n)),
+            _ => {
+                let unit = if row.def.key == "dpi" { "DPI" } else { unit };
+                Err(format!("Enter a whole number from {min} to {max} {unit}"))
+            }
+        };
+    }
+    row.def.parse(text).map_err(|e| e.to_string())
 }
 
 /// Initial text when starting an inline edit on a row.

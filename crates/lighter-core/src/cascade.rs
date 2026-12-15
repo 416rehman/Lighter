@@ -21,6 +21,7 @@ use lighter_registry::Registry;
 
 use crate::config::{ConfigScope, GlobalDefaults};
 use crate::files::FileId;
+use crate::session::ExportPlan;
 
 /// A group or codec scope, by registry index. `All` is the global `[all]` table; in the
 /// session tier it fans out to every group.
@@ -264,6 +265,8 @@ pub struct Cascade {
     session_groups: Vec<Overrides>,
     session_codecs: Vec<Overrides>,
     files: HashMap<u32, Overrides>,
+    /// Only files with ordered, multi-step exports need a plan in addition to scalar settings.
+    pub(crate) exports: HashMap<FileId, Arc<dyn ExportPlan>>,
     memo: Mutex<HashMap<(u8, u16), Arc<ResolvedConfig>>>,
 }
 
@@ -277,6 +280,7 @@ impl Clone for Cascade {
             session_groups: self.session_groups.clone(),
             session_codecs: self.session_codecs.clone(),
             files: self.files.clone(),
+            exports: self.exports.clone(),
             memo: Mutex::default(),
         }
     }
@@ -287,10 +291,20 @@ impl Cascade {
         self.session_groups == other.session_groups
             && self.session_codecs == other.session_codecs
             && self.files == other.files
+            && self.exports.len() == other.exports.len()
+            && self.exports.keys().all(|&id| self.same_export(other, id))
+    }
+
+    pub(crate) fn same_export(&self, other: &Self, id: FileId) -> bool {
+        match (self.exports.get(&id), other.exports.get(&id)) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
     }
 
     pub(crate) fn overridden_files(&self) -> impl Iterator<Item = FileId> + '_ {
-        self.files.keys().copied().map(FileId)
+        self.files.keys().copied().map(FileId).chain(self.exports.keys().copied())
     }
 
     pub(crate) fn inherit_globals(&mut self, source: &Self) {
@@ -306,6 +320,7 @@ impl Cascade {
             index,
             global: layer,
             files: HashMap::new(),
+            exports: HashMap::new(),
             memo: Mutex::new(HashMap::new()),
         }
     }
@@ -422,7 +437,10 @@ impl Cascade {
                 o.clear();
                 any
             }),
-            Target::File { file, .. } => self.files.remove(&file.0).is_some(),
+            Target::File { file, .. } => {
+                let plan = self.exports.remove(&file);
+                self.files.remove(&file.0).is_some() || plan.is_some()
+            }
         };
         if changed {
             self.changed(target);
@@ -433,10 +451,11 @@ impl Cascade {
     /// Forgets a file's overrides (file removed from the session).
     pub fn forget_file(&mut self, file: FileId) {
         self.files.remove(&file.0);
+        self.exports.remove(&file);
     }
 
     pub fn has_file_overrides(&self, file: FileId) -> bool {
-        self.files.get(&file.0).is_some_and(|o| !o.is_empty())
+        self.exports.contains_key(&file) || self.files.get(&file.0).is_some_and(|o| !o.is_empty())
     }
 
     /// True when the view's own tier and scope holds any override (enables Reset/Inherit).

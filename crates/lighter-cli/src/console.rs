@@ -45,9 +45,9 @@ impl Style {
         }
     }
 
-    /// `savings_accent` #6B9B7B: byte-reduction percentages only.
-    pub fn savings(&self, text: &str) -> String {
-        self.paint(text, (0x6B, 0x9B, 0x7B), "38;5;108")
+    /// Reserve the savings accent for actual reductions.
+    pub fn size_change(&self, text: &str, smaller: bool) -> String {
+        if smaller { self.paint(text, (0x6B, 0x9B, 0x7B), "38;5;108") } else { text.to_owned() }
     }
 
     /// Muted text (#7E7E87, the AA-contrast muted ink): inherited values, already-optimal files.

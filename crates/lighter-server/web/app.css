@@ -487,6 +487,14 @@ html[data-mode='page'] .compartment {
   place-items: center;
 }
 
+.add-files {
+  transform: translateX(-100%);
+}
+
+.slab.has-files {
+  --add-width: 40px;
+}
+
 .gear svg {
   width: 14px;
   height: 14px;
@@ -518,10 +526,10 @@ html[data-mode='page'] .compartment {
 
 .status {
   position: absolute;
-  right: calc(var(--gear-r) + 29px);
+  right: calc(var(--gear-r) + 29px + var(--add-width, 0px));
   top: calc(var(--line) - 0.625rem);
   /* One line between the dots' zone and the gear: a long message is cut with …. */
-  max-width: calc(100% - var(--gear-r) - 29px - var(--status-l));
+  max-width: calc(100% - var(--gear-r) - 29px - var(--add-width, 0px) - var(--status-l));
   height: 1.25rem;
   display: flex;
   align-items: center;
@@ -555,7 +563,7 @@ html[data-mode='page'] .compartment {
   opacity: 1;
 }
 
-/* Page mode keeps only × (glyph always shown, while a session exists) and the gear. */
+/* Page mode keeps the clear, browse and settings controls. */
 html[data-mode='page'] .dot:not([data-action='clear']),
 html[data-mode='page'] .slab:not(.has-files) .dots {
   display: none;
@@ -1323,7 +1331,44 @@ html[data-mode='page'] .dot svg path {
 
 .resize-first {
   border-top: 1px solid var(--hair3);
-  padding-top: 17px;
+  padding-top: 9px;
+  flex-wrap: wrap;
+  row-gap: 12px;
+}
+
+.resolutions {
+  flex: 0 0 100%;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  color: var(--muted-text);
+}
+
+.resolutions .label {
+  margin-right: 8px;
+}
+
+.resolution {
+  font: 400 0.875rem/1.25rem var(--sans);
+  padding: 4px 10px;
+  position: relative;
+}
+
+.resolution:is(:hover, :focus-visible, [aria-pressed='true']) {
+  color: var(--ink);
+}
+
+.resolution[aria-pressed='true']::before {
+  content: '[';
+  position: absolute;
+  right: calc(100% - 10px);
+}
+
+.resolution[aria-pressed='true']::after {
+  content: ']';
+  position: absolute;
+  left: calc(100% - 10px);
 }
 
 .resize-row .inactive .value:disabled {
@@ -1361,6 +1406,26 @@ html[data-mode='page'] .dot svg path {
 
 .value .text {
   display: inline-block;
+}
+
+.result-line {
+  display: flex;
+}
+
+.use-result {
+  min-width: 44px;
+  min-height: 44px;
+  margin-block: -12px;
+  color: var(--muted-text);
+  display: grid;
+  place-items: center;
+  align-self: center;
+  font-size: 0.9375rem;
+  line-height: 1;
+}
+
+.use-result:is(:hover, :focus-visible) {
+  color: var(--ink);
 }
 
 /* About values: read-only values in primary, actions muted text buttons; VERSION's
@@ -1487,11 +1552,20 @@ html[data-mode='page'] .dot svg path {
 /* ---- coarse pointers: every target ≥ 44 × 44, visuals unchanged ---------------- */
 
 @media (pointer: coarse) {
+  .slab.has-files {
+    --add-width: 44px;
+  }
+
   .gear {
     right: calc(var(--gear-r) - 22px);
     top: calc(var(--line) - 22px);
     width: 44px;
     height: 44px;
+  }
+
+  .resolution {
+    min-width: 44px;
+    min-height: 44px;
   }
 
   #download {

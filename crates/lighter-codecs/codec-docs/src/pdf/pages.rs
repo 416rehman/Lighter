@@ -35,15 +35,34 @@ pub fn selected_count(pages: &str, total: u32) -> Result<u32, CodecError> {
     selection(pages, total).map(|(_, count)| count)
 }
 
+/// Original 1-based page numbers, in export order. Keep ranges compact, including
+/// when a file contains a large number of pages or the same range occurs twice.
+pub fn page_numbers(pages: &str, total: u32) -> Result<impl Iterator<Item = u32>, CodecError> {
+    let mut ranges = Vec::new();
+    parse_selection(pages, total, |first, last| ranges.push(first..=last))?;
+    Ok(ranges.into_iter().flatten())
+}
+
 fn selection(pages: &str, total: u32) -> Result<(String, u32), CodecError> {
+    parse_selection(pages, total, |_, _| {})
+}
+
+fn parse_selection(pages: &str, total: u32, mut visit: impl FnMut(u32, u32)) -> Result<(String, u32), CodecError> {
     if total == 0 {
         return Err(CodecError::Unsupported("The PDF contains no pages".into()));
     }
     let pages = pages.trim();
     if pages.is_empty() || pages.eq_ignore_ascii_case("all") {
+        visit(1, total);
         return Ok((String::new(), total));
     }
-    let invalid = || CodecError::Other(format!("Choose pages from 1 to {total}, for example 1, 3-5"));
+    let invalid = || {
+        CodecError::Other(if total == 1 {
+            "This PDF has only one page. Choose page 1.".into()
+        } else {
+            format!("Choose pages from 1 to {total}")
+        })
+    };
     let number = |value: &str| {
         let s = value.trim();
         if !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -61,6 +80,7 @@ fn selection(pages: &str, total: u32) -> Result<(String, u32), CodecError> {
             return Err(CodecError::Other("A page range must start before it ends".into()));
         }
         count = count.checked_add(last - first + 1).ok_or_else(too_many_pages)?;
+        visit(first, last);
         if !canonical.is_empty() {
             canonical.push(',');
         }

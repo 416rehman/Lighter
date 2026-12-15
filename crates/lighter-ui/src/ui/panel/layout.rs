@@ -14,7 +14,7 @@ use super::filter::{CHIPS_PER_PAGE, Filter};
 mod file_layout;
 use super::{AboutItem, FileResult, Stop, Target};
 use super::{controls, icons};
-use crate::backend::{About, Setting, SurfaceKind};
+use crate::backend::{About, FileIndex, Setting, SurfaceKind};
 use crate::layout::Rect;
 use crate::layout::compartment::{self as plan, ParamWidths, Rung, RungLayout, ScopeWidths, TabsForm};
 use crate::layout::labels::{line_box, text_size};
@@ -188,6 +188,9 @@ struct Strip {
 pub struct Layout {
     pub file_pages: usize,
     pub timeline: Option<Rect>,
+    pub resize_selected: Option<usize>,
+    pub resize_summary: Option<String>,
+    pub resize_crop: Option<f32>,
     pub tab_line: Option<Rect>,
     pub texts: Vec<Text>,
     /// Horizontal rules `[x0, x1, y]`: the global header rule (`hairline_1`) and the filter
@@ -270,12 +273,22 @@ pub struct FileSummary {
     pub name: String,
     pub bytes_in: u64,
     pub bytes_out: Option<u64>,
+    pub state: Option<crate::backend::RunState>,
+    pub original_size: Option<(u32, u32)>,
+    pub saved_size: Option<(u32, u32)>,
 }
 
 /// A session or file header.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Header {
-    pub(super) document_lines: Vec<super::documents::Line>,
+    pub(super) plan: super::file::PlanView,
+    pub(super) has_document_plan: bool,
+    pub(super) copy_only: bool,
+    pub(super) output_folder: Option<String>,
+    /// The sources behind the selection's “N results +” action, and their total output count.
+    pub(super) saved_sources: Vec<FileIndex>,
+    pub(super) saved_count: usize,
+    pub(super) pending_here: bool,
     pub(super) document_error: Option<String>,
     pub tab: FileTab,
     pub duration: u64,
@@ -304,6 +317,8 @@ pub struct Header {
     pub can_combine_pdf: bool,
     /// Category tabs with un-applied pending edits.
     pub pending_tabs: [bool; 6],
+    /// Destination or operation for a single-file draft.
+    pub pending_action: Option<String>,
     /// Multi-select group sub-tabs (`(label, has_pending)`).
     pub group_tabs: Vec<(String, bool)>,
     pub group_tab: usize,
@@ -438,6 +453,7 @@ fn param_columns(m: &mut Measure<'_>, rows: &[Setting], budget: Budget, global: 
         .enumerate()
         .map(|(i, r)| {
             let face = if controls::is_mono(&r.def) { Face::Mono } else { Face::Value };
+            let enabled = controls::available(rows, i);
             let explicit = r.explicit && !global;
             let ink = if (global || explicit) && !controls::is_unset(r.value) && !r.mixed {
                 Ink::Primary
@@ -457,10 +473,14 @@ fn param_columns(m: &mut Measure<'_>, rows: &[Setting], budget: Budget, global: 
             });
             Column {
                 key: r.def.key,
-                enabled: controls::available(rows, i),
+                enabled,
                 kind: ColumnKind::Param(i),
                 label: r.def.label.to_owned(),
-                value: controls::row_display(r),
+                value: if !enabled && controls::resize_control(r.def.key) {
+                    "—".into()
+                } else {
+                    controls::row_display(r)
+                },
                 face,
                 ink,
                 value_w,
@@ -730,8 +750,11 @@ impl Builder {
         column: u16,
     ) {
         let size = self.size(face);
-        let r = text_box(x, w, baseline, size, self.min);
-        let left = if label.is_empty() { x + (w - icons::size(size)) * 0.5 } else { x };
+        let reuse = target == Target::Result(crate::ui::ResultAction::UseResult);
+        let pad = if reuse && !label.is_empty() { icons::RESULT_GAP } else { 0. };
+        let r = text_box(x - pad, w + 2. * pad, baseline, size, self.min);
+        let glyph = if reuse { icons::plus_size(size) } else { icons::size(size) };
+        let left = if label.is_empty() { x + (w - glyph) * 0.5 } else { x };
         self.push(label, face, left, baseline, Ink::Button { enabled }, Role::Plain, Some(target), false, column);
         if enabled {
             self.out.hits.push((target, r));
@@ -1012,8 +1035,8 @@ impl Builder {
             let caption = match c.value.as_str() {
                 "Off" => "Original dimensions",
                 "Percent" => "Scale both sides",
-                "Fit" => "Keep proportions",
-                "Crop" => "Center crop",
+                "Fit" => "Keep whole frame",
+                "Crop" => "Trim edges to fill",
                 _ => "",
             };
             let start = c.label_w + 14.0;

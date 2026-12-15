@@ -1,6 +1,7 @@
 //! The Video group's parameters and how a resolved config turns into encode settings.
 
 use lighter_plugin_sdk::common::{Intensity, MetadataMode};
+use lighter_plugin_sdk::resize::{RESIZE, RESIZE_HEIGHT, RESIZE_PERCENT, RESIZE_WIDTH, Request, SMALLER_ONLY};
 use lighter_plugin_sdk::trim::{TRIM_END, TRIM_START};
 use lighter_plugin_sdk::{ParamDef, ParamKind, ParamValue, ResolvedConfig};
 
@@ -53,6 +54,11 @@ pub const VIDEO_PARAMS: &[ParamDef] = &[
     CRF,
     HARDWARE,
     AUDIO,
+    RESIZE,
+    RESIZE_PERCENT,
+    RESIZE_WIDTH,
+    RESIZE_HEIGHT,
+    SMALLER_ONLY,
     TRIM_START.with_help("Start in seconds. Zero starts at the beginning. Trimming re-encodes video and audio and omits subtitles."),
     TRIM_END.with_help("End in seconds from the beginning. Zero keeps the rest. Trimming re-encodes video and audio and omits subtitles."),
 ];
@@ -126,6 +132,7 @@ pub(crate) enum Output {
 pub(crate) struct Settings {
     pub intensity: Intensity,
     pub format: Output,
+    pub resize: Request,
     pub family: Family,
     /// Quality on the H.265 CRF scale.
     pub crf: u8,
@@ -177,6 +184,7 @@ impl Settings {
         Settings {
             intensity,
             format,
+            resize: Request::read(config),
             family,
             crf,
             hardware: config.enum_index(&HARDWARE) == 0,

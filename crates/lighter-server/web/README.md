@@ -165,6 +165,7 @@ With `--auth-token`, every `/api/*` request needs `Authorization: Bearer <token>
 
 ## Behaviour notes for the server
 
+- **Add files** beside the gear opens the picker without clearing the existing selection or edits.
 - The settings panel keeps a draft. Dragging a number, typing or switching tabs sends no
   compression requests. When the draft affects existing files, **Apply** shows how many it
   affects and waits for the current jobs to finish. **Discard** restores the last applied
@@ -172,9 +173,12 @@ With `--auth-token`, every `/api/*` request needs `Authorization: Bearer <token>
 - Applying a draft submits each affected batch once. The browser retains the previous result
   of a single upload if the replacement fails. A rejected change can be corrected and retried.
 - A completed file's settings show its output name under **Result**. Click the name or
-  **Download** to save that file. The page fetches missing names in pages of 64 for large
-  sessions. A failed or unsupported file has no download action. Hover over a shortened
+  **Download** to save that file. The adjacent **+** opens the result as a local input.
+  The browser waits for **Apply** before uploading it. It fetches missing result names
+  in pages of 64 for large sessions. A failed or unsupported file has no download action. Hover over a shortened
   error to read the full message.
+- Hover over **Apply** or focus it with the keyboard for a summary. Resolution presets
+  update the same width, height and mode controls as manual edits.
 - Select any setting label to read what it does. Resize controls keep their positions
   across modes. Percent enables Scale, while Fit and Crop enable Width and Height. A
   video trim warns about re-encoding and omitted subtitles before Apply.

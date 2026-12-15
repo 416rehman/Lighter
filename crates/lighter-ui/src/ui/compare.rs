@@ -20,6 +20,8 @@ use crate::backend::{Backend, FileIndex, FileInfo, Preview, SurfaceData, Surface
 
 const EDGE: u32 = 2048;
 const MAX_INPUT: u64 = 512 << 20;
+// The loupe and ready tiles share the same upper bound on live decoders.
+static DECODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub(super) struct Comparison {
     pub images: [Preview; 2],
@@ -35,12 +37,12 @@ impl ProgressSink for Cancel {
     }
 }
 
-pub(super) struct Job {
-    pub receiver: mpsc::Receiver<Result<Comparison, String>>,
+pub(super) struct Job<T = Result<Comparison, String>> {
+    pub receiver: mpsc::Receiver<T>,
     stop: Arc<AtomicBool>,
 }
 
-impl Drop for Job {
+impl<T> Drop for Job<T> {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
@@ -66,7 +68,6 @@ impl Job {
             .spawn(move || {
                 let render = || {
                     // One decode at a time even if Space is pressed on several large files quickly.
-                    static DECODER: std::sync::Mutex<()> = std::sync::Mutex::new(());
                     let _guard = DECODER.lock().unwrap_or_else(|e| e.into_inner());
                     if cancel.is_cancelled() {
                         return Err("Comparison cancelled".into());
@@ -106,7 +107,56 @@ impl Job {
     }
 }
 
-fn as_preview(image: RgbaImage) -> Preview {
+/// Decode the source off the window thread when there's no compressor preview,
+/// such as a new result or a file waiting for manual start.
+pub(super) fn thumbnails(
+    backend: &dyn Backend,
+    files: &[FileIndex],
+    edge: u32,
+    wake: Waker,
+) -> Option<Job<(FileIndex, Preview)>> {
+    let inputs: Vec<_> = files
+        .iter()
+        .filter_map(|&file| {
+            let info = backend.file(file)?;
+            if !info.kind.is_visual() {
+                return None;
+            }
+            let ext = info.name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
+            Some((file, backend.original_path(file), backend.input_bytes(file), ext, info.kind == SurfaceKind::Video))
+        })
+        .collect();
+    if inputs.is_empty() {
+        return None;
+    }
+    let (tx, receiver) = mpsc::sync_channel(1);
+    let stop = Arc::new(AtomicBool::new(false));
+    let cancel = Cancel(stop.clone());
+    let host = backend.host_services();
+    std::thread::Builder::new()
+        .name("lighter-thumbnails".into())
+        .spawn(move || {
+            for (file, original, bytes, ext, video) in inputs {
+                let decoder = Decoder { host: host.as_deref(), cancel: &cancel, video };
+                let image = {
+                    let _guard = DECODER.lock().unwrap_or_else(|e| e.into_inner());
+                    if cancel.is_cancelled() {
+                        break;
+                    }
+                    let Ok(image) = decoder.decode(original(), bytes, &ext) else { continue };
+                    display::fit(image, edge)
+                };
+                if tx.send((file, as_preview(image))).is_err() {
+                    break;
+                }
+                wake.wake();
+            }
+        })
+        .ok()?;
+    Some(Job { receiver, stop })
+}
+
+pub(super) fn as_preview(image: RgbaImage) -> Preview {
     Preview { width: image.width(), height: image.height(), rgba: image.into_raw().into() }
 }
 
@@ -118,7 +168,8 @@ struct Decoder<'a> {
 
 impl Decoder<'_> {
     fn decode(&self, path: Option<PathBuf>, bytes: Option<Arc<[u8]>>, ext: &str) -> Result<RgbaImage, String> {
-        if self.video {
+        // A video conversion can have a GIF on the result side of the split.
+        if self.video && !ext.eq_ignore_ascii_case("gif") {
             return self.frame(path, bytes);
         }
         let data = match bytes.as_deref() {

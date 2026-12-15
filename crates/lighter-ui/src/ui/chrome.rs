@@ -57,6 +57,7 @@ pub enum Hit {
     Resize(ResizeDir),
     Control(Control),
     Gear,
+    AddFiles,
     GroupToggle,
     RemoveSelected,
     Batch(RunAction),
@@ -68,6 +69,7 @@ pub enum Hit {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ToolbarItem {
+    AddFiles,
     Batch(RunAction),
     RemoveSelected,
     GroupToggle,
@@ -224,6 +226,18 @@ pub fn gear_target(width: f32, touch: bool) -> Rect {
     Rect::new(c.x - s * 0.5, c.y - s * 0.5, s, s)
 }
 
+pub(super) fn draw_plus(scene: &mut Scene, layer: Layer, center: Point, size: f32, ink: Rgba) {
+    let s = scene.scale;
+    let weight = (size * s / 8.).round().max(1.);
+    // Snap the centre once so the four arms stay equal at fractional scales.
+    let snap = |v: f32| ((v * s - weight * 0.5).round() + weight * 0.5) / s;
+    let x = snap(center.x);
+    let y = snap(center.y);
+    let arm = ((size * s - weight) * 0.5).round().max(1.) / s;
+    scene.line(layer, Point::new(x - arm, y), Point::new(x + arm, y), weight, ink);
+    scene.line(layer, Point::new(x, y - arm), Point::new(x, y + arm), weight, ink);
+}
+
 /// Below 160 × 64 the dots and the gear hide; their actions stay on the keyboard.
 pub fn shows_controls(size: (f32, f32)) -> bool {
     let min_w = if cfg!(windows) { BUTTON_WIDTH * 4.0 } else { geometry::CHROME_MIN.0 };
@@ -255,6 +269,9 @@ pub(crate) fn toolbar_targets(size: (f32, f32), params: HitParams) -> Vec<(Toolb
         .union(control_target(Control::Zoom, size.0, params))
         .union(control_target(Control::Minimize, size.0, params));
     let mut items = Vec::with_capacity(5);
+    if params.batch.is_some() || params.has_selection || params.can_group_tiles {
+        items.push(ToolbarItem::AddFiles);
+    }
     let mut emitted_remove = false;
     for &a in super::run::actions(params.batch) {
         if a == RunAction::Clear && params.has_selection {
@@ -272,7 +289,8 @@ pub(crate) fn toolbar_targets(size: (f32, f32), params: HitParams) -> Vec<(Toolb
     }
     let pitch = if params.touch { geometry::TOUCH_TARGET } else { 31. };
     let space = if cfg!(windows) { buttons.x - gear.right() } else { gear.x - buttons.right() };
-    if !shows_controls(size) || space < items.len() as f32 * pitch + 8. {
+    // At the minimum width four touch targets can fit edge to edge.
+    if !shows_controls(size) || space < items.len() as f32 * pitch {
         return Vec::new();
     }
     items
@@ -292,6 +310,10 @@ pub(crate) fn batch_targets(size: (f32, f32), params: HitParams) -> impl Iterato
         ToolbarItem::Batch(a) => Some((a, r)),
         _ => None,
     })
+}
+
+pub(crate) fn add_files_target(size: (f32, f32), params: HitParams) -> Option<Rect> {
+    toolbar_targets(size, params).into_iter().find_map(|(item, r)| (item == ToolbarItem::AddFiles).then_some(r))
 }
 
 pub(crate) fn remove_selected_target(size: (f32, f32), params: HitParams) -> Option<Rect> {
@@ -316,6 +338,7 @@ fn control_hit(p: Point, size: (f32, f32), params: HitParams) -> Option<Hit> {
         return toolbar_targets(size, params).into_iter().find(|(_, r)| r.contains(p)).map(|(item, _)| match item {
             ToolbarItem::Batch(a) => Hit::Batch(a),
             ToolbarItem::RemoveSelected => Hit::RemoveSelected,
+            ToolbarItem::AddFiles => Hit::AddFiles,
             ToolbarItem::GroupToggle => Hit::GroupToggle,
         });
     }
@@ -391,7 +414,9 @@ pub fn nc_code(hit: Hit, mode: WindowMode) -> u32 {
         Hit::Control(Control::Minimize) => nc::HTMINBUTTON,
         Hit::Control(Control::Zoom) => nc::HTMAXBUTTON,
         Hit::DragStrip => nc::HTCAPTION,
-        Hit::Gear | Hit::GroupToggle | Hit::RemoveSelected | Hit::Batch(_) | Hit::Content => nc::HTCLIENT,
+        Hit::Gear | Hit::AddFiles | Hit::GroupToggle | Hit::RemoveSelected | Hit::Batch(_) | Hit::Content => {
+            nc::HTCLIENT
+        }
         Hit::Outside => nc::HTNOWHERE,
     }
 }

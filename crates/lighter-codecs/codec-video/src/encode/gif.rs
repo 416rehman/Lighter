@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::fs;
 
 use lighter_plugin_sdk::CodecError;
+use lighter_plugin_sdk::resize::Request;
 
 use super::{Ctx, Produced, file_len, over_target};
 use crate::{ffmpeg, gate, plan};
@@ -66,14 +67,13 @@ impl Ctx<'_> {
         let aggressive = self.settings.thorough();
         let timing = Timing::new(self.info.duration_us, video.fps(), aggressive)?;
         let original = video.display_size();
-        let edge = if self.settings.lossless() {
-            960
-        } else if aggressive {
-            480
-        } else {
-            640
-        };
-        let mut size = fit(original, edge);
+        let resize = self.settings.resize;
+        let plan = crate::gif_plan(original, self.settings.intensity, resize);
+        let mut size = plan.size;
+        if size.0.max(size.1) > crate::probe::MAX_DIMENSION {
+            return Err(CodecError::LimitExceeded("Choose a GIF size up to 16384 px per side.".into()));
+        }
+        let crop = if plan.crop { format!("{},", plan::crop_filter(video, size, true)) } else { String::new() };
         let palette = self.scratch.join("lighter-gif-palette.png");
         let path = self.output_path("gif");
         let _cpu = gate::software().acquire(self.job)?;
@@ -92,7 +92,7 @@ impl Ctx<'_> {
         args.push(ffmpeg::input_arg(self.source));
         let filter = |(w, h)| {
             format!(
-                "[0:{index}]fps={}/{}:start_time=0,scale={w}:{h}:flags=lanczos,setsar=1",
+                "[0:{index}]fps={}/{}:start_time=0,{crop}scale={w}:{h}:flags=lanczos,setsar=1",
                 timing.frames * 100,
                 timing.ticks
             )
@@ -141,7 +141,7 @@ impl Ctx<'_> {
             // extra work to one attempt and keep a legible minimum size.
             let edge = size.0.max(size.1);
             let next = (f64::from(edge) * (target as f64 / written as f64).sqrt() * 0.9).round() as u32;
-            if next.max(96) < edge {
+            if resize == Request::Off && next.max(96) < edge {
                 size = fit(original, next.max(96));
                 written = encode(size, retry)?;
                 notes.push(format!("Resized to {} × {} for the size target", size.0, size.1));

@@ -4,10 +4,17 @@ Detailed desktop, format conversion, PDF page tools, clipboard, CLI, and server 
 
 ## First batch
 
-1. Select **Browse** (`Ctrl+O`), drop files or folders onto the window, or paste with `Ctrl+V`. On macOS use Command instead of Ctrl. The default **Beside** output writes a smaller copy such as `photo.lighter.jpg`. If compression cannot save space, Lighter keeps the original.
-2. Select a file to see its name, type, original size, result size, and savings. **Open result** opens the saved copy. The folder icon selects it in Explorer on Windows (or reveals it in your file manager). Open **…** to copy its path or work with the original. If the file is unchanged, the actions refer to that one file. After **Overwrite**, use **Undo** (`Ctrl+Z` / `lighter undo`) to restore the original. **Ctrl+Enter** opens the result and **Ctrl+Shift+C** copies its path (use Command on macOS).
-3. Select a file to see the tools for its type. Click **Output** to switch between **Beside original** and **Overwrite original**. Type a value or drag it horizontally. **Recompress**, **Convert**, and **Apply all** run pending settings together. **Discard** drops pending edits. The gear opens global defaults, which save automatically for future files.
-4. Hold **Space** on a visual result to compare it with the original using the split loupe and SSIMULACRA2 score. Drag finished results to another folder. With **Overwrite**, keep originals in the Recycle Bin or Trash until you are satisfied.
+1. Select **Browse**, drop files or folders, or paste with **Ctrl+V**. Once files are on screen, use the folder with a **+** beside the gear to add more. **Ctrl+O** works throughout the app. On macOS, use Command in place of Ctrl.
+2. Lighter starts compressing new files automatically. To choose settings first, turn off **Auto start** under the gear’s **Output** tab before adding files. Select a file, change its settings, then save. The toolbar’s **Start** button applies pending edits and runs all waiting files.
+3. Use **Compress**, **Convert**, **Resize**, **Trim**, or **Pages** in any order. A dot marks edited tabs. The title shows **Unsaved changes** when you edit a single waiting, stopped, or completed file. Hover over the main button or focus it with Tab for a summary. **Apply** runs pending edits together. **Discard** drops them. The gear changes defaults for future files.
+4. The file panel shows **Ready**, progress, **Saved**, or **Done · Unchanged**. A saved copy has a name, size, and change in bytes. **Open result** opens it outside Lighter. The folder icon reveals it in your file manager. **Ctrl+Enter** opens the result and **Ctrl+Shift+C** copies its path.
+
+### Make another version
+
+- To convert a clip to MP4 and then GIF, keep the original clip selected. Choose **Convert → MP4**, save, then choose **GIF** and save again. **Beside original** keeps both files. **Save another** numbers repeated names, such as `clip.lighter (2).gif`. If you reopen `clip.lighter.mp4` from disk and convert it to a GIF, Lighter names the copy `clip.lighter.gif` when available.
+- To edit the exported file itself, click its name or the **+** next to it. The copy opens in Lighter, ready for your next edit. For exported pages, one click selects the whole set. For a batch, select the files and click **+** beside the result count. No automatic conversion starts.
+- Click **Output** to switch to **Overwrite original** where available. Exports that require a separate file show **New copy**. **Undo** (**Ctrl+Z** or `lighter undo`) can restore an overwritten original while it remains in the Recycle Bin or Trash. For multiple exports of the same source, undo affects the latest set and leaves earlier copies in place.
+- Hold **Space** on a visual result for the split comparison and SSIMULACRA2 score. Drag finished results to another folder or open **…** for more file actions.
 
 **Intensity** controls the tradeoff between quality and file size. **Balanced** is the default. **Aggressive** favors smaller files. For lossless compression, choose **Lossless** and leave **Max size** off. **Max size** accepts a fixed target like `2 MB` or a whole percentage from `1%` to `100%`. For example, `60%` targets 6 MB for a 10 MB file and 3 MB for a 5 MB file. Results can exceed the target. Some formats can lower quality or downscale images to try to meet that target even with Lossless selected. Review metadata settings separately.
 
@@ -21,23 +28,28 @@ Open the gear and choose **About → File types** to see the 136 built-in input 
 | --- | --- |
 | Raster image | Choose JPEG, PNG, WebP, AVIF, JPEG XL, or GIF. JPEG fills transparent areas with white. GIF supports up to 256 colors per frame. Use Balanced or Aggressive for lossy conversion. |
 | Animated GIF | Use **Trim** to select a time range within each loop. **Resize** scales or crops every frame. Choose **Keep** for GIF or convert to animated WebP or PNG. |
-| SVG or SVGZ | Render a still PNG or GIF at the original dimensions or use **Resize** to scale or crop it. |
+| SVG or SVGZ | Render a PNG, GIF, or PDF at the original dimensions or use **Resize** to scale or crop it. |
 | Video | Choose MP4, MOV, MKV, WebM, AVI, or a silent looping GIF. WebM uses AV1 and AVI uses H.264. Select **Mute** to drop audio, or choose MP3, WAV, or FLAC to save only the first audio track. **Trim** also applies to extraction. |
 | Audio | Choose Opus, AAC, FLAC, MP3, or WAV. Converting a lossy recording to WAV or FLAC cannot restore lost detail. |
 | Font | Choose WOFF2, WOFF, or **Desktop**. Desktop restores the appropriate TTF or OTF container for the font. |
-| PDF, Word DOCX, OpenDocument ODT, or UTF-8 TXT | Choose one of the other three formats and click **Convert a copy**. This desktop tool reflows body text and explicit page breaks. Layout, tables, images, scans without selectable text, and legacy Word DOC are outside its scope. |
+| PDF, Word DOCX, OpenDocument ODT, or UTF-8 TXT | Select a destination in **Convert** and save the copy. Text conversion preserves body text and explicit page breaks. To keep a PDF page’s appearance, export it as a PDF, PNG, or JPEG. |
 
 Formats with only optimization tools, including ZIP archives, JSON, and XML, keep their own format. Document conversion reads up to 128 MiB of input, 8 MiB of extracted text, and 4,096 pages. PDF export requires characters supported by the bundled Inter font.
 
 ## Working with PDF pages
 
-Select a PDF on disk and open **Pages**. Enter a selection such as `1, 3-5` or leave the field blank for every page. The count updates before you save.
+Open a PDF on disk. **Pages** and **Convert** share the same page selection. Type a number such as `2`, a range such as `1, 3-5`, or leave it blank for every page. Lighter previews the first page in the selection when a renderer is available.
+
+- **Keep one page as PDF.** Leave the format at **PDF**, select **Extract**, enter `1`, and click **Save PDF**. Compression applies to the one-page document.
+- **Make a compressed JPEG.** Enter `2`, choose **Convert → JPEG**, and set **Intensity**, **DPI**, and an optional **Max size** in **Compress**. Click **Save JPEG**. Only page 2 is rendered and compressed. A size target applies to each image and can reduce the final dimensions. Use **PNG** for lossless output.
+
+For multiple pages, choose how to assemble the selection.
 
 - **Extract** saves the selection in the order you entered it.
 - **Split** creates one PDF per comma-separated range. A blank selection creates one file per page.
 - **Combine** lets you **Add PDFs**, use **Previous** and **Next** to select pages from each, and change their order with **Move up** and **Move down**. Check the combined page count before saving.
 
-Page tools preserve the appearance of the selected pages. Forms, signatures, and bookmarks may be omitted. Unlock protected PDFs first. Document tools always create new files beside the selected original, adding a number if the name is taken.
+JPEG and PNG create one image per selected page. PDF page tools preserve page appearance, though forms, signatures, and bookmarks may be omitted. Unlock protected PDFs first. Page exports go to the configured output folder or beside the PDF, with a number added if the name is taken.
 
 ## Pasting on the desktop
 
@@ -51,14 +63,16 @@ Use the controls beside the gear for the entire batch. Click a file for controls
 
 - **Pause** holds queued files and interrupts active work. **Resume** starts interrupted files over from their originals. Completed files keep their results.
 - **Stop** cancels unfinished work and leaves the files in view. **Clear** also removes them from the view. Both leave originals and saved results on disk.
-- **Inherit** clears the selected file's custom settings. Choose **Recompress** to use the batch settings again.
+- **Inherit** clears the selected file’s custom settings. Apply the change to use the batch settings again.
 
 The moving dots indicate activity even when the percentage holds steady. For a single long job, the title bar also shows elapsed time. Windows desktop file sizes follow Explorer. In **Max size**, `1 MB` still means 1,000,000 bytes and `1 MiB` means 1,048,576 bytes.
 
 ## Resizing and trimming
 
-- To make a GIF from a video, select **Convert → GIF**, then select up to 30 seconds under **Trim**. Choose **Beside original**. Balanced limits the long edge to 640 pixels and the frame rate to 20 fps. Aggressive uses up to 480 pixels and 12.5 fps. A clip shorter than the limit needs no trim.
-- For raster images, **Percent** scales both dimensions. **Fit** keeps the full image within a pixel box. **Crop** fills the box by trimming the edges around the center. **Smaller only** caps scaling at 100%. For small originals, Crop keeps the requested proportions and returns a smaller image.
+- For a photo, animation, or video, open **Resize** and pick **480p**, **720p**, **1080p**, **1440p**, **4K**, **Square**, or **Portrait**. Click a number to replace it, or drag horizontally. The preview reports the expected dimensions. Video dimensions round to even pixels when resizing.
+- **Percent** scales both sides. **Fit** keeps the whole frame inside the box. **Crop** trims the edges around the center to fill the box. Shading shows which edges will be removed. Square and Portrait choose Crop. **Smaller only** prevents enlargement. Switch it off if a small source needs to fill a larger size.
+- To make a silent GIF, select **Convert → GIF**. Use **Trim** for clips over 10 minutes. With Resize off, Balanced fits the long edge within 640 pixels and Aggressive within 480. Short clips use up to 20 or 12.5 frames per second respectively. Longer clips use fewer frames per second.
+- Keep the file selected after saving a GIF to see it play. Editing the crop or trim brings back the source. With reduced motion enabled, Lighter shows the first frame. If an external viewer shows a still image, open the GIF in a web browser to check its animation.
 - In **Trim**, drag the handles to choose a range or type positions in seconds or as timecodes such as `02:05.0`. An end value of `0` keeps the rest of the file. Click the timeline to seek. For videos, **Play** shows a silent preview in the selected tile. **Reset trim** restores the full length. Video trimming requires re-encoding and omits timed subtitles. Use Balanced or Aggressive and Audio Auto.
 - Resize and trim are off by default. Lighter keeps an explicitly edited result even if encoding it adds bytes. Use Beside to review the edit before replacing an original.
 

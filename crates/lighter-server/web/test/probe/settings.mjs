@@ -26,7 +26,7 @@ const schema = {
     images: { 'x-lighter-scope': 'group', 'x-lighter-index': 0, title: 'Images', properties: {
       resize: { title: 'Resize', enum: ['Off', 'Percent', 'Fit', 'Crop'] },
       resize_percent: { title: 'Scale', type: 'integer', default: 60 },
-      resize_width: { title: 'Width', type: 'integer', default: 1920 },
+      resize_width: { title: 'Width', type: 'integer', default: 1920, minimum: 1, maximum: 16384 },
       resize_height: { title: 'Height', type: 'integer', default: 1080 },
       smaller_only: { title: 'Smaller only', type: 'boolean', default: true },
     } },
@@ -35,6 +35,7 @@ const schema = {
       trim_end: { title: 'Trim end', type: 'number', default: 0, minimum: 0, maximum: 31536000, multipleOf: 0.1, 'x-lighter-unit': 's' },
     } },
     jpg: { 'x-lighter-scope': 'codec', 'x-lighter-group': 'images', 'x-lighter-extensions': ['jpg'], properties: {} },
+    webp: { 'x-lighter-scope': 'codec', 'x-lighter-group': 'images', 'x-lighter-extensions': ['webp'], properties: {} },
   },
 };
 
@@ -131,8 +132,15 @@ async function checkTip(page, name, expected) {
 
 async function checkSingle() {
   const page = await open();
+  assert.equal(await page.eval("$('#add-files').hidden"), true);
   await page.eval('pick()');
   await page.waitFor(`$('#download').textContent.includes('photo.lighter.webp')`);
+  assert.equal(await page.eval(`(() => {
+    let opened = false;
+    $('#picker').addEventListener('click', e => { opened = true; e.preventDefault(); }, { once: true });
+    $('#add-files').click();
+    return opened && !$('#add-files').hidden;
+  })()`), true);
   assert.match(await page.eval(`$('#live').textContent`), /\+50%/);
   await page.eval(`key('#files','Home')`);
   await page.waitFor(`$('[data-key=result] .text')?.textContent === 'photo.lighter.webp'`);
@@ -158,7 +166,7 @@ async function checkSingle() {
   assert.equal(await page.eval(`!$('[data-key=resize_percent] .value').disabled && !$('[data-key=smaller_only] .value').disabled`), true);
   await checkTip(page, 'reset', /Clear this file’s overrides/);
   await checkTip(page, 'discard', /Undo all pending settings changes/);
-  await checkTip(page, 'apply', /rerun the affected files/);
+  await checkTip(page, 'apply', /Apply to 1 file.*Scale 60%.*Smaller only.*Balanced/);
   assert.deepEqual(await layout(), baseline);
   await page.eval(`$('[data-key=resize] .value').click()`);
   assert.equal(await page.eval(`!$('[data-key=resize_width] .value').disabled && !$('[data-key=resize_height] .value').disabled && $('[data-key=resize_percent] .value').disabled`), true);
@@ -167,6 +175,19 @@ async function checkSingle() {
   assert.deepEqual(await layout(), baseline);
   await page.eval(`$('.c-reset').click()`);
   assert.equal(await page.eval(`$('.c-actions').hidden && $('[data-key=resize] .text').textContent === 'Off'`), true);
+  await page.eval(`[...document.querySelectorAll('.resolution')].find(b => b.textContent === '720p').click()`);
+  await checkTip(page, 'apply', /Fit 1280 × 720 px/);
+  await page.eval(`$('[data-key=resize_width] .value').click(); $('.edit').value = '99999'; key('.edit', 'Enter')`);
+  assert.equal(await page.eval(`$('.edit').getAttribute('aria-invalid')`), 'true');
+  await page.eval(`$('.edit').value = '820.5'; key('.edit', 'Enter')`);
+  assert.equal(await page.eval(`$('.edit').getAttribute('aria-invalid')`), 'true');
+  await page.eval(`$('.edit').value = '820'; key('.edit', 'Enter')`);
+  await checkTip(page, 'apply', /Fit 820 × 720 px/);
+  assert.deepEqual(await layout(), baseline);
+  await page.eval(`[...document.querySelectorAll('.resolution')].find(b => b.textContent === 'Portrait').click()`);
+  await checkTip(page, 'apply', /Crop 1080 × 1920 px/);
+  assert.deepEqual(await layout(), baseline);
+  await page.eval(`$('.c-discard').click()`);
   await page.eval(`$('#p-smaller_only-label').click()`);
   assert.match(await page.eval(`$('.c-guide').textContent`), /100%.*Crop.*smaller/);
   await page.eval(`$('#p-metadata-label').click()`);
@@ -226,6 +247,29 @@ async function checkSingle() {
   assert.equal(uploads.length, 3);
   assert.match(uploads[2], /"intensity":"aggressive"/);
   assert.match(uploads[2], /"max_size":"60%"/);
+  assert.equal(await page.eval(`(() => {
+    const plus = $('.use-result');
+    const label = $('.result-line .text');
+    const a = plus.getBoundingClientRect(), b = label.getBoundingClientRect();
+    return a.width >= 44 && a.height >= 44 && Math.abs((a.top + a.bottom) - (b.top + b.bottom)) < 2
+      && parseFloat(getComputedStyle(plus).fontSize) <= parseFloat(getComputedStyle(label).fontSize);
+  })()`), true, 'the smaller + stays centered beside the result with a full touch target');
+  await page.eval(`$('.use-result').click()`);
+  await page.waitFor(`$('.c-title').getAttribute('aria-label')?.endsWith('photo.lighter.webp')`);
+  assert.equal(uploads.length, 3, 'the result stays local until Apply');
+  assert.equal(await page.eval(`$('[data-key=result] .label').textContent`), 'Ready');
+  await page.eval(`key('#files','Home')`);
+  await page.waitFor(`$('.use-result')`);
+  await page.eval(`$('.use-result').click()`);
+  assert.equal(await page.eval(`$('#files').getAttribute('aria-label')`), '2 files');
+  await page.eval(`[...document.querySelectorAll('.resolution')].find(b => b.textContent === 'Square').click()`);
+  await checkTip(page, 'apply', /Apply to 1 file.*Crop 1080 × 1080 px/);
+  await page.eval(`$('.c-apply').click()`);
+  await page.waitFor(`$('.c-actions').hidden`);
+  assert.equal(uploads.length, 4, 'only the reused result is submitted');
+  assert.match(uploads[3], /photo\.lighter\.webp/);
+  assert.match(uploads[3], /local result/);
+  assert.match(uploads[3], /"resize":"crop"/);
   await page.eval(`$('#gear').click(); [...document.querySelectorAll('.tab')].find(t => t.textContent === 'Video').click()`);
   assert.equal(await page.eval(`$('[data-key=trim_start] .text').textContent`), 'Off');
   await page.eval(`key('[data-key=trim_start] .value', 'ArrowUp')`);
@@ -256,6 +300,13 @@ async function checkSession(count) {
   if (count === 2) {
     await page.eval(`$('[data-key=result] button').click()`);
     await downloaded('file-0000000.webp', 'server result');
+    const before = uploads.length;
+    await page.eval(`$('.use-result').click(); $('.use-result')?.click()`);
+    await page.waitFor(`$('[data-key=result] .label')?.textContent === 'Ready'`);
+    assert.equal(await page.eval(`$('#files').getAttribute('aria-label')`), '3 files');
+    assert.equal(uploads.length, before, 'a server result can be reused without another upload');
+    await page.eval(`key('#files', 'Delete'); key('#files', 'Home')`);
+    await page.waitFor(`$('[data-key=result] .text')?.textContent === 'file-0000000.webp'`);
   }
   const start = applies.length;
   await page.eval(`$('[data-key=intensity] .value').click(); key('#files', 'Delete'); key('#files', 'z', { ctrlKey: true }); key('#files', 'Home')`);

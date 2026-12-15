@@ -18,12 +18,13 @@ pub enum ResultAction {
     CopyOriginalPath,
     Rerun,
     Remove,
+    UseResult,
 }
 
 impl ResultAction {
     pub const RESULT: [Self; 3] = [Self::Open, Self::Reveal, Self::CopyPath];
     pub const ORIGINAL: [Self; 3] = [Self::OpenOriginal, Self::RevealOriginal, Self::CopyOriginalPath];
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Open,
         Self::Reveal,
         Self::CopyPath,
@@ -32,6 +33,7 @@ impl ResultAction {
         Self::CopyOriginalPath,
         Self::Rerun,
         Self::Remove,
+        Self::UseResult,
     ];
 
     pub fn original(self) -> bool {
@@ -48,6 +50,7 @@ impl ResultAction {
             Self::CopyOriginalPath => "Copy original path",
             Self::Rerun => "Run again",
             Self::Remove => "Remove from list",
+            Self::UseResult => "Use result",
         }
     }
 }
@@ -57,6 +60,7 @@ impl ResultAction {
 pub(super) struct FileResult {
     pub name: String,
     pub original: bool,
+    pub count: usize,
     pub heading: &'static str,
     pub size: String,
 }
@@ -79,8 +83,9 @@ impl FileResult {
         if !original && info.path.is_some() && backend.source_path(index).is_none() {
             size.push_str(" · Undo restores original");
         }
-        let heading = if original { "Unchanged" } else { "Result" };
-        Some(Self { name: path.file_name()?.to_string_lossy().into_owned(), original, heading, size })
+        let heading = if original { "Done · Unchanged" } else { "Saved" };
+        let count = if original { 1 } else { backend.output_count(index).max(1) };
+        Some(Self { name: path.file_name()?.to_string_lossy().into_owned(), original, count, heading, size })
     }
 
     pub fn source(backend: &dyn Backend, index: FileIndex, info: &FileInfo, result: Option<&Self>) -> Option<Self> {
@@ -91,6 +96,7 @@ impl FileResult {
         Some(Self {
             name: path.file_name()?.to_string_lossy().into_owned(),
             original: true,
+            count: 1,
             heading: "Original",
             size: format_size(info.bytes_in),
         })
@@ -109,7 +115,7 @@ pub(super) fn display_file(backend: &dyn Backend, index: FileIndex) -> Option<Fi
         && let Some(path) = backend.output_path(index)
         && let Some(name) = path.file_name()
     {
-        info.name = format!("Result · {}", name.to_string_lossy());
+        info.name = format!("Saved · {}", name.to_string_lossy());
     }
     Some(info)
 }
@@ -139,6 +145,11 @@ impl Ui {
 
     pub(super) fn result_action(&mut self, file: FileIndex, action: ResultAction) {
         match action {
+            ResultAction::UseResult => {
+                let result = self.backend.import_results(&[file]);
+                self.report(result);
+                return;
+            }
             ResultAction::Rerun => {
                 let result = self.backend.rerun(&[file]);
                 self.report(result);
@@ -174,7 +185,7 @@ impl Ui {
                 self.copy_feedback = Some("Path copied");
                 UiAction::CopyText(text.to_owned())
             }
-            ResultAction::Rerun | ResultAction::Remove => return,
+            ResultAction::Rerun | ResultAction::Remove | ResultAction::UseResult => return,
         });
     }
 }

@@ -81,7 +81,7 @@ impl Ui {
                     && let Some(output) = self.backend.output_path(file)
                 {
                     message
-                        .push_str(&format!("\nResult · {}", output.file_name().unwrap_or_default().to_string_lossy()));
+                        .push_str(&format!("\nSaved · {}", output.file_name().unwrap_or_default().to_string_lossy()));
                 }
                 let error_start = message.len();
                 if let Some(error) = info.error {

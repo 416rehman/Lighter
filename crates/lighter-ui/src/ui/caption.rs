@@ -8,14 +8,21 @@ use lighter_plugin_sdk::bytesize::format_count_grouped;
 
 #[derive(Default)]
 pub(super) struct Caption {
-    state: (Totals, Option<u8>, Option<RunState>, u64),
+    state: (Totals, Option<u8>, Option<RunState>, u64, bool),
     started: Option<f64>,
     label: String,
     short: String,
 }
 
+pub(super) fn show_pending(t: Totals, state: Option<RunState>) -> bool {
+    !t.discovering
+        && t.failed == 0
+        && t.files > 0
+        && (t.finished >= t.files || (t.files == 1 && matches!(state, Some(RunState::Ready | RunState::Stopped))))
+}
+
 impl Caption {
-    pub(super) fn update(&mut self, t: Totals, cells: &CellMirror, now: f64, batch: Option<RunState>) {
+    pub(super) fn update(&mut self, t: Totals, cells: &CellMirror, now: f64, batch: Option<RunState>, pending: bool) {
         let single = if t.files == 1
             && let Some(Outcome::Running { progress }) = cells.get(0).map(|c| c.outcome())
         {
@@ -33,7 +40,7 @@ impl Caption {
             self.started = None;
             0
         };
-        let key = (t, single, state, elapsed);
+        let key = (t, single, state, elapsed, pending);
         if self.state == key {
             return;
         }
@@ -41,17 +48,26 @@ impl Caption {
         let n = format_count_grouped(t.files);
         let noun = if t.files == 1 { "file" } else { "files" };
         let done = t.finished.min(t.files);
-        (self.label, self.short) = if matches!(state, Some(RunState::Paused | RunState::Stopped)) {
+        (self.label, self.short) = if pending && show_pending(t, state) {
+            ("Unsaved changes".into(), "Unsaved".into())
+        } else if matches!(state, Some(RunState::Paused | RunState::Stopped)) {
             let status = if state == Some(RunState::Paused) { "Paused" } else { "Stopped" };
             (format!("{status} · {} of {n} finished", format_count_grouped(done)), status.into())
         } else if t.discovering {
             (format!("Scanning · {n} {noun}"), "Scanning".into())
         } else if t.files == 0 {
             (String::new(), String::new())
+        } else if state == Some(RunState::Ready) && done < t.files {
+            let remaining = format_count_grouped(t.files - done);
+            let ready = if done == 0 {
+                format!("Ready · {n} {noun}")
+            } else {
+                format!("{remaining} ready · {} done", format_count_grouped(done))
+            };
+            (ready, "Ready".into())
         } else if done < t.files {
             let phase = match state {
                 Some(RunState::Queued) => "Queued",
-                Some(RunState::Ready) => "Ready",
                 Some(_) => "Optimizing",
                 None => "Stopped",
             };
@@ -76,14 +92,15 @@ impl Caption {
             (format!("{n} {noun} · {failed}"), failed)
         } else {
             let saved = t.bytes_in.saturating_sub(t.bytes_out);
-            let summary = if t.bytes_out > t.bytes_in {
-                format!("{} larger", format_size(t.bytes_out - t.bytes_in))
-            } else if saved == 0 {
-                "Finished".into()
-            } else {
-                format!("{} saved", format_size(saved))
-            };
-            (format!("{n} {noun} · {summary}"), summary)
+            let mut label = if t.files == 1 { "Done".to_owned() } else { format!("Done · {n} {noun}") };
+            if t.bytes_out > t.bytes_in {
+                label.push_str(&format!(" · {} larger", format_size(t.bytes_out - t.bytes_in)));
+            } else if saved > 0 {
+                label.push_str(&format!(" · {} saved", format_size(saved)));
+            } else if counts.settled == t.files {
+                label.push_str(" · Unchanged");
+            }
+            (label, "Done".into())
         };
         if t.files > 0 && t.skipped > 0 {
             self.label.push_str(&format!(" · {} skipped", format_count_grouped(t.skipped)));
@@ -117,25 +134,33 @@ mod tests {
         let mut caption = Caption::default();
         let mut cells = CellMirror::new();
         let mut t = Totals { files: 1, bytes_in: 1000, bytes_out: 1100, finished: 1, ..Totals::default() };
-        caption.update(t, &cells, 0., None);
+        caption.update(t, &cells, 0., None, false);
         assert!(caption.label.contains("larger"));
+        caption.update(t, &cells, 0., None, true);
+        assert_eq!(caption.label, "Unsaved changes");
+        caption.update(t, &cells, 0., None, false);
+        assert!(caption.label.starts_with("Done"));
         t.files = 1_000_000;
         t.finished = 350_000;
         t.discovering = true;
-        caption.update(t, &cells, 0., None);
+        caption.update(t, &cells, 0., None, false);
         assert!(caption.label.starts_with("Scanning"));
         t.discovering = false;
         cells.apply(crate::cells::CellUpdate { index: 0, packed: Cell::pack(0, CellState::Active, false, 58, 0, 0).0 });
-        caption.update(t, &cells, 0., None);
+        caption.update(t, &cells, 0., None, false);
         assert_eq!(caption.label, "Optimizing · 350,000 of 1,000,000 · 35%");
         t.files = 1;
         t.finished = 0;
-        caption.update(t, &cells, 1., None);
+        caption.update(t, &cells, 1., None, false);
         assert_eq!(caption.label, "Optimizing · 58%");
-        caption.update(t, &cells, 5., Some(RunState::Paused));
+        caption.update(t, &cells, 5., Some(RunState::Paused), false);
         assert_eq!(caption.short, "Paused");
-        caption.update(t, &cells, 7., Some(RunState::Stopped));
+        caption.update(t, &cells, 7., Some(RunState::Stopped), false);
         assert_eq!(caption.short, "Stopped");
+        for state in [RunState::Stopped, RunState::Ready] {
+            caption.update(t, &cells, 7., Some(state), true);
+            assert_eq!(caption.label, "Unsaved changes");
+        }
     }
 
     #[test]
@@ -146,7 +171,7 @@ mod tests {
         let mut step = |time, state, progress| {
             let packed = Cell::pack(0, state, false, progress, 0, 0).0;
             cells.apply(crate::cells::CellUpdate { index: 0, packed });
-            caption.update(t, &cells, time, None);
+            caption.update(t, &cells, time, None, false);
             caption.label.clone()
         };
         assert_eq!(step(10., CellState::Active, 2), "Optimizing · 2%");

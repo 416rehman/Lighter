@@ -16,7 +16,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub use lighter_core::cells::{QUEUED_PAUSED, QUEUED_STOPPED};
+pub use lighter_core::cells::{QUEUED_PAUSED, QUEUED_READY, QUEUED_STOPPED};
 pub use lighter_core::session::RunState;
 pub use lighter_plugin_sdk::{ParamDef, ParamKind, ParamValue};
 
@@ -323,6 +323,8 @@ pub enum RunAction {
 pub enum BackendEvent {
     /// Files `first .. first + count` exist; their cells are already sized by `drain_cells`.
     FilesAdded { first: FileIndex, count: u32 },
+    /// A completed export was opened for further edits. Its cells are ready.
+    ResultsImported(Vec<FileIndex>),
     /// Name, sizes, result or error of a file changed.
     FileUpdated(FileIndex),
     /// A preview or waveform became available.
@@ -503,6 +505,41 @@ pub trait Backend {
     /// Where a finished file's result was written (drag-out, reveal); `None` until it is done,
     /// for files already optimal (the original stays the result) and for in-memory inputs.
     fn output_path(&self, _index: FileIndex) -> Option<PathBuf> {
+        None
+    }
+
+    /// Pending page selection and target format for a document.
+    fn document_plan(&self, _index: FileIndex) -> Option<crate::engine::documents::DocumentPlan> {
+        None
+    }
+
+    fn document_pending(&self, _index: FileIndex) -> bool {
+        false
+    }
+
+    fn set_document_plan(
+        &mut self,
+        _index: FileIndex,
+        _plan: Option<crate::engine::documents::DocumentPlan>,
+    ) -> Result<(), BackendError> {
+        Err(BackendError::NotConnected)
+    }
+
+    /// Bring all saved files from the requested inputs into one ready selection.
+    fn import_results(&mut self, _indices: &[FileIndex]) -> Result<(), BackendError> {
+        Err(BackendError::NotConnected)
+    }
+
+    fn is_result_input(&self, _index: FileIndex) -> bool {
+        false
+    }
+
+    fn output_count(&self, index: FileIndex) -> usize {
+        usize::from(self.output_path(index).is_some())
+    }
+
+    /// Actual display pixels of a completed result, independently of the preview texture.
+    fn output_dimensions(&self, _index: FileIndex) -> Option<(u32, u32)> {
         None
     }
 

@@ -269,6 +269,7 @@ pub(crate) async fn receive(state: &AppState, mut multipart: Multipart, kind: Ki
         if cleanup.core.is_none() {
             let core = state.engine.create_session(SessionOptions {
                 auto_start: kind == Kind::Batch && overrides.is_empty(),
+                reuse_outputs: true,
                 priority: if kind == Kind::Single { Priority::Interactive } else { Priority::Bulk },
                 ..SessionOptions::default()
             });

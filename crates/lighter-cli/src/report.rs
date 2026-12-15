@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use lighter_core::files::FileStatus;
 use lighter_core::format::{
-    format_count_grouped, format_duration, format_file_count, format_savings, format_si, format_transition,
+    format_count_grouped, format_duration, format_file_count, format_result, format_si, format_transition,
     middle_truncate,
 };
 use lighter_core::session::{FileInfo, Totals};
@@ -278,8 +278,9 @@ impl Reporter {
         let line = match info.status {
             FileStatus::Done => {
                 let sizes = format!("{:>9} \u{2192} {:>9}", format_si(info.size_before), format_si(info.size_after));
-                let savings = format!("{:>5}", format_savings(info.size_before, info.size_after));
-                let mut line = format!("{}  {sizes}  {}", self.pad(&name), self.style.savings(&savings));
+                let change = format!("{:>5}", format_result(info.size_before, info.size_after));
+                let change = self.style.size_change(&change, info.size_after < info.size_before);
+                let mut line = format!("{}  {sizes}  {change}", self.pad(&name));
                 // A converted file's new name is worth a glance; name.lighter.ext goes without saying.
                 let converted = |out: &Path| {
                     let ext = |p: &Path| p.extension().map(|e| e.to_string_lossy().to_ascii_lowercase());
@@ -416,11 +417,11 @@ impl Reporter {
                 format_file_count(tally.processed()),
                 format_transition(tally.bytes_before, tally.bytes_after)
             );
-            let savings = format!("({})", format_savings(tally.bytes_before, tally.bytes_after));
+            let change = format!("({})", format_result(tally.bytes_before, tally.bytes_after));
             lines.push(format!(
                 "{}{}{}",
                 self.style.strong(&headline),
-                self.style.savings(&savings),
+                self.style.size_change(&change, tally.bytes_after < tally.bytes_before),
                 self.style.muted(&format!("  in {}", format_duration(elapsed)))
             ));
         }

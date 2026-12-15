@@ -223,6 +223,9 @@ test('values display, parse, validate and step like ParamDef', () => {
   assert.equal(parseValue(maxSize, 'off'), null);
   assert.equal(parseValue(dpi, '1000'), 600);
   assert.equal(parseValue(dpi, '149.6'), 150);
+  assert.throws(() => parseValue(dpi, '1000', { editing: true }), /whole number from 36 to 600/);
+  assert.throws(() => parseValue(dpi, '149.6', { editing: true }), /whole number/);
+  assert.equal(parseValue(dpi, '600', { editing: true }), 600);
   assert.throws(() => parseValue(dpi, 'abc'), RangeError);
   assert.equal(parseValue(ids, 'off'), false);
   assert.throws(() => validateValue(intensity, 7), RangeError);

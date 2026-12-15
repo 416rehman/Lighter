@@ -406,13 +406,222 @@ fn settings_draft_freezes_all_scopes_and_reruns_only_effective_changes() {
 }
 
 #[test]
-fn live_reapply_replaces_the_previous_output() {
+fn beside_reruns_keep_previous_copies_even_when_there_is_no_new_result() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("copies");
+    let input = write(&dir, "a.ltst", &sample(b"LTST", 3, 20));
+    let engine = engine(t.path());
+    let session = engine.create_session(SessionOptions::default());
+    session.add_paths([input.clone()]);
+    assert!(session.wait_idle(WAIT));
+    let id = id_of(&session, "a.ltst");
+    let first = session.file(id).unwrap().output.unwrap();
+    let bytes = std::fs::read(&first).unwrap();
+    let taken = write(&dir, "a.lighter (2).ltst", b"already here");
+    session.rerun(&[id]);
+    assert!(session.wait_idle(WAIT));
+    let latest = session.file(id).unwrap().output.unwrap();
+    assert_eq!(latest, dir.join("a.lighter (3).ltst"));
+    assert_eq!(std::fs::read(&taken).unwrap(), b"already here");
+    assert_eq!(std::fs::read(&first).unwrap(), bytes);
+
+    session.undo().unwrap();
+    assert!(!latest.exists());
+    assert_eq!(std::fs::read(&first).unwrap(), bytes);
+    session.redo().unwrap();
+    // An incompressible source must not cause any previous copy to disappear.
+    std::fs::write(input, b"LTSTabcdef").unwrap();
+    session.rerun(&[id]);
+    assert!(session.wait_idle(WAIT));
+    let file = session.file(id).unwrap();
+    assert_eq!(file.status, FileStatus::Optimal);
+    assert!(file.output.is_none());
+    assert_eq!(std::fs::read(first).unwrap(), bytes);
+    assert_eq!(std::fs::read(latest).unwrap(), bytes);
+}
+
+#[derive(Debug, PartialEq, Clone)]
+struct Pages(u16);
+
+impl lighter_core::session::ExportPlan for Pages {
+    fn prepare(
+        &self,
+        job: &lighter_core::session::ExportJob<'_>,
+    ) -> Result<Vec<lighter_core::session::ExportFile>, lighter_plugin_sdk::CodecError> {
+        (1..=self.0)
+            .map(|number| {
+                let path = job.input.scratch().join(format!("page-{number}.ltst"));
+                std::fs::write(&path, sample(b"LTST", number as u8, 8))?;
+                job.optimize(path, &format!(" - page {number}"), "ltst", job.config, job.sink)
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn page_sets_share_a_draft_and_undo_unit_including_total_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = sample(b"LTST", 1, 20);
+    let input = write(dir.path(), "book.ltst", &original);
+    let session = engine(dir.path()).create_session(SessionOptions::default());
+    session.add_paths([input.clone()]);
+    assert!(session.wait_idle(WAIT));
+    let id = id_of(&session, "book.ltst");
+    let previous = session.output_paths(id);
+    let mut draft = session.settings_draft();
+    draft.set_export(id, Some(Pages(3)));
+    assert_eq!(draft.affected(), 1);
+    assert!(session.export::<Pages>(id).is_none());
+    draft.discard();
+    assert!(draft.export::<Pages>(id).is_none());
+    draft.set_export(id, Some(Pages(3)));
+    assert_eq!(draft.take_update().unwrap().apply(), 1);
+    assert!(session.wait_idle(WAIT));
+    let outputs = session.output_paths(id);
+    assert_eq!(outputs.len(), 3);
+    let size: u64 = outputs.iter().map(|p| p.metadata().unwrap().len()).sum();
+    assert_eq!(session.file(id).unwrap().size_after, size);
+    draft.set_export(id, None::<Pages>);
+    draft.set_export(id, Some(Pages(3)));
+    assert!(!draft.has_changes());
+    assert_eq!(session.undo().unwrap().files, 3);
+    assert!(outputs.iter().all(|f| !f.exists()));
+    assert!(previous.iter().all(|f| f.exists()));
+    assert_eq!(session.output_count(id), 0);
+    assert!(session.import_results(&[id]).is_err());
+    assert_eq!(session.redo().unwrap().files, 3);
+    assert_eq!(session.output_paths(id), outputs);
+    assert_eq!(session.file(id).unwrap().size_after, size);
+    // A newer single-file export supersedes every part in the undo journal.
+    draft.set_export(id, Some(Pages(1)));
+    assert_eq!(draft.take_update().unwrap().apply(), 1);
+    assert!(session.wait_idle(WAIT));
+    assert_eq!(session.output_count(id), 1);
+    assert_eq!(session.undo().unwrap().files, 1);
+    assert!(outputs.iter().all(|f| f.exists()));
+    assert_eq!(std::fs::read(input).unwrap(), original);
+}
+
+#[test]
+fn import_results_selects_a_whole_batch_once_and_never_auto_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = write(dir.path(), "book.ltst", &sample(b"LTST", 1, 20));
+    let session = engine(dir.path()).create_session(SessionOptions::default());
+    session.add_paths([input.clone()]);
+    assert!(session.wait_idle(WAIT));
+    let id = id_of(&session, "book.ltst");
+    let mut draft = session.settings_draft();
+    draft.set_export(id, Some(Pages(120)));
+    draft.take_update().unwrap().apply();
+    assert!(session.wait_idle(WAIT));
+    let paths = session.output_paths(id);
+    assert_eq!(paths.len(), 120);
+    // A missing output is one failed request, with no partial imports.
+    let last = paths.last().unwrap();
+    let bytes = std::fs::read(last).unwrap();
+    std::fs::remove_file(last).unwrap();
+    assert!(session.import_results(&[id]).is_err());
+    assert_eq!(session.len(), 1);
+    std::fs::write(last, bytes).unwrap();
+    let imported = session.import_results(&[id]).unwrap();
+    assert_eq!(imported.len(), 120);
+    assert_eq!(session.import_results(&[id]).unwrap(), imported);
+    assert_eq!(session.len(), 121);
+    assert!(session.is_idle());
+    assert_eq!(session.run_state(None), Some(RunState::Ready));
+    for (file, path) in imported.iter().zip(&paths) {
+        assert_eq!(session.path(*file).as_ref(), Some(path));
+        assert_eq!(session.run_state(Some(*file)), Some(RunState::Ready));
+        assert_eq!(session.output_count(*file), 0);
+    }
+    assert!(session.errors().is_empty());
+}
+
+#[test]
+fn reuse_selection_checks_every_folder_before_importing_any_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = write(&dir.path().join("a"), "one.ltst", &sample(b"LTST", 1, 25));
+    let b = write(&dir.path().join("b"), "two.ltst", &sample(b"LTST", 1, 30));
+    let session = engine(dir.path()).create_session(SessionOptions::default());
+    session.add_paths([a, b]);
+    assert!(session.wait_idle(WAIT));
+    let a = id_of(&session, "one.ltst");
+    let b = id_of(&session, "two.ltst");
+    let first = session.output_paths(a).remove(0);
+    let last = session.output_paths(b).remove(0);
+    let bytes = std::fs::read(&last).unwrap();
+    std::fs::remove_file(&last).unwrap();
+    assert!(session.import_results(&[a, b]).is_err());
+    assert_eq!(session.len(), 2);
+    std::fs::write(&last, bytes).unwrap();
+    let files = session.import_results(&[a, b, a]).unwrap();
+    assert_eq!(files.len(), 2);
+    assert_eq!(session.import_results(&[a, b]).unwrap(), files);
+    assert_eq!(session.len(), 4);
+    assert_eq!(session.path(files[0]), Some(first));
+    assert_eq!(session.path(files[1]), Some(last));
+    assert!(session.is_idle());
+}
+
+#[test]
+fn a_chained_edit_uses_the_next_free_name_and_protects_both_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut original = b"LTST".to_vec();
+    original.extend(std::iter::repeat_n(255, 255 * 128));
+    let input = write(dir.path(), "cover.ltst", &original);
+    let engine = engine(dir.path());
+    let session = engine.create_session(SessionOptions::default());
+    session.add_paths([input.clone()]);
+    assert!(session.wait_idle(WAIT));
+    let source = id_of(&session, "cover.ltst");
+    let first = session.output_paths(source)[0].clone();
+    let first_bytes = std::fs::read(&first).unwrap();
+    let file = session.import_results(&[source]).unwrap()[0];
+    let info = session.file(file).unwrap();
+    let at = Target::File { file, group: info.group.unwrap(), codec: info.codec };
+    let mut draft = session.settings_draft();
+    draft.set(at, "intensity", ParamValue::Enum(2)).unwrap();
+    draft.set(at, "output", ParamValue::Enum(1)).unwrap();
+    assert_eq!(draft.take_update().unwrap().apply(), 1);
+    assert!(session.wait_idle(WAIT));
+    assert_eq!(session.output_paths(file), [dir.path().join("cover.lighter (2).ltst")]);
+    assert_eq!(session.import_results(&[source]).unwrap(), [file]);
+    assert_eq!(session.run_state(Some(file)), Some(RunState::Finished));
+    assert_eq!(std::fs::read(&first).unwrap(), first_bytes);
+    assert_eq!(std::fs::read(&input).unwrap(), original);
+}
+
+#[test]
+fn switching_from_overwrite_to_beside_preserves_both_edits_and_restores_the_source() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().join("change-mode");
+    let original = sample(b"LTST", 1, 25);
+    let input = write(&dir, "clip.ltst", &original);
+    let engine = engine(t.path());
+    let session = engine.create_session(SessionOptions::default());
+    let all = Target::Session(Scope::All);
+    session.set_override(all, "output", ParamValue::Enum(1)).unwrap();
+    session.add_paths([input.clone()]);
+    assert!(session.wait_idle(WAIT));
+    let previous = std::fs::read(&input).unwrap();
+    assert_ne!(previous, original);
+    session.set_override(all, "output", ParamValue::Enum(0)).unwrap();
+    wait_applied(&session);
+    let latest = session.file(id_of(&session, "clip.ltst")).unwrap().output.unwrap();
+    assert_eq!(latest, dir.join("clip.lighter (2).ltst"));
+    assert_eq!(std::fs::read(&input).unwrap(), original);
+    assert_eq!(std::fs::read(dir.join("clip.lighter.ltst")).unwrap(), previous);
+    assert_eq!(std::fs::read(latest).unwrap(), previous);
+}
+
+#[test]
+fn live_reapply_can_reuse_private_outputs() {
     let t = tempfile::tempdir().unwrap();
     let work = t.path().join("w");
     write(&work, "a.ltst", &sample(b"LTST", 3, 20));
     write(&work, "b.ltst", &sample(b"LTST", 4, 20));
     let engine = engine(t.path());
-    let s = engine.create_session(SessionOptions::default());
+    let s = engine.create_session(SessionOptions { reuse_outputs: true, ..SessionOptions::default() });
     s.add_paths([work.clone()]);
     assert!(s.wait_idle(WAIT));
     assert_eq!(s.totals().done, 2);
@@ -651,7 +860,8 @@ fn dedupe_remove_and_explicit_files() {
     assert!(s.wait_idle(WAIT));
     assert_eq!(s.totals().done, 3);
     assert!(!work.join("c.lighter.ltst").exists());
-    assert!(work.join("kept.lighter.lighter.ltst").exists());
+    assert_eq!(std::fs::read(&explicit_output).unwrap(), sample(b"LTST", 4, 3));
+    assert!(work.join("kept.lighter (2).ltst").exists());
     assert_eq!(status_of(&s, "a.ltst"), FileStatus::Done);
 }
 

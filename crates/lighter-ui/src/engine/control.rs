@@ -19,7 +19,8 @@ const SAVE_DELAY: Duration = Duration::from_millis(300);
 
 pub(crate) enum Command {
     Submit(Submission),
-    Apply(SettingsUpdate),
+    ImportResults(Vec<FileId>),
+    Apply(SettingsUpdate, Vec<FileId>),
     Undo,
     Redo,
     CancelAll,
@@ -223,8 +224,19 @@ fn submit(shared: &Arc<Shared>, submission: Submission) {
 
 fn on_session(shared: &Arc<Shared>, session: &Session, command: Command) {
     match command {
-        Command::Apply(update) => {
-            update.apply();
+        Command::ImportResults(ids) => match session.import_results(&ids) {
+            Ok(files) => {
+                // Pipe::drain delivers FilesAdded before ResultsImported.
+                let misc = shared.catalog().map_or(0, |c| c.misc);
+                let mut pipe = shared.pipe();
+                pipe.scan(session.cells(), misc);
+                let indices = files.iter().filter_map(|f| pipe.ui_of(f.0)).collect();
+                pipe.push_event(BackendEvent::ResultsImported(indices));
+            }
+            Err(e) => shared.notice(super::sentence(&e.to_string())),
+        },
+        Command::Apply(update, selected) => {
+            update.apply_and_start(&selected);
             shared.bump();
         }
         // The report arrives as `Undone`/`Redone` and is shown from there.

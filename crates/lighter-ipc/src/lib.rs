@@ -47,6 +47,8 @@ mod endpoint;
 mod json;
 pub mod list_file;
 mod path;
+#[cfg(feature = "server")]
+pub mod pdf_action;
 mod protocol;
 mod rand;
 #[cfg(feature = "server")]

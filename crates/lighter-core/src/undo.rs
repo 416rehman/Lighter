@@ -134,19 +134,19 @@ enum Line {
         created: i64,
     },
     Commit {
-        file: u32,
+        file: u64,
         entry: CommitEntry,
     },
     Revert {
-        file: u32,
+        file: u64,
     },
     Undo {
-        file: u32,
+        file: u64,
         #[serde(default)]
         output_trash: Option<TrashRecord>,
     },
     Redo {
-        file: u32,
+        file: u64,
         #[serde(default)]
         original_trash: Option<TrashRecord>,
     },
@@ -167,10 +167,27 @@ pub struct JournalFile {
 pub struct JournalState {
     pub session: String,
     pub created: i64,
-    pub files: BTreeMap<u32, JournalFile>,
+    pub files: BTreeMap<u64, JournalFile>,
 }
 
 impl JournalState {
+    /// A newer primary result supersedes the previous export as a whole. Parts
+    /// are contiguous, so single-output files never require a scan of the journal.
+    fn clear_parts(&mut self, file: u64) {
+        let mut key = file;
+        while let Some(next) = key.checked_add(1 << 32) {
+            if self.files.remove(&next).is_none() {
+                break;
+            }
+            key = next;
+        }
+    }
+
+    /// All journal entries belonging to one input, in export order.
+    pub(crate) fn parts(&self, file: u32) -> impl Iterator<Item = &JournalFile> {
+        std::iter::successors(Some(u64::from(file)), |id| id.checked_add(1 << 32)).map_while(|id| self.files.get(&id))
+    }
+
     pub fn applied(&self) -> usize {
         self.files.values().filter(|f| !f.undone).count()
     }
@@ -186,9 +203,13 @@ impl JournalState {
                 self.created = created;
             }
             Line::Commit { file, entry } => {
+                if file <= u64::from(u32::MAX) {
+                    self.clear_parts(file);
+                }
                 self.files.insert(file, JournalFile { entry, undone: false, output_trash: None });
             }
             Line::Revert { file } => {
+                self.clear_parts(file);
                 self.files.remove(&file);
             }
             Line::Undo { file, output_trash } => {
@@ -361,18 +382,25 @@ impl Journal {
     }
 
     pub fn commit(&self, file: u32, entry: &CommitEntry) -> io::Result<()> {
-        self.append(&Line::Commit { file, entry: entry.clone() })
+        self.commit_part(file, 0, entry)
+    }
+
+    /// The primary key stays identical to a single-file journal. Additional outputs
+    /// share the low 32-bit input ID and have an independent trash record each.
+    pub(crate) fn commit_part(&self, file: u32, part: u32, entry: &CommitEntry) -> io::Result<()> {
+        let key = u64::from(file) | (u64::from(part) << 32);
+        self.append(&Line::Commit { file: key, entry: entry.clone() })
     }
 
     pub fn revert(&self, file: u32) -> io::Result<()> {
-        self.append(&Line::Revert { file })
+        self.append(&Line::Revert { file: file.into() })
     }
 
-    fn undone(&self, file: u32, output_trash: Option<TrashRecord>) -> io::Result<()> {
+    fn undone(&self, file: u64, output_trash: Option<TrashRecord>) -> io::Result<()> {
         self.append(&Line::Undo { file, output_trash })
     }
 
-    fn redone(&self, file: u32, original_trash: Option<TrashRecord>) -> io::Result<()> {
+    fn redone(&self, file: u64, original_trash: Option<TrashRecord>) -> io::Result<()> {
         self.append(&Line::Redo { file, original_trash })
     }
 
@@ -486,9 +514,9 @@ fn unchanged(path: &Path, size: u64) -> Result<(), String> {
 
 /// Undoes `files` (those not already undone): originals back from the trash, outputs to the
 /// trash. Writes journal lines when `journal` is given.
-pub fn undo(trash: &Trash, journal: Option<&Journal>, files: &mut BTreeMap<u32, JournalFile>) -> UndoReport {
+pub fn undo(trash: &Trash, journal: Option<&Journal>, files: &mut BTreeMap<u64, JournalFile>) -> UndoReport {
     let mut report = UndoReport::default();
-    let todo: Vec<u32> = files.iter().filter(|(_, f)| !f.undone).map(|(id, _)| *id).collect();
+    let todo: Vec<u64> = files.iter().filter(|(_, f)| !f.undone).map(|(id, _)| *id).collect();
     if todo.is_empty() {
         return report;
     }
@@ -508,7 +536,7 @@ pub fn undo(trash: &Trash, journal: Option<&Journal>, files: &mut BTreeMap<u32, 
         }
     }
     // Make sure each original is still in the trash before giving up its replacement.
-    let overwrite: Vec<u32> =
+    let overwrite: Vec<u64> =
         eligible.iter().copied().filter(|id| files[id].entry.mode == CommitMode::Overwrite).collect();
     let records: Vec<TrashRecord> = overwrite
         .iter()
@@ -529,9 +557,9 @@ pub fn undo(trash: &Trash, journal: Option<&Journal>, files: &mut BTreeMap<u32, 
             }
         }
     }
-    let mut restore_ids: Vec<u32> =
+    let mut restore_ids: Vec<u64> =
         eligible.iter().copied().filter(|id| restore_only.contains(id) && !blocked.contains(id)).collect();
-    let movable: Vec<u32> =
+    let movable: Vec<u64> =
         eligible.into_iter().filter(|id| !blocked.contains(id) && !restore_only.contains(id)).collect();
     let outputs: Vec<PathBuf> = movable.iter().map(|id| files[id].entry.output.clone()).collect();
     let trashed = trash.delete_many(&outputs);
@@ -600,9 +628,9 @@ fn missing_record(f: &JournalFile) -> TrashRecord {
 }
 
 /// Redoes undone `files`: outputs back from the trash, originals (Overwrite) to the trash again.
-pub fn redo(trash: &Trash, journal: Option<&Journal>, files: &mut BTreeMap<u32, JournalFile>) -> UndoReport {
+pub fn redo(trash: &Trash, journal: Option<&Journal>, files: &mut BTreeMap<u64, JournalFile>) -> UndoReport {
     let mut report = UndoReport::default();
-    let todo: Vec<u32> = files.iter().filter(|(_, f)| f.undone).map(|(id, _)| *id).collect();
+    let todo: Vec<u64> = files.iter().filter(|(_, f)| f.undone).map(|(id, _)| *id).collect();
     let mut ready = Vec::new();
     for id in todo {
         let f = &files[&id];
@@ -621,7 +649,7 @@ pub fn redo(trash: &Trash, journal: Option<&Journal>, files: &mut BTreeMap<u32, 
         ready.push(id);
     }
     // Originals of Overwrite files leave first so their outputs can take the name.
-    let overwrite: Vec<u32> =
+    let overwrite: Vec<u64> =
         ready.iter().copied().filter(|id| files[id].entry.mode == CommitMode::Overwrite).collect();
     let originals: Vec<PathBuf> = overwrite.iter().map(|id| files[id].entry.original.clone()).collect();
     let mut new_original_trash = std::collections::HashMap::new();

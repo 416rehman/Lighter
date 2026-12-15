@@ -4,6 +4,22 @@ All notable changes to Lighter are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+
+- Desktop page selection, conversion, and compression in a single PDF export, with a preview of the selected page.
+- Resolution shortcuts for images, animated GIFs, and video. The desktop shows the projected pixel size.
+- Add files from the toolbar, preview the action on hover or keyboard focus, and open a saved copy for another edit from its result row.
+- The selected GIF plays in the desktop preview after saving, including portrait crops from video.
+
+### Fixed
+
+- Saving a new version beside the original keeps earlier exports, including when switching formats. Repeated names receive a number.
+- The desktop distinguishes pending edits from completed results and shows the actual saved format, size, and dimensions when available.
+- Stopped and paused visual files retain their preview. The comparison keeps the proportions of cropped results.
+- Maximizing or resizing during a panel transition cancels pending window size changes.
+
 ## [1.0.2] - 2026-12-14
 
 ### Fixed

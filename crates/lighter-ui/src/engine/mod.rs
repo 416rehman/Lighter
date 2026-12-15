@@ -17,13 +17,14 @@ pub mod about;
 mod catalog;
 mod clipboard;
 mod control;
+pub mod documents;
 mod host;
 mod pipe;
 mod pump;
 pub(crate) mod settings;
 mod shell_menu;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
@@ -228,6 +229,8 @@ pub struct EngineBackend {
     again: bool,
     /// `has_overrides` answers for the current settings generation.
     overrides: RefCell<(u64, HashMap<Scope, bool>)>,
+    /// Avoid comparing a whole batch of overrides on every caption redraw.
+    pending: Cell<Option<(u64, bool)>>,
 }
 
 /// What the window and the single-instance server need from the adapter, from any thread.
@@ -280,6 +283,7 @@ impl EngineBackend {
             inbox: Vec::new(),
             again: false,
             overrides: RefCell::new((u64::MAX, HashMap::new())),
+            pending: Cell::new(None),
         }
     }
 
@@ -577,7 +581,14 @@ impl Backend for EngineBackend {
         if !scope.is_global()
             && let Some(update) = self.draft.as_mut().and_then(SettingsDraft::take_update)
         {
-            self.push(Command::Apply(update));
+            let selected = match scope {
+                Scope::File(i) => self.core(i).into_iter().collect(),
+                Scope::Selection { files, group } => {
+                    self.selection_targets(&files, group).into_iter().map(|(id, _, _)| id).collect()
+                }
+                _ => Vec::new(),
+            };
+            self.push(Command::Apply(update, selected));
             self.shared.bump();
         }
         Ok(())
@@ -816,7 +827,18 @@ impl Backend for EngineBackend {
     }
 
     fn has_pending_changes(&self, scope: &Scope) -> bool {
-        !scope.is_global() && self.draft.as_ref().is_some_and(SettingsDraft::has_changes)
+        if scope.is_global() {
+            return false;
+        }
+        let generation = self.settings_generation();
+        if let Some((cached, pending)) = self.pending.get()
+            && generation == cached
+        {
+            return pending;
+        }
+        let pending = self.draft.as_ref().is_some_and(SettingsDraft::has_changes);
+        self.pending.set(Some((generation, pending)));
+        pending
     }
 
     fn is_key_pending(&self, scope: &Scope, key: &str) -> bool {
@@ -918,23 +940,59 @@ impl Backend for EngineBackend {
         file.output
     }
 
+    fn document_plan(&self, index: FileIndex) -> Option<documents::DocumentPlan> {
+        let file = self.core(index)?;
+        match &self.draft {
+            Some(draft) => draft.export(file).cloned(),
+            None => self.shared.session.get()?.export(file),
+        }
+    }
+
+    fn document_pending(&self, index: FileIndex) -> bool {
+        self.core(index).zip(self.draft.as_ref()).is_some_and(|(id, draft)| draft.export_changed(id))
+    }
+
+    fn set_document_plan(
+        &mut self,
+        index: FileIndex,
+        plan: Option<documents::DocumentPlan>,
+    ) -> Result<(), BackendError> {
+        let id = self.core(index).ok_or(BackendError::NotConnected)?;
+        self.draft()?.set_export(id, plan);
+        self.shared.bump();
+        Ok(())
+    }
+
+    fn import_results(&mut self, indices: &[FileIndex]) -> Result<(), BackendError> {
+        self.shared.rejected_if_failed()?;
+        let files = indices
+            .iter()
+            .map(|&i| self.core(i))
+            .collect::<Option<_>>()
+            .ok_or_else(|| BackendError::Rejected("No saved result available".into()))?;
+        self.push(Command::ImportResults(files));
+        Ok(())
+    }
+
+    fn is_result_input(&self, index: FileIndex) -> bool {
+        self.core(index).zip(self.shared.session.get()).is_some_and(|(id, s)| s.is_result_input(id))
+    }
+
+    fn output_count(&self, index: FileIndex) -> usize {
+        self.core(index).zip(self.shared.session.get()).map_or(0, |(id, s)| s.output_count(id))
+    }
+
+    fn output_dimensions(&self, index: FileIndex) -> Option<(u32, u32)> {
+        self.shared.session.get()?.output_dimensions(self.core(index)?)
+    }
+
     fn source_path(&self, index: FileIndex) -> Option<PathBuf> {
         let core = self.core(index)?;
         let session = self.shared.session.get()?;
         let file = session.file(core)?;
         let path = file.path?;
-        // Never inspect the Recycle Bin on the UI thread. An overwrite may also
-        // change the extension, so comparing the two filenames is insufficient.
-        if file.status == FileStatus::Done
-            && !file.undone
-            && (file.output.as_ref() == Some(&path)
-                || session
-                    .resolved(core)
-                    .is_some_and(|c| c.output_mode() == lighter_plugin_sdk::common::OutputMode::Overwrite))
-        {
-            return None;
-        }
-        Some(path)
+        // A committed overwrite may also have changed the extension.
+        (!file.replaced_original).then_some(path)
     }
 
     fn target_missed(&self, index: FileIndex) -> bool {

@@ -173,6 +173,7 @@ fn edit_requested(group: &str, codec: &str, config: &ResolvedConfig, format_chan
         "audio" => trimmed() || (format_changed && matches!(format, Some(ParamValue::Enum(2..=6)))),
         "video" => {
             trimmed()
+                || matches!(config.get("resize"), Some(ParamValue::Enum(1..=3)))
                 || (format_changed && matches!(config.get("video_format"), Some(ParamValue::Enum(1..=9))))
                 || matches!(config.get("audio"), Some(ParamValue::Enum(4)))
         }
@@ -203,8 +204,13 @@ pub fn compress(
     } else {
         config
     };
-    let run = || match config.max_size() {
-        Some(target) if in_len > target && plugin.handles_target_size() => {
+    // A conversion can be larger than the input. In particular, a rendered PDF
+    // page may fit as a temporary PNG but exceed the user's limit as a JPEG.
+    let budget = config.max_size().filter(|&target| {
+        in_len > target || (!codec.external && edit_requested(plugin.group_id(), plugin.id(), config, true))
+    });
+    let run = || match budget {
+        Some(target) if plugin.handles_target_size() => {
             let cfg = config.clone().with(reserved::TARGET_BYTES, ParamValue::ByteSize(Some(target)));
             let mut meta = run_codec(services, codec, input, &cfg, sink)?;
             let len = measure(&meta)?;
@@ -213,7 +219,7 @@ pub fn compress(
             }
             Ok((meta, len))
         }
-        Some(target) if in_len > target => {
+        Some(target) => {
             let outcome =
                 solver::solve(target, config, plugin.supports_quality_search(), &|| sink.is_cancelled(), &mut |cfg| {
                     run_codec(services, codec, input, cfg, sink)
@@ -277,7 +283,8 @@ mod tests {
         assert!(!requested("audio", &off));
         let crop = off.clone().with("resize", ParamValue::Enum(3));
         assert!(requested("images", &crop));
-        assert!(!requested("video", &crop));
+        assert!(same_format("video", &crop));
+        assert!(!requested("audio", &crop));
         let trim = off.with("trim_end", ParamValue::Number(1.0));
         assert!(requested("audio", &trim) && requested("video", &trim));
         assert!(edit_requested("images", "gif", &trim, true));
@@ -300,7 +307,7 @@ mod tests {
     }
 
     #[test]
-    fn same_format_output_never_exceeds_input_size() {
+    fn larger_outputs_require_an_edit_and_still_respect_the_destination_budget() {
         use lighter_plugin_sdk::{CodecPlugin, ParamDef, SandboxHost};
         use tempfile::tempdir;
 
@@ -320,13 +327,18 @@ mod tests {
             fn config_schema(&self) -> &'static [ParamDef] {
                 &[]
             }
+            fn supports_quality_search(&self) -> bool {
+                true
+            }
             fn compress(
                 &self,
                 input: &InputSource,
-                _: &ResolvedConfig,
+                config: &ResolvedConfig,
                 _: &dyn ProgressSink,
             ) -> Result<OutputMeta, CodecError> {
-                let mut meta = OutputMeta::bytes(vec![0u8; input.len() as usize + 64], "png");
+                let ext = if config.get("format") == Some(ParamValue::Enum(5)) { "jpg" } else { "png" };
+                let len = if config.quality_override().is_some() { 42 } else { input.len() as usize + 64 };
+                let mut meta = OutputMeta::bytes(vec![0u8; len], ext);
                 meta.transformed = true;
                 Ok(meta)
             }
@@ -351,6 +363,13 @@ mod tests {
         let cfg = ResolvedConfig::new().with("format", ParamValue::Enum(6));
         let sink = lighter_plugin_sdk::NullSink;
         assert!(compress(&services, &codec, &input, &cfg, &sink).unwrap().is_none());
+
+        // 32 input bytes → 96 at the preset quality → 42 with a target of 50.
+        let cfg = cfg.with("format", ParamValue::Enum(5)).with("max_size", ParamValue::ByteSize(Some(50)));
+        let result = compress(&services, &codec, &input, &cfg, &sink).unwrap().unwrap();
+        assert_eq!(result.extension, "jpg");
+        assert_eq!(result.len, 42);
+        assert!(result.output.notes.is_empty());
     }
 
     #[test]

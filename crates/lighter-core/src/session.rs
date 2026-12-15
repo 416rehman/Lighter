@@ -45,8 +45,10 @@ use crate::tools::ToolLocator;
 use crate::trash::{BIN_NAME, Trash, TrashRecord};
 use crate::undo::{self, CommitEntry, CommitMode, Journal, JournalSummary, UndoError, UndoReport};
 
+mod export;
 mod run;
 mod settings;
+pub use export::{ExportFile, ExportJob, ExportPlan};
 pub use run::RunState;
 pub use settings::{SettingsDraft, SettingsUpdate};
 
@@ -456,6 +458,7 @@ impl Engine {
                 codecs: vec![Count::default(); codecs],
                 paused: 0,
                 paused_active: 0,
+                ready_results: 0,
                 pause_new: false,
             }),
             cells: CellBoard::new(),
@@ -541,13 +544,21 @@ pub enum Priority {
 pub struct SessionOptions {
     /// Start compressing as soon as files are identified (`false`: wait for [`Session::start`]).
     pub auto_start: bool,
+    /// Reuse the last Beside result in a private scratch directory (e.g. web uploads).
+    /// User-visible copies are independent exports by default.
+    pub reuse_outputs: bool,
     pub priority: Priority,
     pub discovery: DiscoveryOptions,
 }
 
 impl Default for SessionOptions {
     fn default() -> Self {
-        SessionOptions { auto_start: true, priority: Priority::Bulk, discovery: DiscoveryOptions::default() }
+        SessionOptions {
+            auto_start: true,
+            reuse_outputs: false,
+            priority: Priority::Bulk,
+            discovery: DiscoveryOptions::default(),
+        }
     }
 }
 
@@ -646,6 +657,8 @@ pub struct FileInfo {
     pub notes: Vec<String>,
     pub has_override: bool,
     pub in_memory: bool,
+    /// An in-place commit can change the extension as well as the contents.
+    pub replaced_original: bool,
     /// True after undo (original restored).
     pub undone: bool,
 }
@@ -718,6 +731,8 @@ struct Store {
     paused: u64,
     /// Active jobs currently suspended in place via pause.
     paused_active: u64,
+    /// Imported results waiting for the user's next edit.
+    ready_results: u64,
     /// Apply Pause all to subsequent files of the walk already in progress.
     pause_new: bool,
     /// Per group, plus one bucket for files without a group.
@@ -737,7 +752,7 @@ impl Store {
     /// Adds or removes a file's contribution to the tallies.
     fn account(&mut self, id: FileId, add: bool) {
         let b = self.bucket(self.table.group(id));
-        let Store { table, groups, codecs, paused, paused_active, .. } = self;
+        let Store { table, groups, codecs, paused, paused_active, ready_results, .. } = self;
         if table.has_flag(id, flags::REMOVED) {
             return;
         }
@@ -747,6 +762,8 @@ impl Store {
             adj(paused, 1, add);
             if status == FileStatus::Active {
                 adj(paused_active, 1, add);
+            } else if status == FileStatus::Queued && table.has_flag(id, flags::FROM_RESULT) {
+                adj(ready_results, 1, add);
             }
         }
         if status == FileStatus::Unsupported {
@@ -817,6 +834,8 @@ impl CommitRecord {
 struct Extras {
     errors: HashMap<u32, String>,
     notes: HashMap<u32, Vec<String>>,
+    dimensions: HashMap<u32, (u32, u32)>,
+    additional_outputs: HashMap<u32, Vec<PathBuf>>,
     commits: HashMap<u32, CommitRecord>,
     inputs: HashMap<u32, Arc<[u8]>>,
     outputs: HashMap<u32, (Arc<[u8]>, String)>,
@@ -998,6 +1017,7 @@ fn read_error(path: &Path, e: &io::Error) -> CodecError {
 }
 
 struct JobInfo {
+    from_result: bool,
     path: Option<PathBuf>,
     name: OsString,
     group: u8,
@@ -1234,19 +1254,20 @@ impl SessionCore {
         known
     }
 
-    /// Files already in the session directly under `parent` (`path_key` -> `FileId`).
-    fn files_in_dir(&self, parent: &Path, parent_key: &[u8]) -> HashMap<Vec<u8>, FileId> {
+    /// Active inputs in any of the requested directories, indexed in one table scan.
+    fn files_in_dirs(&self, include: impl Fn(&[u8]) -> bool) -> HashMap<Vec<u8>, FileId> {
         let store = read(&self.store);
         let t = &store.table;
-        let dirs: HashSet<u32> =
-            (0..t.dir_count()).filter(|&d| t.dir_path(d).is_some_and(|p| paths::path_key(&p) == parent_key)).collect();
+        let dirs: HashMap<u32, PathBuf> = (0..t.dir_count())
+            .filter_map(|d| t.dir_path(d).filter(|p| include(&paths::path_key(p))).map(|p| (d, p)))
+            .collect();
         if dirs.is_empty() {
             return HashMap::new();
         }
         (0..t.len())
             .map(FileId)
-            .filter(|&id| dirs.contains(&t.dir_of(id)) && !t.has_flag(id, flags::REMOVED))
-            .map(|id| (paths::path_key(&parent.join(t.name(id))), id))
+            .filter(|&id| !t.has_flag(id, flags::REMOVED))
+            .filter_map(|id| Some((paths::path_key(&dirs.get(&t.dir_of(id))?.join(t.name(id))), id)))
             .collect()
     }
 
@@ -1434,7 +1455,13 @@ impl SessionCore {
             if id.0 >= t.len() || t.has_flag(id, flags::REMOVED | flags::PAUSED) || t.status(id) != FileStatus::Queued {
                 None
             } else {
-                let info = JobInfo { path: t.path(id), name: t.name(id), group: t.group(id), codec: t.codec(id) };
+                let info = JobInfo {
+                    path: t.path(id),
+                    name: t.name(id),
+                    group: t.group(id),
+                    codec: t.codec(id),
+                    from_result: t.has_flag(id, flags::FROM_RESULT),
+                };
                 store.mutate(id, |t| t.set_status(id, FileStatus::Active));
                 // A controller observing Active must already be able to pause or cancel this job.
                 lock(&self.inflight).insert(id.0, Arc::clone(&ctrl));
@@ -1462,7 +1489,16 @@ impl SessionCore {
         let codec_index = info.codec.ok_or_else(|| CodecError::Unsupported("no codec handles this file".into()))?;
         let codec =
             services.registry.codec(codec_index).ok_or_else(|| CodecError::Unsupported("codec not loaded".into()))?;
-        let mut config = ResolvedConfig::clone(&read(&self.cascade).resolve(id, info.group, Some(codec_index)));
+        let (mut config, export) = {
+            let settings = read(&self.cascade);
+            (
+                ResolvedConfig::clone(&settings.resolve(id, info.group, Some(codec_index))),
+                settings.exports.get(&id).cloned(),
+            )
+        };
+        if info.from_result || export.is_some() {
+            config.set("output", ParamValue::Enum(0));
+        }
         config.set(reserved::THREADS, ParamValue::Number(threads.max(1) as f64));
         let preview_edge = self.dispatch_preview_edge();
         if let Some(edge) = preview_edge {
@@ -1496,6 +1532,13 @@ impl SessionCore {
             (None, None) => return Err(CodecError::Other("the file's location is unknown".into())),
         };
         let sink = JobSink { core: self, id: id.0, ctrl, generation, last: AtomicU8::new(0), preview_edge };
+        if let Some(plan) = export {
+            let export = ExportJob::new(self, &input, &config, &sink);
+            return with_host(Arc::clone(&self.engine.host), || {
+                let files = plan.prepare(&export)?;
+                self.publish_export(id, info, prev.as_ref(), files, &export)
+            });
+        }
         let outcome =
             with_host(Arc::clone(&self.engine.host), || pipeline::compress(services, codec, &input, &config, &sink))?;
         if sink.is_cancelled() || read(&self.store).table.has_flag(id, flags::REMOVED) {
@@ -1509,6 +1552,9 @@ impl SessionCore {
             if let Some(prev) = prev {
                 self.uncommit(id, info, &prev)?;
             }
+            if memory.is_some() {
+                lock(&self.extras).outputs.remove(&id.0);
+            }
             return Ok(Finish::Optimal);
         };
         // The extension the result ends up with, when it differs from the input's (`tar.zst`).
@@ -1518,6 +1564,7 @@ impl SessionCore {
                 .unwrap_or_default()
         });
         let ssim = out.output.ssimulacra2;
+        let dimensions = out.output.width.zip(out.output.height);
         let notes = out.output.notes.clone();
         let out_len = out.len;
         if memory.is_some() {
@@ -1533,6 +1580,16 @@ impl SessionCore {
             lock(&self.extras).outputs.insert(id.0, (bytes, ext_out));
         } else {
             self.commit(id, info, prev, out, config.output_mode(), source_meta.as_ref())?;
+        }
+        // Keep full-resolution result metadata only for viewers, independently of the
+        // downsampled preview texture (which may be evicted or show the original).
+        if preview_edge.is_some() {
+            let mut x = lock(&self.extras);
+            if let Some(size) = dimensions {
+                x.dimensions.insert(id.0, size);
+            } else {
+                x.dimensions.remove(&id.0);
+            }
         }
         Ok(Finish::Done { out_len, ssim, ext, notes })
     }
@@ -1578,11 +1635,13 @@ impl SessionCore {
                 tracing::warn!(error = %e, "cannot append to the undo journal");
             }
         }
-        lock(&self.extras).commits.insert(id.0, rec);
+        let mut x = lock(&self.extras);
+        x.dimensions.remove(&id.0);
+        x.additional_outputs.remove(&id.0);
+        x.commits.insert(id.0, rec);
     }
 
-    /// Writes a result to disk according to the output mode, replacing an earlier result of the
-    /// same file when re-running.
+    /// Publish a new copy unless the user chose Overwrite or the caller owns temporary outputs.
     fn commit(
         &self,
         id: FileId,
@@ -1596,7 +1655,6 @@ impl SessionCore {
         let original = info.path.clone().ok_or_else(|| CodecError::Other("no path".into()))?;
         let dir = original.parent().map(Path::to_path_buf).unwrap_or_default();
         let (stem, in_ext_os) = output::split_name(&info.name);
-        let stem = stem.to_os_string();
         let in_ext = in_ext_os.map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
         let format_changed = out.format_changed(&in_ext);
         let ext: Option<OsString> = output::output_extension(in_ext_os, &out.extension);
@@ -1604,15 +1662,16 @@ impl SessionCore {
         let out_len = out.len;
 
         let out_cfg = read(&self.engine.global).output();
-        let target_dir = if mode == OutputMode::Beside && !out_cfg.folder.trim().is_empty() {
-            let custom = Path::new(out_cfg.folder.trim());
-            let resolved = if custom.is_relative() { dir.join(custom) } else { custom.to_path_buf() };
-            fs::create_dir_all(&resolved).map_err(|e| write_error(&resolved, &e))?;
-            resolved
-        } else {
-            dir.clone()
-        };
+        let target_dir = export::output_directory(&original, mode, &out_cfg.folder, info.from_result)?;
         let suffix = if mode == OutputMode::Beside { out_cfg.suffix.as_str() } else { crate::output::DEFAULT_SUFFIX };
+        let (stem, suffix) = if mode == OutputMode::Beside
+            && (info.from_result || suffix == output::DEFAULT_SUFFIX)
+            && let Some(base) = output::chained_stem(stem, suffix)
+        {
+            (base.to_owned(), "")
+        } else {
+            (stem.to_owned(), suffix)
+        };
 
         let mut temp = match out.output.data {
             OutputData::Bytes(b) => {
@@ -1645,15 +1704,24 @@ impl SessionCore {
         let mtime = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
         let taken = |p: &Path| lock(&self.engine.replacing).contains(&paths::path_key(p));
 
-        // Re-run with the same mode: replace our previous output if target directory and suffix match.
-        if let Some(prev) = prev.as_ref().filter(|p| p.mode == commit_mode) {
+        // User-visible copies stay on disk even when the requested name is unchanged.
+        if let Some(prev) = prev.as_ref().filter(|p| {
+            p.mode == commit_mode
+                && match commit_mode {
+                    CommitMode::Beside => self.options.reuse_outputs,
+                    CommitMode::Overwrite => {
+                        !format_changed || paths::path_key(&p.output) != paths::path_key(&original)
+                    }
+                }
+        }) {
             let ours = prev.output_unchanged();
             let prev_name = prev.output.file_name().unwrap_or_default();
             let same_ext = output::written_extension(prev_name)
                 == ext.as_ref().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
             let same_target =
                 prev_matches_target(&prev.output, &target_dir, &stem, ext.as_deref(), commit_mode, suffix);
-            let output = if ours && same_ext && same_target {
+            let in_place = paths::path_key(&prev.output) == paths::path_key(&original);
+            let output = if ours && same_ext && same_target && (in_place || self.options.reuse_outputs) {
                 temp.persist(&prev.output, true).map_err(|e| write_error(&target_dir, &e.error))?;
                 prev.output.clone()
             } else {
@@ -1667,7 +1735,7 @@ impl SessionCore {
                     &taken,
                 )
                 .map_err(|e| write_error(&target_dir, &e))?;
-                if ours {
+                if ours && self.options.reuse_outputs {
                     let _ = fs::remove_file(&prev.output);
                 }
                 p
@@ -1682,7 +1750,10 @@ impl SessionCore {
             self.record(id, &original, in_len, rec, journal.as_deref());
             return Ok(());
         }
-        if let Some(prev) = &prev {
+        // Keep the previous copy undoable until its successor is published.
+        if let Some(prev) = &prev
+            && prev.mode == CommitMode::Overwrite
+        {
             self.uncommit(id, info, prev)?;
         }
         match commit_mode {
@@ -1783,12 +1854,12 @@ impl SessionCore {
         Ok(())
     }
 
-    /// Takes an earlier result back: our output goes away, an overwritten original returns.
+    /// Detach the previous result and restore an overwritten original if necessary.
     fn uncommit(&self, id: FileId, info: &JobInfo, prev: &CommitRecord) -> Result<(), CodecError> {
         let original = info.path.clone().unwrap_or_default();
         match prev.mode {
             CommitMode::Beside => {
-                if prev.output_unchanged() {
+                if self.options.reuse_outputs && prev.output_unchanged() {
                     let _ = fs::remove_file(&prev.output);
                 }
             }
@@ -1800,28 +1871,27 @@ impl SessionCore {
                     if !prev.output_unchanged() {
                         return Err(CodecError::Other("the file was edited after Lighter wrote it; left as is".into()));
                     }
-                    // Park our output so the original can take its name back.
+                    // Give the previous result a copy name so the original can take its name back.
                     let dir = original.parent().unwrap_or(Path::new("."));
-                    let parked =
-                        dir.join(format!("{}{}{}", output::TEMP_PREFIX, uuid::Uuid::new_v4(), output::TEMP_SUFFIX));
-                    fs::rename(&prev.output, &parked).map_err(|e| write_error(dir, &e))?;
+                    let _reserved = Reservation::new(&self.engine.replacing, &original);
+                    let taken = |p: &Path| lock(&self.engine.replacing).contains(&paths::path_key(p));
+                    let parked = output::keep_as_copy(&prev.output, &taken).map_err(|e| write_error(dir, &e))?;
                     if let Err(e) = self.engine.trash.restore(record) {
-                        let _ = fs::rename(&parked, &prev.output);
+                        let _ = output::rename_noreplace(&parked, &prev.output);
                         return Err(CodecError::Io(e.to_string()));
                     }
-                    let _ = fs::remove_file(&parked);
                 } else {
                     self.engine.trash.restore(record).map_err(|e| CodecError::Io(e.to_string()))?;
-                    if exists && prev.output_unchanged() {
-                        let _ = fs::remove_file(&prev.output);
-                    }
                 }
             }
         }
         if let Some(j) = lock(&self.journal).as_ref() {
             let _ = j.revert(id.0);
         }
-        lock(&self.extras).commits.remove(&id.0);
+        let mut x = lock(&self.extras);
+        x.commits.remove(&id.0);
+        x.additional_outputs.remove(&id.0);
+        x.dimensions.remove(&id.0);
         Ok(())
     }
 
@@ -2327,7 +2397,7 @@ impl WalkSink for SessionSink<'_> {
         if seen {
             let core = self.core;
             let known =
-                self.dir_files.entry(parent_key.clone()).or_insert_with(|| core.files_in_dir(parent, &parent_key));
+                self.dir_files.entry(parent_key.clone()).or_insert_with(|| core.files_in_dirs(|key| key == parent_key));
             if let Some(&existing_id) = known.get(&key) {
                 let should_rerun = {
                     let store = read(&core.store);
@@ -2560,6 +2630,7 @@ impl Session {
             notes: x.notes.get(&id.0).cloned().unwrap_or_default(),
             has_override: t.has_flag(id, flags::FILE_OVERRIDE),
             in_memory: t.has_flag(id, flags::IN_MEMORY),
+            replaced_original: x.commits.get(&id.0).is_some_and(|c| c.mode == CommitMode::Overwrite),
             undone: t.has_flag(id, flags::UNDONE),
         })
     }
@@ -2591,6 +2662,16 @@ impl Session {
             .collect();
         v.sort_by_key(|(id, _)| id.0);
         v
+    }
+
+    /// Display dimensions reported by the completed encoder for a viewed file.
+    pub fn output_dimensions(&self, id: FileId) -> Option<(u32, u32)> {
+        let store = read(&self.0.store);
+        let table = &store.table;
+        if id.0 >= table.len() || table.status(id) != FileStatus::Done || table.has_flag(id, flags::REMOVED) {
+            return None;
+        }
+        lock(&self.0.extras).dimensions.get(&id.0).copied()
     }
 
     /// Result of an in-memory file: bytes and extension.
@@ -2686,14 +2767,19 @@ impl Session {
 
     /// The configuration a file will run with.
     pub fn resolved(&self, id: FileId) -> Option<Arc<lighter_plugin_sdk::ResolvedConfig>> {
-        let (group, codec) = {
+        let (group, codec, from_result) = {
             let s = read(&self.0.store);
             if id.0 >= s.table.len() {
                 return None;
             }
-            (s.table.group(id), s.table.codec(id))
+            (s.table.group(id), s.table.codec(id), s.table.has_flag(id, flags::FROM_RESULT))
         };
-        Some(read(&self.0.cascade).resolve(id, group, codec))
+        let cascade = read(&self.0.cascade);
+        let mut config = cascade.resolve(id, group, codec);
+        if from_result || cascade.exports.contains_key(&id) {
+            Arc::make_mut(&mut config).set("output", ParamValue::Enum(0));
+        }
+        Some(config)
     }
 
     /// Sets a session or file override. Files that already ran are re-run live (fewer than
@@ -2861,9 +2947,13 @@ impl Session {
         {
             let mut store = write(&core.store);
             let mut x = lock(&core.extras);
-            for (&fid, jf) in &state.files {
+            for &key in state.files.keys() {
+                let Ok(fid) = u32::try_from(key) else { continue };
                 let id = FileId(fid);
-                if !jf.undone || fid >= store.table.len() || store.table.has_flag(id, flags::UNDONE) {
+                if fid >= store.table.len()
+                    || store.table.has_flag(id, flags::UNDONE)
+                    || !state.parts(fid).any(|p| p.undone)
+                {
                     continue;
                 }
                 store.mutate(id, |t| {
@@ -2901,18 +2991,23 @@ impl Session {
         {
             let mut store = write(&core.store);
             let mut x = lock(&core.extras);
-            for (&fid, jf) in &state.files {
+            for (&key, jf) in &state.files {
+                let Ok(fid) = u32::try_from(key) else { continue };
                 let id = FileId(fid);
-                if jf.undone || fid >= store.table.len() || !store.table.has_flag(id, flags::UNDONE) {
+                if fid >= store.table.len()
+                    || !store.table.has_flag(id, flags::UNDONE)
+                    || state.parts(fid).any(|p| p.undone)
+                {
                     continue;
                 }
+                let total = state.parts(fid).map(|p| p.entry.output_size).sum::<u64>();
                 let original_ext = output::extension_lowercase(jf.entry.original.file_name().unwrap_or_default());
                 let out_ext = output::written_extension(jf.entry.output.file_name().unwrap_or_default());
                 let ext = (out_ext != original_ext && !out_ext.is_empty()).then_some(out_ext);
                 let ssim = store.table.ssim(id);
                 store.mutate(id, |t| {
                     t.set_flag(id, flags::UNDONE, false);
-                    t.set_result(id, jf.entry.output_size, ext.as_deref(), ssim);
+                    t.set_result(id, total, ext.as_deref(), ssim);
                     t.set_status(id, FileStatus::Done);
                 });
                 x.commits.insert(
@@ -2926,7 +3021,7 @@ impl Session {
                     },
                 );
                 core.undone.fetch_sub(1, Ordering::AcqRel);
-                changed.push((fid, savings_percent(jf.entry.original_size, jf.entry.output_size)));
+                changed.push((fid, savings_percent(jf.entry.original_size, total)));
             }
         }
         for (fid, pct) in changed {

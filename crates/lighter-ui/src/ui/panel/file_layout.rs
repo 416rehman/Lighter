@@ -1,6 +1,7 @@
 //! A single selected file, with shared output controls below each category.
 use super::*;
 use crate::ui::panel::file::{clock, range};
+use crate::ui::panel::resize;
 use lighter_plugin_sdk::ParamValue;
 
 impl Builder {
@@ -21,18 +22,25 @@ impl Builder {
         };
         let top = self.selection_tabs(m, h, top);
         let y = self.file_tabs(m, h, &cols, top);
+        let output = cols.iter().position(|c| c.key == "output").map(|i| cols.remove(i)).filter(|_| !h.plan.copy);
+        let y = if h.plan.lines.is_empty() { y } else { self.plan_controls(m, h, y) };
         if h.document_tab() {
-            self.document_controls(m, h, y);
+            let footer = self.file_footer(m, h, output, overrides, pending, y);
+            self.out.height = y + footer;
+            self.out.h_min = self.out.height;
             if let Some(visible) = input.visible_h.filter(|&v| v < self.out.height && v > 70.) {
                 self.file_pages(m, visible, input.page);
             }
             return;
         }
-        let output = cols.iter().position(|c| c.key == "output").map(|i| cols.remove(i));
+        if h.plan.image {
+            cols.retain(|c| c.key != "streams");
+        }
         if !h.allow_file_tabs {
             cols.retain(|c| !matches!(c.key, "trim_start" | "trim_end"));
         }
         cols.retain(|c| FileTab::for_key(c.key) == Some(h.tab));
+        let y = if h.tab == FileTab::Resize { self.resolutions(m, h, rows, y) } else { y };
         let (dl, dv) = self.growth;
         let row = ROW + dl + dv;
         let (height, min) = if h.tab == FileTab::Convert && !cols.is_empty() {
@@ -104,8 +112,12 @@ impl Builder {
         });
         self.out.tab_line.take_if(|r| !shift(r));
         self.out.timeline.take_if(|r| !shift(r));
-        let label = if page + 1 == pages { "Back to top" } else { "More settings" };
-        let label = format!("{label}  ·  {}/{}", page + 1, pages);
+        let (full, short) = if page + 1 == pages { ("Back to top", "Top") } else { ("More settings", "More") };
+        let caption = |name: &str| format!("{name}  ·  {}/{}", page + 1, pages);
+        let mut label = caption(full);
+        if m.w(&label, Face::LabelCase) > self.wc {
+            label = caption(short);
+        }
         let w = m.w(&label, Face::LabelCase);
         let x = PAD + (self.wc - w) * 0.5;
         let y = bottom + bar * 0.5 + self.size(Face::LabelCase) * 0.36;
@@ -156,6 +168,8 @@ impl Builder {
             return top;
         }
         let right = PAD + self.wc;
+        let detail = self.size(Face::FileDetail);
+        let plus = if h.saved_sources.is_empty() { 0. } else { icons::plus_target(detail, self.min) };
         let mut face = Face::Value;
         let mut gap = 28.;
         let tab_label = |tab: FileTab| -> String {
@@ -163,11 +177,11 @@ impl Builder {
         };
         let measure =
             |m: &mut Measure<'_>, face, gap| tabs.iter().map(|&tab| m.w(&tab_label(tab), face) + gap).sum::<f32>();
-        if measure(m, face, gap) > self.wc {
+        if measure(m, face, gap) > self.wc - plus {
             gap = 14.;
             face = Face::FileDetail;
         }
-        if measure(m, face, gap) > self.wc {
+        if measure(m, face, gap) > self.wc - plus {
             face = Face::LabelCase;
         }
         let size = self.size(face);
@@ -177,7 +191,7 @@ impl Builder {
         for &tab in &tabs {
             let label = tab_label(tab);
             let w = m.w(&label, face) + gap;
-            if x > PAD && x + w > right {
+            if x > PAD && x + w > right - plus {
                 x = PAD;
                 y += line;
             }
@@ -193,8 +207,91 @@ impl Builder {
             }
             x += w;
         }
+        if plus > 0. {
+            let action = crate::ui::ResultAction::UseResult;
+            let mut label = if h.saved_count == 1 {
+                "1 result".into()
+            } else {
+                format!("{} results", format_count_grouped(h.saved_count as u64))
+            };
+            let mut w = m.w(&label, Face::FileDetail) + icons::result_advance(detail);
+            if x + w + 6. > right {
+                label.clear();
+                w = plus;
+            }
+            self.button(
+                label,
+                Face::FileDetail,
+                right - w,
+                w,
+                y + line * 0.5 + detail * 0.36,
+                true,
+                Target::Result(action),
+                Stop::Result(action),
+                0,
+            );
+        }
         self.out.rules.push(([PAD, right, y + line], true));
         y + line
+    }
+
+    /// A compact preset strip above the existing pixel controls. Keep the hit boxes
+    /// fixed as the selected brackets move or the source dimensions arrive.
+    fn resolutions(&mut self, m: &mut Measure<'_>, header: &Header, rows: &[Setting], top: f32) -> f32 {
+        let face = Face::FileDetail;
+        let step = self.min.max(self.size(face) * 1.6) + 4.;
+        let right = PAD + self.wc;
+        let mut y = top + 8.;
+        let mut x = PAD;
+        if rows.iter().enumerate().any(|(i, r)| r.def.key == "resize" && controls::available(rows, i)) {
+            let label = "RESOLUTION";
+            let base = y + step * 0.5 + self.size(Face::Label) * 0.36;
+            self.push(label.into(), Face::Label, x, base, Ink::Muted, Role::Plain, None, false, 0);
+            x += m.w(label, Face::Label) + 14.;
+            self.out.resize_selected = resize::selected(rows);
+            self.out.resize_crop = resize::crop_aspect(header, rows);
+            for (i, preset) in resize::PRESETS.iter().enumerate() {
+                let word = m.w(preset.name, face);
+                let width = (word + 20.).max(m.bracketed(word, face) + 6.).max(self.min).min(self.wc);
+                if x + width > right {
+                    x = PAD;
+                    y += step;
+                }
+                let r = Rect::new(x, y, width, step);
+                let on = self.out.resize_selected == Some(i);
+                let ink = if on { Ink::Primary } else { Ink::Button { enabled: true } };
+                let target = Target::Resolution(i);
+                let left = r.center().x - if on { m.bracketed(word, face) } else { word } * 0.5;
+                let base = r.center().y + self.size(face) * 0.36;
+                self.push(preset.name.into(), face, left, base, ink, Role::Plain, Some(target), on, 0);
+                self.out.hits.push((target, r));
+                self.out.stops.push((Stop::Resolution(i), r));
+                x += width;
+            }
+        }
+        if let Some(summary) = resize::summary(header, rows) {
+            let summary_face = if m.w(&summary, face) <= self.wc { face } else { Face::LabelCase };
+            let width = m.w(&summary, summary_face).min(self.wc);
+            if x > PAD && right - width < x + 12. {
+                x = PAD;
+                y += step;
+            }
+            let left = if x == PAD { PAD } else { right - width };
+            let base = y + step * 0.5 + self.size(summary_face) * 0.36;
+            self.push(
+                m.end(&summary, summary_face, self.wc),
+                summary_face,
+                left,
+                base,
+                Ink::Detail,
+                Role::Plain,
+                None,
+                false,
+                0,
+            );
+            self.out.resize_summary = Some(summary);
+        }
+        y + step
     }
 
     fn trim_row(&mut self, m: &mut Measure<'_>, h: &Header, cols: &mut [Column], rows: &[Setting], top: f32) -> f32 {
@@ -252,13 +349,13 @@ impl Builder {
         value_base + dy + 26. - top
     }
 
-    fn document_controls(&mut self, m: &mut Measure<'_>, h: &Header, top: f32) {
-        use crate::ui::panel::{Tool, documents::Line};
+    fn plan_controls(&mut self, m: &mut Measure<'_>, h: &Header, top: f32) -> f32 {
+        use crate::ui::panel::{Tool, file::Line};
         let mut y = top + 8.;
         let face = Face::FileDetail;
         let size = self.size(face);
         let step = self.min.max(size * 1.7) + 8.;
-        for line in &h.document_lines {
+        for line in &h.plan.lines {
             match line {
                 Line::Note(message) => {
                     let mut label = String::new();
@@ -282,26 +379,18 @@ impl Builder {
                     let mut x = PAD;
                     let right = PAD + self.wc;
                     for &(tool, ref label, selected, enabled) in actions {
-                        let main = tool == Tool::Export;
                         let field = tool == Tool::Range;
-                        if main {
-                            self.out.rules.push(([PAD, right, y + 3.], true));
-                            y += 9.;
-                        }
                         let label = m.middle(label, face, (self.wc - 20.).max(1.));
                         let width = if field { self.wc } else { (m.w(&label, face) + 22.).min(self.wc) };
                         if x > PAD && x + width > right {
                             y += step;
                             x = PAD;
                         }
-                        if main {
-                            x = right - width;
-                        }
                         let rect = Rect::new(x, y, width, step);
                         let target = Target::Tool(tool);
                         let ink = if !enabled {
                             Ink::Unavailable
-                        } else if selected || main || field {
+                        } else if selected || field {
                             Ink::Primary
                         } else {
                             Ink::Button { enabled: true }
@@ -330,8 +419,7 @@ impl Builder {
                 }
             }
         }
-        self.out.height = y + 8.;
-        self.out.h_min = self.out.height.min(top + step * 2. + 30.);
+        y + 8.
     }
 
     fn destinations(&mut self, m: &mut Measure<'_>, cols: &[Column], rows: &[Setting], top: f32, svg: bool) -> f32 {
@@ -436,6 +524,11 @@ impl Builder {
         let mut left = PAD;
         let base = top + 21. + self.growth.0;
         let value_base = base + 6. + self.size(value_face);
+        if h.plan.copy {
+            self.push("OUTPUT".into(), Face::Label, left, base, Ink::Primary, Role::Plain, None, false, 0);
+            self.push("New copy".into(), value_face, left, value_base, Ink::Primary, Role::Plain, None, false, 0);
+            left += m.w("New copy", value_face) + 12.;
+        }
         if let Some(mut c) = output {
             c.face = value_face;
             c.ink = if c.value == "Mixed" {
@@ -447,6 +540,7 @@ impl Builder {
             };
             c.marker = false;
             c.value = match c.value.as_str() {
+                "Beside" if h.output_folder.is_some() => "New copy".to_owned(),
                 "Beside" => "Beside original".to_owned(),
                 "Overwrite" => "Overwrite original".to_owned(),
                 _ => c.value,
@@ -468,12 +562,12 @@ impl Builder {
         let primary_label = if dirty {
             match pending {
                 Some(n) if n > 1 => format!("Apply \u{b7} {}", format_count_grouped(n)),
-                _ => "Apply".to_owned(),
+                _ => h.pending_action.clone().unwrap_or_else(|| "Apply".to_owned()),
             }
         } else {
             h.rerun_label.unwrap_or("Run again").to_owned()
         };
-        let primary_enabled = dirty || h.rerun_label.is_some();
+        let primary_enabled = !h.plan.blocked && (dirty || h.rerun_label.is_some());
         let mut buttons: Vec<(&str, Target, Stop, bool)> = Vec::with_capacity(4);
         if h.is_global {
             buttons.push(("Reset", Target::Reset, Stop::Reset, overrides));

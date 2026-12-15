@@ -46,6 +46,7 @@ const dom = {
   files: $('files'),
   download: $('download'),
   filterBand: $('filter-band'),
+  addFiles: $('add-files'),
   gear: $('gear'),
   upload: $('upload'),
   compartment: $('compartment'),
@@ -98,6 +99,7 @@ async function boot() {
     onApply: applySettings,
     onDiscard: discardSettings,
     onDownload: (index) => downloadFile(index),
+    onUseResult: useResult,
     onClose: closeScope,
     onFilter: filterChanged,
     onPick: (index) => selectFile(index),
@@ -423,7 +425,7 @@ function keyboardLift() {
 }
 
 /**
- * Chrome zones no label may enter: the dots and the gear, plus the Download button while
+ * Chrome zones no label may enter: the dots and the gear, plus the visible actions;
  * it shows; in Page mode they follow the safe area.
  */
 function updateZones() {
@@ -447,8 +449,9 @@ function updateZones() {
   } else {
     zones = chromeZones(w, touch);
   }
-  if (!dom.download.hidden) {
-    const r = dom.download.getBoundingClientRect();
+  for (const button of [dom.addFiles, dom.download]) {
+    if (button.hidden) continue;
+    const r = button.getBoundingClientRect();
     if (r.width > 0) zones.push({ x: r.left - s.left - 8, y: 0, w: r.width + 16, h: Math.max(LABEL_ZONE, r.bottom - s.top + 8) });
   }
   stage.zones = zones;
@@ -459,6 +462,9 @@ function updateZones() {
 
 function wireInput() {
   dom.auth.addEventListener('submit', submitToken);
+  dom.addFiles.addEventListener('click', (event) => {
+    (event.shiftKey && !touchFirst.matches ? dom.folder : dom.picker).click();
+  });
   dom.picker.addEventListener('change', () => {
     ingest([...dom.picker.files]);
     dom.picker.value = '';
@@ -637,6 +643,10 @@ async function droppedFiles(dt) {
   return out;
 }
 
+function inputEntry(file) {
+  return { name: file.name, size: file.size, file, group: schema.groupIndexForName(file.name), hash: nameHash(file.name) };
+}
+
 function ingest(files, { clipboard = false } = {}) {
   if (files.length === 0) return;
   const accepted = [];
@@ -653,7 +663,7 @@ function ingest(files, { clipboard = false } = {}) {
   // Files dropped on an empty slab start a new session: a cleared one is gone for good.
   if (session.count === 0) history.clear();
   const first = session.count === 0;
-  const entries = accepted.map((file) => ({ name: file.name, size: file.size, file, group: schema.groupIndexForName(file.name), hash: nameHash(file.name) }));
+  const entries = accepted.map(inputEntry);
   dom.slab.classList.add('has-files');
   stage.dropped(first);
   if (accepted.length === 1) {
@@ -680,6 +690,7 @@ async function runSingle(batch, rerun = false) {
   const file = at() >= 0 ? session.files[at()] : batch.parked.get(0)?.file;
   if (!file) return;
   const cell = session.cellOf(batch, 0);
+  const previousPhase = batch.phase;
   const settings = uploadSettings();
   const config = settings.sessionConfig(schema);
   const fileConfig = at() >= 0 ? fileOverrides(at(), settings) : null;
@@ -706,6 +717,7 @@ async function runSingle(batch, rerun = false) {
     );
     if (owner !== session) return;
     batch.result = result;
+    batch.inputs?.delete(0);
     session.messageFor(batch, 0, '');
     session.resultFor(batch, 0, result.compressed, result.name, result.ssim ?? null);
     if (at() >= 0 && !stage.hasPreview(at())) await revealPreview(at(), result.blob);
@@ -718,7 +730,7 @@ async function runSingle(batch, rerun = false) {
     if (err.name === 'AbortError' || owner !== session) return;
     if (rerun && batch.result) {
       // A failed retry must leave the previous local download and its totals intact.
-      batch.phase = 'finished';
+      batch.phase = previousPhase;
       session.cellFor(batch, 0, cell);
       throw err;
     }
@@ -1283,7 +1295,8 @@ function refreshPips() {
 
 /** A change with no matching files sets the defaults for future drops. */
 function settingsChanged() {
-  const { count } = overrides.changesSince(applied, schema, session);
+  const { count, affects } = overrides.changesSince(applied, schema, session);
+  compartment.pendingAffects = affects;
   if (!count && !compartment.applying) applied = overrides.clone();
   compartment.pending = count;
   dom.gear.classList.toggle('pending', count > 0);
@@ -1354,6 +1367,11 @@ async function rerun(batch, changes) {
       if (owner !== session) return;
       batch.generation = (batch.generation || 0) + 1;
       namePages.clear();
+      // Only previously imported outputs need invalidating, even for a large batch.
+      for (const server of batch.inputs?.keys() || []) {
+        const index = session.indexOf(batch, server);
+        if (index >= 0 && changes.affects(index)) batch.inputs.delete(server);
+      }
       // Big sessions send cells and totals only. Discard cached output names for pages the
       // user has inspected so a format change can't leave an old extension on the download.
       if (batch.serverCount > 100) {
@@ -1406,6 +1424,7 @@ async function rerunLocal(i) {
     session.resultFor(batch, server, r.compressed, r.name, r.ssim ?? null);
     session.cellFor(batch, server, resultCell(base, r));
     (batch.local ||= new Map()).set(server, r);
+    batch.inputs?.delete(server);
     batch.archive = null; // a server archive would still contain the superseded output
   } catch (err) {
     owner.cellFor(batch, server, v);
@@ -1452,6 +1471,40 @@ async function exportLocal(local) {
   const href = URL.createObjectURL(local.blob);
   clickDownload(href, local.name);
   setTimeout(() => URL.revokeObjectURL(href), 60_000);
+}
+
+/** Keep the saved result available. Its editable copy stays local until Apply. */
+async function useResult(index) {
+  if (!session.canDownload(index) || compartment.applying) return;
+  const owner = session;
+  const { batch, server } = owner.locate(index);
+  const name = owner.outputNames[index];
+  const inputs = batch.inputs ||= new Map();
+  const previous = inputs.get(server);
+  if (previous?.count) return selectFile(previous.offset);
+  if (!name || previous === null) return;
+  inputs.set(server, null); // A second click can arrive during the download.
+  try {
+    const local = batch.kind === 'single' ? batch.result : batch.local?.get(server);
+    const blob = local?.blob || await authed(() => api.fileBlob(batch.id, server));
+    if (owner !== session || owner.indexOf(batch, server) < 0 || inputs.get(server) !== null) return;
+    const file = new File([blob], name, { type: blob.type });
+    const entry = inputEntry(file);
+    const input = owner.addBatch('single', 1, [entry]);
+    inputs.set(server, input);
+    input.phase = 'ready';
+    input.result = { blob: file, name, original: file.size, compressed: file.size };
+    owner.resultFor(input, 0, file.size, name);
+    owner.cellFor(input, 0, pack({ group: entry.group, hash: entry.hash, state: FINAL, value: 0 }));
+    stage.dropped(false);
+    if (compartment.pending) settingsChanged();
+    selectFile(input.offset);
+    uiTick();
+  } catch (err) {
+    if (session === owner) flash(err.message || 'Could not open the result');
+  } finally {
+    if (inputs.get(server) === null) inputs.delete(server);
+  }
 }
 
 async function downloadFile(i) {
@@ -2003,7 +2056,9 @@ function uiTick() {
   if (only) loadResultName(0);
   else if (compartment.scope?.type === 'file') loadResultName(compartment.scope.index);
   const hidden = !label || messageOn;
-  const zonesChanged = hidden !== dom.download.hidden || (label && dom.download.textContent !== label);
+  const empty = session.count === 0;
+  const zonesChanged = empty !== dom.addFiles.hidden || hidden !== dom.download.hidden || (label && dom.download.textContent !== label);
+  dom.addFiles.hidden = empty;
   dom.download.hidden = hidden;
   if (label && dom.download.textContent !== label) dom.download.title = dom.download.textContent = label;
   if (zonesChanged) updateZones();

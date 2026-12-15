@@ -14,6 +14,8 @@ use super::{io_error, qpdf};
 use crate::limits;
 use crate::util::check_cancel;
 
+const PREVIEW_EDGE: u32 = 1024;
+
 /// Raster output format produced by [`pdf_to_images`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
@@ -30,6 +32,43 @@ impl ImageFormat {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Pages {
+    All { dpi: u32 },
+    Preview { page: u32 },
+}
+
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+impl Pages {
+    fn indices(self, count: u32) -> std::ops::Range<u32> {
+        match self {
+            Self::All { .. } => 0..count,
+            Self::Preview { page } => page.saturating_sub(1)..page.min(count),
+        }
+    }
+
+    fn scale(self, width: f64, height: f64, units: f64) -> f64 {
+        match self {
+            Self::All { dpi } => f64::from(dpi) / units,
+            Self::Preview { .. } => f64::from(PREVIEW_EDGE) / width.max(height).max(1.0),
+        }
+    }
+}
+
+/// Render a single one-based page at a bounded size in a private preview directory.
+pub fn preview_page(
+    host: &dyn HostServices,
+    sink: &dyn ProgressSink,
+    pdf_path: &Path,
+    out_dir: &Path,
+    page: u32,
+) -> Result<Vec<PathBuf>, CodecError> {
+    if page == 0 {
+        return Err(CodecError::Other("Page numbers start at 1".into()));
+    }
+    render(host, sink, pdf_path, out_dir, ImageFormat::Png, Pages::Preview { page })
+}
+
 /// Renders every page of `pdf_path` into `out_dir` at `dpi` without overwriting existing files.
 pub fn pdf_to_images(
     host: &dyn HostServices,
@@ -38,6 +77,17 @@ pub fn pdf_to_images(
     out_dir: &Path,
     format: ImageFormat,
     dpi: u32,
+) -> Result<Vec<PathBuf>, CodecError> {
+    render(host, sink, pdf_path, out_dir, format, Pages::All { dpi: dpi.clamp(36, 600) })
+}
+
+fn render(
+    host: &dyn HostServices,
+    sink: &dyn ProgressSink,
+    pdf_path: &Path,
+    out_dir: &Path,
+    format: ImageFormat,
+    pages: Pages,
 ) -> Result<Vec<PathBuf>, CodecError> {
     check_cancel(sink)?;
     let pdf_path = absolute(pdf_path)?;
@@ -61,30 +111,30 @@ pub fn pdf_to_images(
     if meta.len() > limits::MAX_DOCUMENT_BYTES {
         return Err(CodecError::LimitExceeded(format!("{name} exceeds the maximum document size")));
     }
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
     let pdf_bytes = fs::read(&pdf_path).map_err(io_error)?;
-    let dpi = dpi.clamp(36, 600);
-    let pages = render_pages(&pdf_bytes, &pdf_path, &name, format, dpi, sink)?;
-    if pages.is_empty() {
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let pdf_bytes = [];
+    fs::create_dir_all(&out_dir).map_err(io_error)?;
+    let work = staging(&out_dir.join(".lighter-render-anchor"))?;
+    let ext = format.extension();
+    let mut staged = Vec::new();
+    // Keep at most one rendered page in memory. Don't publish partial work on cancel.
+    render_pages(&pdf_bytes, &pdf_path, &name, format, pages, sink, &mut |bytes| {
+        check_cancel(sink)?;
+        let temp = work.path().join(format!("page-{}.{ext}", staged.len() + 1));
+        fs::write(&temp, bytes).map_err(io_error)?;
+        staged.push(temp);
+        Ok(())
+    })?;
+    if staged.is_empty() {
         return Err(CodecError::Unsupported(format!("{name} has no pages")));
     }
-
-    fs::create_dir_all(&out_dir).map_err(io_error)?;
-    let anchor = out_dir.join(".lighter-render-anchor");
-    let work = staging(&anchor)?;
-    let width = pages.len().to_string().len().max(2);
-    let ext = format.extension();
-
-    let mut staged = Vec::with_capacity(pages.len());
-    for (idx, bytes) in pages.into_iter().enumerate() {
-        check_cancel(sink)?;
-        let temp = work.path().join(format!("page-{}.{}", idx + 1, ext));
-        fs::write(&temp, bytes).map_err(io_error)?;
-        let target = out_dir.join(format!("{stem} - page {:0width$}.{ext}", idx + 1));
-        staged.push((temp, target));
-    }
-
+    check_cancel(sink)?;
+    let width = staged.len().to_string().len().max(2);
     let mut saved = Vec::with_capacity(staged.len());
-    for (temp, target) in staged {
+    for (idx, temp) in staged.into_iter().enumerate() {
+        let target = out_dir.join(format!("{stem} - page {:0width$}.{ext}", idx + 1));
         saved.push(publish(temp, &target)?);
     }
     sink.progress(100);
@@ -97,25 +147,33 @@ fn render_pages(
     _pdf_path: &Path,
     name: &str,
     format: ImageFormat,
-    dpi: u32,
+    pages: Pages,
     sink: &dyn ProgressSink,
-) -> Result<Vec<Vec<u8>>, CodecError> {
+    write_page: &mut dyn FnMut(&[u8]) -> Result<(), CodecError>,
+) -> Result<(), CodecError> {
     use windows::Data::Pdf::{PdfDocument, PdfPageRenderOptions};
     use windows::Graphics::Imaging::BitmapEncoder;
     use windows::Storage::Streams::{DataReader, DataWriter, InMemoryRandomAccessStream};
-    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
     use windows::core::HSTRING;
 
     const RPC_E_CHANGED_MODE: i32 = 0x8001_0106u32 as i32;
     const E_WRONG_PASSWORD: i32 = 0x8007_052Bu32 as i32;
 
-    // SAFETY: Standard WinRT per-thread apartment initialization; RPC_E_CHANGED_MODE means
-    // COM/WinRT is already initialized on this thread in another apartment model.
-    if let Err(e) = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }
-        && e.code().0 != RPC_E_CHANGED_MODE
-    {
-        return Err(CodecError::EngineUnavailable(format!("Windows PDF runtime unavailable: {e}")));
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // SAFETY: paired with a successful RoInitialize on this same thread,
+            // after dropping every stream and WinRT object below.
+            unsafe { RoUninitialize() };
+        }
     }
+    // SAFETY: standard WinRT per-thread initialization on a reusable worker.
+    let _apartment = match unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
+        Ok(()) => Some(Apartment),
+        Err(e) if e.code().0 == RPC_E_CHANGED_MODE => None,
+        Err(e) => return Err(CodecError::EngineUnavailable(format!("Windows PDF runtime unavailable: {e}"))),
+    };
 
     let map_err = |ctx: &str, e: windows::core::Error| {
         if e.code().0 == E_WRONG_PASSWORD {
@@ -159,14 +217,18 @@ fn render_pages(
     }
     .map_err(|e| map_err("Cannot select image encoder", e))?;
 
-    let mut out = Vec::with_capacity(count as usize);
-    for i in 0..count {
+    for i in pages.indices(count) {
         check_cancel(sink)?;
         let page = doc.GetPage(i).map_err(|e| map_err("Cannot open PDF page", e))?;
         let dip_size = page.Size().map_err(|e| map_err("Cannot read PDF page size", e))?;
-        let px_width = ((f64::from(dip_size.Width) * f64::from(dpi) / 96.0).round() as u32).clamp(1, 16_384);
+        let scale = pages.scale(f64::from(dip_size.Width), f64::from(dip_size.Height), 96.0);
+        let px_width = ((f64::from(dip_size.Width) * scale).round() as u32).clamp(1, 16_384);
         let options = PdfPageRenderOptions::new().map_err(|e| map_err("Cannot build render options", e))?;
         options.SetDestinationWidth(px_width).map_err(|e| map_err("Cannot set output width", e))?;
+        if let Pages::Preview { .. } = pages {
+            let px_height = ((f64::from(dip_size.Height) * scale).round() as u32).clamp(1, PREVIEW_EDGE);
+            options.SetDestinationHeight(px_height).map_err(|e| map_err("Cannot set preview height", e))?;
+        }
         options.SetBitmapEncoderId(encoder_id).map_err(|e| map_err("Cannot set bitmap encoder", e))?;
 
         let rendered = InMemoryRandomAccessStream::new().map_err(|e| map_err("Cannot create page stream", e))?;
@@ -181,10 +243,12 @@ fn render_pages(
         let mut bytes = vec![0u8; len as usize];
         reader.ReadBytes(&mut bytes).map_err(|e| map_err("Cannot copy rendered bytes", e))?;
         let _ = reader.DetachStream();
-        out.push(bytes);
+        let _ = page.Close();
+        let _ = rendered.Close();
+        write_page(&bytes)?;
         sink.progress(((u64::from(i) + 1) * 90 / u64::from(count)) as u8);
     }
-    Ok(out)
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -193,9 +257,10 @@ fn render_pages(
     _pdf_path: &Path,
     name: &str,
     format: ImageFormat,
-    dpi: u32,
+    pages: Pages,
     sink: &dyn ProgressSink,
-) -> Result<Vec<Vec<u8>>, CodecError> {
+    write_page: &mut dyn FnMut(&[u8]) -> Result<(), CodecError>,
+) -> Result<(), CodecError> {
     use core::ffi::{c_char, c_void};
 
     #[repr(C)]
@@ -333,9 +398,8 @@ fn render_pages(
             CFStringCreateWithBytes(std::ptr::null(), uti_bytes.as_ptr(), uti_bytes.len() as isize, 0x0800_0100, false);
         let _uti = CfGuard(uti);
 
-        let scale = f64::from(dpi) / 72.0;
-        let mut out = Vec::with_capacity(count);
-        for page_num in 1..=count {
+        for index in pages.indices(count as u32) {
+            let page_num = index as usize + 1;
             check_cancel(sink)?;
             let page = CGPDFDocumentGetPage(doc, page_num);
             if page.is_null() {
@@ -343,6 +407,7 @@ fn render_pages(
                 return Err(CodecError::Corrupt(format!("Missing page {page_num} in {name}")));
             }
             let rect = CGPDFPageGetBoxRect(page, K_CG_PDF_CROP_BOX);
+            let scale = pages.scale(rect.size.width, rect.size.height, 72.0);
             let px_w = (rect.size.width * scale).round().clamp(1.0, 16_384.0) as usize;
             let px_h = (rect.size.height * scale).round().clamp(1.0, 16_384.0) as usize;
             let ctx = CGBitmapContextCreate(
@@ -385,13 +450,16 @@ fn render_pages(
             }
             let len = CFDataGetLength(dest_data) as usize;
             let ptr = CFDataGetBytePtr(dest_data);
-            let bytes = std::slice::from_raw_parts(ptr, len).to_vec();
+            let result = write_page(std::slice::from_raw_parts(ptr, len));
             CFRelease(dest_data);
-            out.push(bytes);
+            if let Err(e) = result {
+                CGColorSpaceRelease(cs);
+                return Err(e);
+            }
             sink.progress((page_num * 90 / count) as u8);
         }
         CGColorSpaceRelease(cs);
-        Ok(out)
+        Ok(())
     }
 }
 
@@ -401,14 +469,19 @@ fn render_pages(
     pdf_path: &Path,
     name: &str,
     format: ImageFormat,
-    dpi: u32,
+    pages: Pages,
     sink: &dyn ProgressSink,
-) -> Result<Vec<Vec<u8>>, CodecError> {
+    write_page: &mut dyn FnMut(&[u8]) -> Result<(), CodecError>,
+) -> Result<(), CodecError> {
     use std::process::Command;
 
     let temp = tempfile::Builder::new().prefix(".lighter-pdf-render-").tempdir().map_err(io_error)?;
     let ext = format.extension();
-    let dpi_s = dpi.to_string();
+    let (dpi_s, preview) = match pages {
+        Pages::All { dpi } => (dpi.to_string(), None),
+        Pages::Preview { page } => (String::new(), Some(page.to_string())),
+    };
+    let edge = PREVIEW_EDGE.to_string();
 
     let run = |program: &str, args: &[&str]| -> std::io::Result<std::process::Output> {
         Command::new(program).args(args).output()
@@ -423,7 +496,14 @@ fn render_pages(
         ImageFormat::Png => "-png",
         ImageFormat::Jpeg => "-jpeg",
     };
-    if let Ok(out) = run("pdftoppm", &[pdftoppm_fmt, "-r", &dpi_s, &pdf_s, &prefix_s]) {
+    let mut args = vec![pdftoppm_fmt];
+    if let Some(page) = &preview {
+        args.extend(["-f", page, "-l", page, "-scale-to", &edge]);
+    } else {
+        args.extend(["-r", &dpi_s]);
+    }
+    args.extend([pdf_s.as_str(), &prefix_s]);
+    if let Ok(out) = run("pdftoppm", &args) {
         if out.status.success() {
             rendered_by_tool = true;
         } else {
@@ -440,7 +520,14 @@ fn render_pages(
         };
         let pattern = temp.path().join(format!("page-%d.{ext}"));
         let pat_s = pattern.to_string_lossy().into_owned();
-        if let Ok(out) = run("mutool", &["draw", "-F", mutool_fmt, "-r", &dpi_s, "-o", &pat_s, &pdf_s])
+        check_cancel(sink)?;
+        let mut args = vec!["draw", "-F", mutool_fmt, "-o", &pat_s];
+        if let Some(page) = &preview {
+            args.extend(["-w", &edge, "-h", &edge, &pdf_s, page]);
+        } else {
+            args.extend(["-r", &dpi_s, &pdf_s]);
+        }
+        if let Ok(out) = run("mutool", &args)
             && out.status.success()
         {
             rendered_by_tool = true;
@@ -454,8 +541,22 @@ fn render_pages(
         let pattern = temp.path().join(format!("page-%06d.{ext}"));
         let out_arg = format!("-sOutputFile={}", pattern.display());
         let dev_arg = format!("-sDEVICE={gs_dev}");
-        let res_arg = format!("-r{dpi}");
-        if let Ok(out) = run("gs", &["-dSAFER", "-dBATCH", "-dNOPAUSE", &dev_arg, &res_arg, &out_arg, &pdf_s])
+        check_cancel(sink)?;
+        let mut args = vec!["-dSAFER", "-dBATCH", "-dNOPAUSE", &dev_arg, &out_arg];
+        let range = if let Some(page) = &preview {
+            vec![
+                format!("-dFirstPage={page}"),
+                format!("-dLastPage={page}"),
+                "-dFIXEDMEDIA".to_owned(),
+                "-dPDFFitPage".to_owned(),
+                format!("-g{edge}x{edge}"),
+            ]
+        } else {
+            vec![format!("-r{dpi_s}")]
+        };
+        args.extend(range.iter().map(String::as_str));
+        args.push(&pdf_s);
+        if let Ok(out) = run("gs", &args)
             && out.status.success()
         {
             rendered_by_tool = true;
@@ -472,13 +573,15 @@ fn render_pages(
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)))
         .collect();
-    files.sort();
+    // mutool does not zero-pad file names (page-10 follows page-9).
+    files.sort_by_key(|file| {
+        file.file_stem().and_then(|s| s.to_str()).and_then(|s| s.rsplit('-').next()?.parse::<u32>().ok())
+    });
     let total = files.len();
-    let mut out = Vec::with_capacity(total);
     for (idx, file) in files.into_iter().enumerate() {
         check_cancel(sink)?;
-        out.push(fs::read(file).map_err(io_error)?);
+        write_page(&fs::read(file).map_err(io_error)?)?;
         sink.progress(((idx + 1) * 90 / total.max(1)) as u8);
     }
-    Ok(out)
+    Ok(())
 }

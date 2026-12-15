@@ -24,6 +24,8 @@ use crossbeam_queue::ArrayQueue;
 
 /// Base value for queued cells paused while active: `129..=227` stores `1..=99%` progress.
 pub const QUEUED_PAUSED_BASE: u8 = 128;
+/// Saved result opened for further editing, waiting for an explicit first run.
+pub const QUEUED_READY: u8 = 253;
 /// Queued cell held by the user before progress starts (or at 0%).
 pub const QUEUED_PAUSED: u8 = 254;
 /// Queued cell that the user stopped and left on the canvas.

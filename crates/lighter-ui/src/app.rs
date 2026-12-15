@@ -710,9 +710,7 @@ impl App {
         ui.set_text_zoom(self.placement.state.zoom);
         apply_settings(&mut ui, &self.settings);
         ui.set_window_mode(platform::window_mode(window));
-        let scale = window.scale_factor() as f32;
-        let logical = window.inner_size().to_logical::<f32>(f64::from(scale));
-        ui.set_size((logical.width, logical.height), scale);
+        sync_viewport(&mut ui, window, window.inner_size(), 0);
         self.ui = Some(ui);
         Ok(())
     }
@@ -746,7 +744,8 @@ impl App {
             return false;
         };
         let size = window.inner_size();
-        ui.build(&mut self.scene, (size.width, size.height));
+        let extent = sync_viewport(ui, window, size, 0);
+        ui.build(&mut self.scene, extent);
         raster.upload_glyphs(&ui.take_glyph_uploads());
         #[cfg(target_os = "windows")]
         if let Some(nc) = self.nc.as_ref() {
@@ -936,13 +935,8 @@ impl App {
             return false;
         }
         let (Some(window), Some(ui)) = (self.window.as_ref(), self.ui.as_mut()) else { return false };
-        let scale = window.scale_factor() as f32;
-        let logical = size.to_logical::<f32>(f64::from(scale));
-        // Past the GPU's texture limit the swapchain is smaller by one uniform factor, and the
-        // layout runs at that scale so the frame fills it.
         let limit = self.gpu.as_ref().map_or(0, |g| g.max_texture);
-        let (extent, factor) = surface_extent((size.width, size.height), limit);
-        ui.set_size((logical.width, logical.height), scale * factor);
+        let extent = sync_viewport(ui, window, size, limit);
         let mut changed = false;
         if let (Some(s), Some(gpu)) = (self.surface.as_mut(), self.gpu.as_ref())
             && (s.config.width, s.config.height) != extent
@@ -1008,6 +1002,13 @@ impl App {
     fn apply_frame_request(&mut self) {
         let (Some(window), Some(ui)) = (self.window.clone(), self.ui.as_mut()) else { return };
         let Some(rect) = ui.take_frame_request() else { return };
+        // The OS can enter a fixed mode before its resize event reaches this loop.
+        let mode = platform::window_mode(&window);
+        if mode.fixed_frame() {
+            ui.set_window_mode(mode);
+            self.resize(window.inner_size());
+            return;
+        }
         if let Some(p) = self.probe.as_mut().filter(|p| p.kind == ProbeKind::Compartment)
             && let Some(start) = p.started
         {
@@ -1106,7 +1107,8 @@ impl App {
                 // swapchain that stays outdated backs off like a busy one.
                 let size = window.inner_size();
                 if size.width > 0 && size.height > 0 {
-                    (s.config.width, s.config.height) = surface_extent((size.width, size.height), gpu.max_texture).0;
+                    ui.set_window_mode(platform::window_mode(window));
+                    (s.config.width, s.config.height) = sync_viewport(ui, window, size, gpu.max_texture);
                 }
                 s.surface.configure(&gpu.device, &s.config);
                 tracing::debug!(?status, "surface reconfigured");
@@ -1366,7 +1368,11 @@ impl App {
                         }
                     }
                 }
-                UiAction::SetMinInnerSize((w, h)) => window.set_min_inner_size(Some(LogicalSize::new(w, h))),
+                UiAction::SetMinInnerSize((w, h)) => {
+                    if !platform::window_mode(&window).fixed_frame() {
+                        window.set_min_inner_size(Some(LogicalSize::new(w, h)));
+                    }
+                }
                 UiAction::TextZoom(z) => {
                     self.placement.state.zoom = z;
                     self.placement.save_at = Some(Instant::now() + SAVE_DELAY);
@@ -1941,6 +1947,15 @@ impl App {
     }
 }
 
+/// Surface recovery can change the client size between resize events. Keep hit testing in sync.
+fn sync_viewport(ui: &mut Ui, window: &Window, size: PhysicalSize<u32>, limit: u32) -> (u32, u32) {
+    let scale = window.scale_factor() as f32;
+    let logical = size.to_logical::<f32>(f64::from(scale));
+    let (extent, factor) = surface_extent((size.width, size.height), limit);
+    ui.set_size((logical.width, logical.height), scale * factor);
+    extent
+}
+
 /// Keep the display cadence across small wake-up delays. Early OS paints and
 /// unpaced resize frames must never advance the clock by a refresh per paint.
 fn next_frame_deadline(previous: Option<Instant>, started: Instant, interval: Duration) -> Instant {
@@ -2137,6 +2152,12 @@ impl ApplicationHandler<AppEvent> for App {
                     // The mode comes from the OS with the size it brings.
                     ui.set_window_mode(platform::window_mode(w));
                 }
+                // Windows may deliver an older SetWindowPos event after a maximize or restore.
+                #[cfg(target_os = "windows")]
+                let size = match &self.window {
+                    Some(w) if size.width > 0 && size.height > 0 => w.inner_size(),
+                    _ => size,
+                };
                 let echo = self.frame_size.take() == Some(size);
                 let changed = self.resize(size);
                 self.update_placement();
@@ -2461,6 +2482,7 @@ impl ApplicationHandler<AppEvent> for App {
         if let Some(ui) = self.ui.as_mut() {
             ui.flush_input();
             ui.update(self.clock.now());
+            self.dirty |= ui.take_redraw();
             #[cfg(target_os = "windows")]
             if let Some(nc) = self.nc.as_ref() {
                 nc.update(ui.size(), ui.hit_params());

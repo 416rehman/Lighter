@@ -91,7 +91,7 @@ Need offline bundles or uninstall steps? See the [full installation guide](docs/
     </td>
     <td width="50%">
       <img src="docs/screenshots/resize.png" alt="Resize and crop images cleanly" />
-      <p align="center"><strong>Resize &amp; batch control</strong><br />Scale photos cleanly by percent or pixels, multi-select files (<code>Shift+Click</code>) to edit together, stop or re-run jobs, and customize output folders and naming.</p>
+      <p align="center"><strong>Resize &amp; batch control</strong><br />Fit or crop photos, videos, and GIFs to a preset or custom size, or scale them by percentage. Select several files with <code>Shift+Click</code> to edit them together.</p>
     </td>
   </tr>
   <tr>
@@ -101,7 +101,7 @@ Need offline bundles or uninstall steps? See the [full installation guide](docs/
     </td>
     <td width="50%">
       <img src="docs/screenshots/pdf-pages.png" alt="Extract, split, and combine PDF pages locally" />
-      <p align="center"><strong>PDF pages &amp; documents</strong><br />Extract, split, or combine any PDF, convert PDF pages to PNG or JPEG, switch between PDF, DOCX, ODT, and TXT, and compress Office files without arbitrary limits.</p>
+      <p align="center"><strong>PDF pages &amp; documents</strong><br />Select pages, choose PDF, PNG, or JPEG, and compress the result in one save. Split and combine PDFs or convert text between PDF, DOCX, ODT, and TXT.</p>
     </td>
   </tr>
 </table>

@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use lighter_plugin_sdk::bytesize::{format_si, format_si_compact};
 use lighter_plugin_sdk::host;
+use lighter_plugin_sdk::resize::Request;
 use lighter_plugin_sdk::trim::Trim;
 use lighter_plugin_sdk::{CodecError, InputSource, OutputMeta, ProgressSink, ResolvedConfig};
 
@@ -92,6 +93,25 @@ pub(crate) fn compress(
     }
     if video && settings.audio == AudioChoice::Mute && info.primary_video().is_none() {
         return Err(CodecError::Unsupported("Cannot mute a file with no video track.".into()));
+    }
+    if video && settings.resize != Request::Off {
+        if info.primary_video().is_none() {
+            return Err(CodecError::Unsupported("Resize needs a video track.".into()));
+        }
+        for v in info.motion_video().filter_map(|s| s.video.as_ref()) {
+            let Some(plan) = settings.resize.video_plan(v.display_size()) else { continue };
+            if settings.lossless() {
+                return Err(CodecError::Unsupported(
+                    "Choose Balanced or Aggressive to resize video. Lossless copies whole streams.".into(),
+                ));
+            }
+            if v.dovi_profile == Some(5) {
+                return Err(CodecError::Unsupported("Dolby Vision profile 5 cannot be resized.".into()));
+            }
+            if plan.size.0.max(plan.size.1) > probe::MAX_DIMENSION {
+                return Err(CodecError::LimitExceeded("Choose a video size up to 16384 px per side.".into()));
+            }
+        }
     }
     if video && trim.is_some() {
         if config.output_mode() == lighter_plugin_sdk::common::OutputMode::Overwrite
@@ -219,9 +239,21 @@ impl Ctx<'_> {
         self.primary().map(VideoProps::display_size)
     }
 
-    /// Display size of the primary video once encoded with `scale`.
+    /// Display size of the primary video after an explicit edit or a size-target downscale.
     fn encoded_size(&self, scale: Option<f64>) -> Option<(u32, u32)> {
-        self.primary().map(|v| plan::encoded_display(v, scale))
+        self.primary().map(|v| {
+            self.settings
+                .resize
+                .video_plan(v.display_size())
+                .map_or_else(|| plan::encoded_display(v, scale), |p| p.size)
+        })
+    }
+
+    fn resized(&self) -> bool {
+        self.info
+            .motion_video()
+            .filter_map(|s| s.video.as_ref())
+            .any(|v| self.settings.resize.video_plan(v.display_size()).is_some())
     }
 
     fn memory(&self, video: Option<&VideoSpec>) -> u64 {
@@ -229,7 +261,7 @@ impl Ctx<'_> {
             .info
             .motion_video()
             .filter_map(|s| s.video.as_ref())
-            .map(|v| (v.width, v.height))
+            .flat_map(|v| [(v.width, v.height), plan::frame_size(v, self.settings.resize, None)])
             .max_by_key(|(w, h)| u64::from(*w) * u64::from(*h))
             .unwrap_or((0, 0));
         plan::memory_limit(video, w, h)
@@ -245,6 +277,7 @@ impl Ctx<'_> {
 
     fn is_transformed(&self, extension: &str) -> bool {
         self.trim.is_some()
+            || self.resized()
             || (self.settings.format != Output::Auto && self.format_changed(extension))
             || (self.settings.audio == AudioChoice::Mute
                 && self.info.streams.iter().any(|s| s.kind == probe::StreamKind::Audio))
@@ -391,7 +424,7 @@ impl Ctx<'_> {
 
     fn choose_encoder(&self, family: Family, ten_bit: bool) -> Result<Encoder, CodecError> {
         let gpu_sized = self.info.motion_video().filter_map(|s| s.video.as_ref()).all(|v| {
-            let (w, h) = plan::encoded_dimensions(v, None);
+            let (w, h) = plan::frame_size(v, self.settings.resize, None);
             hardware::fits(family, w, h)
         });
         if self.settings.hardware
@@ -463,6 +496,7 @@ impl Ctx<'_> {
         // A requested conversion is still meaningful if the new encoding is larger.
         !self.format_changed(&c.extension)
             && self.trim.is_none()
+            && !self.resized()
             && plan::decide(self.info, c.muxer, VideoMode::Copy, self.audio_policy(None)).is_ok()
     }
 
@@ -473,6 +507,7 @@ impl Ctx<'_> {
             pass,
             stats: self.stats_prefix(),
             ten_bit,
+            resize: self.settings.resize,
             scale,
             threads: self.settings.threads,
             thorough: self.settings.thorough(),
@@ -627,7 +662,9 @@ impl Ctx<'_> {
         let mut video_bps = (total_bps - audio_bps).max(0.0) as u64;
 
         let mut scale = None;
-        if let Some(v) = self.primary() {
+        if self.settings.resize == Request::Off
+            && let Some(v) = self.primary()
+        {
             let fps = v.fps().unwrap_or(30.0);
             let bpp = if encoder.family() == Family::H264 { FLOOR_BPP_H264 } else { FLOOR_BPP_MODERN };
             let floor = f64::from(v.width) * f64::from(v.height) * fps * bpp;

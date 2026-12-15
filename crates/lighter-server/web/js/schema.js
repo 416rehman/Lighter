@@ -328,8 +328,8 @@ export function validateValue(param, value) {
   throw new RangeError(`invalid value for ${param.key}`);
 }
 
-/** Parse user text (ParamDef::parse). Throws RangeError with a readable message. */
-export function parseValue(param, input) {
+/** Match ParamDef::parse. Direct edits reject impossible dimensions before the normal clamp. */
+export function parseValue(param, input, { editing = false } = {}) {
   const text = String(input).trim();
   switch (param.kind) {
     case 'enum': {
@@ -343,6 +343,11 @@ export function parseValue(param, input) {
       const bare = unit && text.toLowerCase().endsWith(unit) ? text.slice(0, -unit.length).trim() : text;
       const n = Number(bare);
       if (bare === '' || !Number.isFinite(n)) throw new RangeError(`expected a number from ${param.min} to ${param.max}`);
+      if (editing && ['resize_width', 'resize_height', 'resize_percent', 'dpi'].includes(param.key)
+          && (!Number.isInteger(n) || n < param.min || n > param.max)) {
+        const range = Number.isFinite(param.min) && Number.isFinite(param.max) ? ` from ${param.min} to ${param.max}` : '';
+        throw new RangeError(`Enter a whole number${range}`);
+      }
       return validateValue(param, n);
     }
     case 'bytes':

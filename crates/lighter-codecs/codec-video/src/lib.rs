@@ -10,7 +10,7 @@
 //! audio and subtitle track the container can hold. Automatic compression falls back to remuxing
 //! if encoding would increase file size. Explicit conversion, trim and mute edits can grow files.
 //! Lossless video uses stream copy. Audio extraction exports the first track as MP3, WAV or FLAC.
-//! GIF exports a silent loop from the selected interval, up to 30 seconds.
+//! GIF exports a silent loop from the selected interval, up to 10 minutes.
 //! A MAX SIZE target is solved here (two-pass for x265/x264).
 
 mod encode;
@@ -30,6 +30,35 @@ use lighter_plugin_sdk::{
 use lighter_registry::{BuiltinCodec, BuiltinGroup, inventory};
 
 pub use params::{AUDIO, CODEC, CRF, HARDWARE, VIDEO_FORMAT, VIDEO_PARAMS};
+
+/// Read the same rotation and pixel aspect from a stream probe as the encoder.
+pub fn display_dimensions(probe_json: &[u8]) -> Option<(u32, u32)> {
+    let info = probe::parse(probe_json).ok()?;
+    info.validate().ok()?;
+    Some(info.primary_video()?.video.as_ref()?.display_size())
+}
+
+/// GIF has a compact default resolution. An explicit resize targets the original
+/// video directly, without applying that cap a second time.
+pub fn gif_plan(
+    source: (u32, u32),
+    intensity: lighter_plugin_sdk::common::Intensity,
+    resize: lighter_plugin_sdk::resize::Request,
+) -> lighter_plugin_sdk::resize::Plan {
+    use lighter_plugin_sdk::common::Intensity;
+    use lighter_plugin_sdk::resize::{Plan, Request};
+    let request = if resize == Request::Off {
+        let edge = match intensity {
+            Intensity::Lossless => 960,
+            Intensity::Balanced => 640,
+            Intensity::Aggressive => 480,
+        };
+        Request::Box { width: edge, height: edge, crop: false, smaller_only: true }
+    } else {
+        resize
+    };
+    request.plan(source).unwrap_or(Plan { size: source, crop: false })
+}
 
 /// The video group's canvas band, tint, output format and encoding settings.
 #[derive(Debug, Clone, Copy, Default)]

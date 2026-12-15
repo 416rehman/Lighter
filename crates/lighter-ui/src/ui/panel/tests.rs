@@ -416,6 +416,51 @@ fn original_and_result_actions_route_to_distinct_paths() {
 }
 
 #[test]
+fn result_plus_stays_aligned_inside_its_click_area() {
+    let mut store = Store::new(1, 0);
+    store.input = Some("in/facade_000.png".into());
+    store.output = Some("out/facade_000 (2).webp".into());
+    let mut panel = Panel::new();
+    let mut text = TextSystem::new();
+    panel.open_scope(Scope::File(0), 0.);
+    for width in [360., 400., 540., 768., 920., 1440.] {
+        for t in [1., 1.25, 1.5, 2., 3.] {
+            for touch in [false, true] {
+                panel.sync(Sync {
+                    backend: &store,
+                    text: &mut text,
+                    width,
+                    t,
+                    touch,
+                    now: 0.5,
+                    files: 1,
+                    groups: &store.groups(),
+                    visible_h: None,
+                });
+                let target = Target::Result(ResultAction::UseResult);
+                let area = panel.target_rect(target).unwrap();
+                let item = panel.layout.texts.iter().find(|item| item.target == Some(target)).unwrap();
+                let min = if touch { 44. } else { 24. };
+                assert!(
+                    area.w >= min && area.h >= min && area.x >= 0. && area.right() <= width,
+                    "{width} {t} {touch} {area:?}"
+                );
+                let detail = layout::Faces::new(t).file_detail;
+                assert!((area.center().y - (item.baseline - detail.size * 0.36)).abs() < 0.01);
+                if item.text.is_empty() {
+                    assert!((area.center().x - item.x - icons::plus_size(detail.size) * 0.5).abs() < 0.01);
+                } else {
+                    let edge = item.x + text.measure(&item.text, &detail) + icons::result_advance(detail.size);
+                    assert!((area.right() - edge - icons::RESULT_GAP).abs() < 0.01);
+                }
+                let open = panel.target_rect(Target::Result(ResultAction::Open)).unwrap();
+                assert!(area.right() <= open.x, "{width} {t} {touch}: {area:?} {open:?}");
+            }
+        }
+    }
+}
+
+#[test]
 fn source_and_result_are_separate_until_an_overwrite_or_failure() {
     let mut store = Store::new(1, 0);
     store.input = Some("in/facade_000.png".into());
@@ -439,7 +484,7 @@ fn source_and_result_are_separate_until_an_overwrite_or_failure() {
         assert!(panel.layout.texts.iter().any(|t| t.role == layout::Role::FileIcon(SurfaceKind::Image)));
         for action in ResultAction::ALL {
             let target = Target::Result(action);
-            let submenu = !matches!(action, ResultAction::Open | ResultAction::Reveal);
+            let submenu = !matches!(action, ResultAction::Open | ResultAction::Reveal | ResultAction::UseResult);
             assert!(panel.layout.menu.is_none());
             assert_eq!(panel.target_rect(target).is_none(), submenu);
             if submenu {
@@ -464,13 +509,15 @@ fn source_and_result_are_separate_until_an_overwrite_or_failure() {
             assert_eq!(panel.stop_rect(Stop::Result(action)), Some(rect));
             panel.pointer_moved(rect.center(), &mut store);
             if icon_only {
-                let hint = panel.help_target(&frame).unwrap();
-                assert_eq!(hint.0, action.label());
-                assert_eq!(hint.1.y, rect.y + frame.area.y);
+                let (hint, anchor) = panel.help_target(&frame).unwrap();
+                let help =
+                    if action == ResultAction::UseResult { "Edit this copy in Lighter." } else { action.label() };
+                assert_eq!(hint, help);
+                assert_eq!(anchor.y, rect.y + frame.area.y);
                 panel.pointer_left();
                 frame.focus = Some(Stop::Result(action));
                 frame.focus_visible = true;
-                assert_eq!(panel.help_target(&frame), Some(hint));
+                assert_eq!(panel.help_target(&frame), Some((help, anchor)));
                 frame.focus = None;
                 frame.focus_visible = false;
             }
@@ -575,6 +622,15 @@ fn apply_ends_the_row_while_files_wait() {
     let last = panel.layout.texts.iter().map(|t| t.x).fold(0.0f32, f32::max);
     assert_eq!(apply.x, last, "nothing sits right of Apply");
     assert!(panel.stops().contains(&Stop::Apply));
+    let focused = DrawFrame {
+        area: Rect::new(0.0, 480.0, 920.0, 120.0),
+        t: 1.0,
+        now: 1.0,
+        reduced: false,
+        focus: Some(Stop::Apply),
+        focus_visible: true,
+    };
+    assert!(panel.help_target(&focused).unwrap().0.contains("4,210 files"));
     panel.activate(Target::Apply, &mut store, 0.1);
     assert_eq!(store.pending, 0, "the waiting files run");
     sync(&mut panel, &store, &mut text, 920.0, 0.2);
@@ -663,6 +719,43 @@ fn resize_controls_follow_the_mode_and_parameter_help_tracks_hover_and_focus() {
 }
 
 #[test]
+fn resolution_shortcuts_edit_ordinary_fields_and_reject_out_of_range_pixels() {
+    let mut store = Store::new(1, 0);
+    let mut text = TextSystem::new();
+    let mut panel = Panel::new();
+    let scope = Scope::Global { group: Some(0) };
+    panel.open_global(0.);
+    sync(&mut panel, &store, &mut text, 920., 0.);
+    panel.activate(Target::FileTab(FileTab::Resize), &mut store, 0.1);
+    sync(&mut panel, &store, &mut text, 920., 0.2);
+    let focus = Some(Stop::Resolution(1));
+    assert!(panel.key(Key::Enter, Modifiers::default(), focus, &mut store, 0.3));
+    sync(&mut panel, &store, &mut text, 920., 0.4);
+    assert_eq!(panel.resolution_selected(), Some(1));
+    assert_eq!(store.get(&scope, "resize"), Some(ParamValue::Enum(2)));
+    assert_eq!(store.get(&scope, "resize_width"), Some(ParamValue::Number(1280.)));
+    assert_eq!(store.get(&scope, "resize_height"), Some(ParamValue::Number(720.)));
+
+    let focus = Some(Stop::Param(4));
+    panel.activate(Target::Value(4), &mut store, 0.5);
+    panel.text_input("20000", focus);
+    assert!(!panel.finish_edit(&mut store));
+    assert_eq!(panel.edit.as_ref().unwrap().text, "20000");
+    assert_eq!(store.get(&scope, "resize_width"), Some(ParamValue::Number(1280.)));
+    let mods = Modifiers { ctrl: !cfg!(target_os = "macos"), logo: cfg!(target_os = "macos"), ..Modifiers::default() };
+    assert!(panel.key(Key::Char('a'), mods, focus, &mut store, 0.6));
+    panel.text_input("960", focus);
+    assert!(panel.finish_edit(&mut store));
+    sync(&mut panel, &store, &mut text, 920., 0.7);
+    assert_eq!(store.get(&scope, "resize_width"), Some(ParamValue::Number(960.)));
+    assert_eq!(panel.resolution_selected(), None);
+
+    panel.activate(Target::Resolution(6), &mut store, 0.8);
+    assert_eq!(store.get(&scope, "resize"), Some(ParamValue::Enum(3)));
+    assert_eq!(store.get(&scope, "resize_height"), Some(ParamValue::Number(1920.)));
+}
+
+#[test]
 fn resize_modes_never_move_settings_or_enable_irrelevant_inputs() {
     let mut text = TextSystem::new();
     for width in [360., 960., 1336.] {
@@ -738,7 +831,7 @@ fn video_trim_warnings_remain_visible_while_typing() {
         let i = panel.rows().iter().position(|r| r.def.key == key).unwrap();
         let label = panel.layout.labels.iter().find(|(p, _)| *p == i).unwrap().1;
         panel.pointer_moved(label.center(), &mut store);
-        let hint = panel.help_target(&frame).unwrap().0;
+        let hint = panel.help_target(&frame).unwrap().0.to_owned();
         assert!(hint.contains("re-encodes") && hint.contains("subtitles"));
         panel.pointer_left();
         panel.activate(Target::Value(i), &mut store, 0.1);
@@ -799,6 +892,7 @@ fn inherit_and_reset_explain_disabled_and_custom_settings() {
                 assert_eq!(panel.target_at(rect.center()), enabled.then_some(Target::Reset));
                 panel.pointer_moved(rect.center(), &mut store);
                 let (message, anchor) = panel.help_target(&frame).expect("hover help");
+                let message = message.to_owned();
                 assert_eq!(message.contains("already"), !enabled);
                 assert_eq!(anchor.y, rect.y + frame.area.y);
                 if matches!(scope, Scope::File(_)) {
@@ -808,7 +902,7 @@ fn inherit_and_reset_explain_disabled_and_custom_settings() {
                 assert!(panel.help_target(&frame).is_none());
                 frame.focus = Some(Stop::Reset);
                 frame.focus_visible = true;
-                assert_eq!(panel.help_target(&frame), Some((message, anchor)));
+                assert_eq!(panel.help_target(&frame), Some((message.as_str(), anchor)));
             }
         }
     }
@@ -1220,6 +1314,35 @@ fn status_texts_when_there_is_nothing_to_show() {
 }
 
 #[test]
+fn selected_stopped_or_paused_file_keeps_a_preview_without_opening_resize() {
+    let mut store = Store::new(1, 0);
+    store.input = Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../xtask/fixtures/photo.png"));
+    let mut text = TextSystem::new();
+    let mut panel = Panel::new();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let wake = Waker::new(move || {
+        let _ = tx.send(());
+    });
+    panel.open_scope(Scope::File(0), 0.);
+    for state in [RunState::Stopped, RunState::Paused, RunState::Ready] {
+        store.run = Some(state);
+        sync(&mut panel, &store, &mut text, 920., 0.);
+        assert_eq!(panel.file_tab(), FileTab::Compress);
+        loop {
+            panel.sync_preview(&store, &wake, 0., false);
+            if panel.selected_preview().is_some() {
+                break;
+            }
+            rx.recv_timeout(std::time::Duration::from_secs(10)).expect("source preview");
+        }
+    }
+    store.run = Some(RunState::Running);
+    sync(&mut panel, &store, &mut text, 920., 1.);
+    panel.sync_preview(&store, &wake, 1., false);
+    assert!(panel.selected_preview().is_none(), "running files show progress");
+}
+
+#[test]
 fn selection_and_pdf_image_tools_work_cleanly() {
     let mut store = Store::new(2, 1);
     let mut text = TextSystem::new();
@@ -1234,8 +1357,8 @@ fn selection_and_pdf_image_tools_work_cleanly() {
     store.output = Some("out.webp".into());
     store.generation += 1;
     sync(&mut panel, &store, &mut text, 920.0, 0.1);
-    assert_eq!(panel.rerun_label(), Some("Run again"));
-    find(&panel, "Run again");
+    assert_eq!(panel.rerun_label(), Some("Save another"));
+    find(&panel, "Save another");
 
     store.pending = 1;
     store.generation += 1;
@@ -1249,10 +1372,11 @@ fn selection_and_pdf_image_tools_work_cleanly() {
 
     store.input = Some("report_002.pdf".into());
     panel.open_scope(Scope::File(2), 0.4);
-    panel.sync_documents(&store, &Waker::new(|| {}));
+    let mut previews = crate::preview::PreviewStore::new(1024);
+    panel.sync_documents(&mut store, &Waker::new(|| {}), &mut previews);
     sync(&mut panel, &store, &mut text, 920.0, 0.4);
     panel.activate(Target::FileTab(FileTab::Convert), &mut store, 0.4);
-    panel.sync_documents(&store, &Waker::new(|| {}));
+    panel.sync_documents(&mut store, &Waker::new(|| {}), &mut previews);
     sync(&mut panel, &store, &mut text, 920.0, 0.5);
     assert!(panel.stop_rect(Stop::Tool(Tool::Png)).is_some());
     assert!(panel.stop_rect(Stop::Tool(Tool::Jpeg)).is_some());

@@ -1,11 +1,71 @@
 //! Selected-file navigation, range edits and an on-demand, silent video preview.
-use super::{Backend, FileIndex, Panel, ParamValue, Scope, Setting, Target, controls};
-use crate::backend::{Preview, Waker};
-use crate::layout::{Point, Rect};
+use super::{
+    Backend, Header, Panel, ParamValue, RunState, Scope, Setting, SurfaceKind, Target, Tool, controls, gif, resize,
+};
+use crate::backend::Waker;
+use crate::layout::{PER_FILE_MAX, Point, Rect};
 use crate::scene::{Layer, Scene};
 use crate::theme::color;
 use crate::trim_media::TrimMedia;
+use crate::ui::tiles::SelectedPreview;
 use lighter_plugin_sdk::ParamKind;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Line {
+    Note(String),
+    Choices(Vec<(Tool, String, bool, bool)>),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct PlanView {
+    pub lines: Vec<Line>,
+    pub copy: bool,
+    pub image: bool,
+    pub blocked: bool,
+}
+
+impl PlanView {
+    pub(super) fn check_media(&mut self, header: &Header, rows: &[Setting]) {
+        if let Some(problem) = media_problem(header, rows) {
+            self.lines.push(Line::Note(problem.into()));
+            self.blocked = true;
+        }
+    }
+}
+
+/// Only block combinations known to be incompatible before reading the file.
+/// Other limits (alpha, available audio tracks, etc.) depend on the encoder.
+fn media_problem(header: &Header, rows: &[Setting]) -> Option<&'static str> {
+    let file = header.file.as_ref()?;
+    let value = |key: &str| rows.iter().find(|r| !r.mixed && r.def.key == key).map(|r| r.value);
+    let lossless = value("intensity") == Some(ParamValue::Enum(0));
+    let resizing = matches!(value("resize"), Some(ParamValue::Enum(1..)));
+    if header.svg() && resizing && !matches!(value("format"), Some(ParamValue::Enum(6..=8))) {
+        return Some("Choose PNG, GIF or PDF in Convert to resize this SVG.");
+    }
+    if !lossless {
+        return None;
+    }
+    if matches!(value("video_format"), Some(ParamValue::Enum(0..=5))) {
+        let [start, end] = range(rows, 0);
+        if start > 0 || end > 0 || (resizing && resize::changes_size(header, rows)) {
+            return Some("Choose Balanced or Aggressive in Compress to trim or resize video.");
+        }
+    }
+    if file.kind == SurfaceKind::Image {
+        let ext = file.name.rsplit_once('.').map_or("", |(_, e)| e).to_ascii_lowercase();
+        match value("format") {
+            Some(ParamValue::Enum(5)) if !matches!(ext.as_str(), "jpg" | "jpeg" | "jpe" | "jfif" | "jxl") => {
+                return Some("Choose Balanced or Aggressive in Compress for JPEG, or choose PNG in Convert.");
+            }
+            Some(ParamValue::Enum(3)) if ext != "avif" => {
+                return Some("Choose Balanced or Aggressive in Compress for AVIF, or choose PNG in Convert.");
+            }
+            _ => {}
+        }
+    }
+    None
+}
 
 #[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Hash)]
 pub enum FileTab {
@@ -37,7 +97,7 @@ impl FileTab {
             Self::Compress => "Choose how much to compress this file and set a size target.",
             Self::Convert => "Choose a destination format. Converted copies can be larger than the original.",
             Self::Pages => "Extract a selection, split a PDF or combine pages from several PDFs.",
-            Self::Resize => "Scale the image, fit it inside a box or crop to fill it.",
+            Self::Resize => "Choose a resolution or enter a percentage or pixel dimensions.",
             Self::Trim => "Choose the part of the original to keep. Enter seconds or minutes:seconds.",
             Self::Advanced => "Fine-tune the settings available for this file type.",
         }
@@ -49,7 +109,7 @@ impl FileTab {
             "trim_start" | "trim_end" => Some(Self::Trim),
             key if controls::resize_control(key) => Some(Self::Resize),
             "format" | "video_format" | "codec" | "audio" => Some(Self::Convert),
-            "intensity" | "max_size" | "quality" | "bitrate" => Some(Self::Compress),
+            "intensity" | "max_size" | "quality" | "bitrate" | "dpi" => Some(Self::Compress),
             _ => Some(Self::Advanced),
         }
     }
@@ -218,6 +278,66 @@ impl Panel {
         self.press = None;
     }
 
+    fn show_source(&self) -> bool {
+        // Imported copies already have a thumbnail from the batch loader.
+        self.file_tab() == FileTab::Resize
+            || (self.files <= PER_FILE_MAX
+                && !self.header.copy_only
+                && self.header.file.as_ref().is_some_and(|f| {
+                    f.kind.is_visual()
+                        && matches!(f.state, Some(RunState::Ready | RunState::Stopped | RunState::Paused))
+                }))
+    }
+
+    fn show_gif(&self) -> bool {
+        if self.files > PER_FILE_MAX || self.file_tab() == FileTab::Trim || self.header.pending_here {
+            return false;
+        }
+        let Some(file) = &self.header.file else { return false };
+        if !matches!(file.state, Some(RunState::Ready | RunState::Finished | RunState::Stopped | RunState::Paused)) {
+            return false;
+        }
+        let name = match &self.header.result {
+            Some(result) if result.count == 1 => &result.name,
+            Some(_) => return false,
+            None => &file.name,
+        };
+        name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("gif"))
+    }
+
+    pub(in crate::ui) fn sync_preview(&mut self, backend: &dyn Backend, wake: &Waker, now: f64, reduced: bool) {
+        let Some(&Scope::File(index)) = self.scope() else { return };
+        if self.show_gif() {
+            if self.gif.as_ref().is_none_or(|g| g.reduced != reduced) {
+                let path = if self.header.result.as_ref().is_some_and(|r| !r.original) {
+                    backend.output_path(index)
+                } else {
+                    backend.source_path(index)
+                };
+                self.gif = path.map(|path| gif::Playback::start(path, reduced, wake.clone()));
+            }
+            if let Some(gif) = &mut self.gif {
+                self.redraw |= gif.advance(now);
+            }
+        } else {
+            self.gif = None;
+        }
+        if !self.show_source() || (self.gif.is_some() && self.file_tab() != FileTab::Resize) {
+            return;
+        }
+        let visible = self.files <= PER_FILE_MAX;
+        let Some(file) = self.header.file.as_mut() else { return };
+        let video = file.kind == SurfaceKind::Video;
+        let source =
+            self.resize_source.get_or_insert_with(|| resize::Source::start(backend, index, video, visible, wake));
+        self.redraw |= source.poll_image();
+        if let Some(size) = source.probe.poll() {
+            file.original_size = Some(size);
+            self.stale = true;
+            self.redraw = true;
+        }
+    }
+
     pub(in crate::ui) fn sync_trim(&mut self, backend: &dyn Backend, wake: &Waker, now: f64) {
         if !self.is_open() || self.file_tab() != FileTab::Trim {
             return;
@@ -246,10 +366,29 @@ impl Panel {
             || self.trim.media.preview().and_then(|p| p.position.as_ref().map(|(ts, _)| *ts)) != frame;
     }
 
-    pub(in crate::ui) fn trim_frame(&self) -> Option<(FileIndex, &Preview)> {
-        let &Scope::File(i) = self.scope()? else { return None };
-        let (_, frame) = self.trim.media.preview()?.position.as_ref()?;
-        Some((i, frame))
+    pub(in crate::ui) fn selected_preview(&self) -> Option<SelectedPreview<'_>> {
+        let &Scope::File(file) = self.scope()? else { return None };
+        let mut crop_aspect = None;
+        let mut source = None;
+        let image = if let Some(frame) = self.gif.as_ref().and_then(|g| g.image.as_ref()) {
+            frame
+        } else if let Some(image) = &self.documents.preview {
+            image
+        } else if let Some((_, frame)) = self.trim.media.preview().and_then(|p| p.position.as_ref()) {
+            frame
+        } else {
+            if !self.show_source() {
+                return None;
+            }
+            let media = self.resize_source.as_ref()?;
+            if self.file_tab() == FileTab::Resize {
+                crop_aspect = self.layout.resize_crop;
+            }
+            source = media.probe.size;
+            media.image.as_ref()?
+        };
+        let (w, h) = source.unwrap_or((image.width, image.height));
+        Some(SelectedPreview { file, image, aspect: w as f32 / h.max(1) as f32, crop_aspect })
     }
 
     pub(super) fn toggle_play(&mut self, now: f64) {

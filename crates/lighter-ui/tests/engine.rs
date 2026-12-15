@@ -840,9 +840,8 @@ fn output_tab_manual_start_naming_rerun_and_multi_selection() {
     slab.backend.set_override(sel.clone(), "intensity", ParamValue::Enum(0)).unwrap();
     let merged_after = slab.backend.settings(&sel);
     assert!(!merged_after.iter().find(|r| r.def.key == "intensity").unwrap().mixed);
+    // Saving a selection is an explicit start, even when automatic intake is off.
     slab.backend.apply(sel).unwrap();
-
-    slab.backend.rerun(&[0, 1]).unwrap();
     slab.until("both compressed", LONG, |s| s.backend.totals().finished == 2);
     if let Some(out) = slab.backend.output_path(0) {
         assert!(out.file_name().unwrap().to_string_lossy().starts_with("small_a_"));

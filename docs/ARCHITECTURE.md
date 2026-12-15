@@ -208,11 +208,20 @@ sandboxed. `requires_sandbox()` returns true for `Worker`, `WorkerGpl` and `Exte
    A setting such as `"60%"` is stored as a percentage and resolved to bytes using
    `max_size_for(original_bytes)` for each input before dispatch. The result rounds
    down to whole bytes with a one-byte minimum. Numeric byte limits remain absolute.
-5. Zero-regression check (§7.3): `out_bytes >= in_bytes` → discard, cell state 3 with
-   savings 0 ("Optimal"), original untouched.
+5. Pure compression keeps the original when an output would be at least as large.
+   Conversions, trims, and resizes can grow. A page export first assembles the selection
+   in private scratch space. Its destination codec optimizes each part, retaining the
+   selected content when compression cannot shrink it. JPEG uses a lossless raster
+   intermediate so the image codec controls the final quality.
 6. Commit: write sibling temp `.lighter.<uuid>.tmp` → `fsync` → (Overwrite: move original
    to trash, record undo) → atomic rename to final name → `fsync` parent dir (Unix).
 7. Publish result + `CellUpdate`.
+
+Beside publishes to an unused name even on a rerun. The session indexes the latest
+output set for each file. The journal tracks each part so undo and redo handle the
+whole set and leave earlier exports intact. Private server uploads can opt into
+reusing scratch outputs. Opening a desktop result for another edit creates or
+selects a ready file in the same session with a separate output path.
 
 ### 4.3 Cascade resolution
 ```

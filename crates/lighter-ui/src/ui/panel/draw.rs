@@ -50,6 +50,7 @@ impl Panel {
             Stop::CombinePdf => Some(Target::CombinePdf),
             Stop::About(i) => Some(Target::About(i)),
             Stop::Tool(tool) => Some(Target::Tool(tool)),
+            Stop::Resolution(i) => Some(Target::Resolution(i)),
             Stop::Result(action) => Some(Target::Result(action)),
             Stop::ResultMore => Some(Target::ResultMore),
             Stop::FileTab(tab) => Some(Target::FileTab(tab)),
@@ -124,6 +125,7 @@ impl Panel {
                         | Target::Result(_)
                         | Target::ResultMore
                         | Target::Tool(_)
+                        | Target::Resolution(_)
                         | Target::PlayTrim
                         | Target::More
                         | Target::About(_)
@@ -137,6 +139,7 @@ impl Panel {
                 r.y += top;
                 // Buttons laid out tight to their text need side breathing room on hover.
                 if !item.text.is_empty()
+                    && target != Target::Result(crate::ui::ResultAction::UseResult)
                     && matches!(
                         target,
                         Target::Apply
@@ -173,18 +176,29 @@ impl Panel {
                 | Target::CombinePdf),
             ) = item.target
             {
-                super::icons::draw(scene, target, o, style.size, ink);
-                if item.text.is_empty() {
-                    continue;
+                if target == Target::Result(crate::ui::ResultAction::UseResult) && !item.text.is_empty() {
+                    let baseline = (o.y * scene.scale).round() / scene.scale;
+                    let after = Point::new(o.x + text.measure(&item.text, &style) + super::icons::RESULT_GAP, baseline);
+                    super::icons::draw(scene, target, after, style.size, ink);
+                } else {
+                    super::icons::draw(scene, target, o, style.size, ink);
+                    if item.text.is_empty() {
+                        continue;
+                    }
+                    o.x += super::icons::advance(style.size);
                 }
-                o.x += super::icons::advance(style.size);
             }
             match item.role {
                 Role::Value(p) if self.edit.as_ref().is_some_and(|e| e.param == p) => {
                     let e = self.edit.as_ref().expect("checked");
+                    let width = text.measure(&e.text[..e.caret], &style);
+                    if e.select_all && width > 0. {
+                        let r = Rect::new(o.x - 1., o.y - style.size * 0.9, width + 2., style.size * 1.2);
+                        scene.rect(Layer::Compartment, r, color::PRIMARY_INK.fade(a * 0.20), 2.);
+                    } else {
+                        caret(scene, o.x + width, o.y, style.size, a);
+                    }
                     text.draw(scene, Layer::Compartment, &e.text, &style, color::PRIMARY_INK.fade(a), o);
-                    let cx = o.x + text.measure(&e.text[..e.caret], &style);
-                    caret(scene, cx, o.y, style.size, a);
                 }
                 Role::Version => {
                     if copied < 1.0 {

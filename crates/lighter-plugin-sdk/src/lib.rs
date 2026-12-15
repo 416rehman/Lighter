@@ -13,6 +13,7 @@ mod io;
 mod params;
 mod plugin;
 mod progress;
+pub mod resize;
 pub mod trim;
 
 pub use config::{ConfigDecodeError, ResolvedConfig};

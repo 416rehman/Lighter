@@ -188,6 +188,7 @@ pub enum Key {
 pub enum Focus {
     Control(Control),
     Gear,
+    AddFiles,
     GroupToggle,
     RemoveSelected,
     Batch(RunAction),
@@ -386,6 +387,7 @@ pub struct Ui {
     waker: Waker,
     pub(crate) text: TextSystem,
     pub(crate) previews: PreviewStore,
+    import_previews: Vec<compare::Job<(FileIndex, crate::backend::Preview)>>,
     pub(crate) mirror: CellMirror,
     events: Vec<BackendEvent>,
     options: UiOptions,
@@ -505,6 +507,7 @@ impl Ui {
             waker,
             text,
             previews: PreviewStore::new(2048),
+            import_previews: Vec::new(),
             mirror: CellMirror::new(),
             events: Vec::new(),
             options,
@@ -689,6 +692,8 @@ impl Ui {
             c.unanswered_since = None;
             return;
         }
+        self.frame_request = None;
+        c.requests.clear();
         let Some(g) = &mut c.grow else { return };
         // Nobody asked for this size: the user (or the OS) is resizing. Stop driving the height.
         c.user_resized_at = now;
@@ -1031,8 +1036,11 @@ impl Ui {
             return;
         }
         if mode.fixed_frame() {
+            // A request sampled before maximize can still be waiting for the next paint.
+            self.frame_request = None;
             let h = self.size.1;
             let c = &mut self.compartment;
+            c.requests.clear();
             if let Some(g) = c.grow.take() {
                 let shown = g.shown_at(h);
                 if c.open && !g.moving && !g.closing {
@@ -1339,6 +1347,10 @@ impl Ui {
     /// The OS minimum: 360 × 200, or 360 × (slab floor + `H_c`) while an open compartment
     /// grows the window (never above the current height, which would resize it).
     fn sync_min_size(&mut self) {
+        // On Windows even changing the minimum reissues a resize through winit.
+        if self.mode.fixed_frame() {
+            return;
+        }
         let floor = self.slab_floor();
         let h = self.size.1;
         let c = &self.compartment;
@@ -1447,8 +1459,8 @@ impl Ui {
         if self.hit != next
             && matches!(
                 (self.hit, next),
-                (Hit::Batch(_) | Hit::RemoveSelected | Hit::GroupToggle, _)
-                    | (_, Hit::Batch(_) | Hit::RemoveSelected | Hit::GroupToggle)
+                (Hit::Batch(_) | Hit::AddFiles | Hit::RemoveSelected | Hit::GroupToggle, _)
+                    | (_, Hit::Batch(_) | Hit::AddFiles | Hit::RemoveSelected | Hit::GroupToggle)
             )
         {
             self.redraw = true;
@@ -1541,7 +1553,7 @@ impl Ui {
         self.pointer = None;
         self.chrome.set_gear_pressed(false);
         self.hovered_group_chip = None;
-        self.redraw |= matches!(self.hit, Hit::Batch(_) | Hit::RemoveSelected | Hit::GroupToggle);
+        self.redraw |= matches!(self.hit, Hit::Batch(_) | Hit::AddFiles | Hit::RemoveSelected | Hit::GroupToggle);
         self.hit = Hit::Outside;
         if self.press.is_none_or(|p| !p.in_panel) {
             self.panel.pointer_left();
@@ -1665,7 +1677,7 @@ impl Ui {
                 self.chrome.set_gear_pressed(true);
                 self.redraw = true;
             }
-            Hit::Batch(_) | Hit::RemoveSelected | Hit::GroupToggle => self.redraw = true,
+            Hit::Batch(_) | Hit::AddFiles | Hit::RemoveSelected | Hit::GroupToggle => self.redraw = true,
             Hit::DragStrip => {
                 let double = self.last_click.is_some_and(|(t, at)| {
                     now - t < self.double_click && at.distance(p) <= self.double_click_slop.max(kind.slop())
@@ -1723,6 +1735,7 @@ impl Ui {
         match (press.hit, release_hit) {
             (Hit::Control(a), Hit::Control(b)) if a == b => self.activate(Focus::Control(a)),
             (Hit::Gear, Hit::Gear) => self.activate(Focus::Gear),
+            (Hit::AddFiles, Hit::AddFiles) => self.activate(Focus::AddFiles),
             (Hit::GroupToggle, Hit::GroupToggle) => self.activate(Focus::GroupToggle),
             (Hit::RemoveSelected, Hit::RemoveSelected) => self.activate(Focus::RemoveSelected),
             (Hit::Batch(a), Hit::Batch(b)) if a == b => self.activate(Focus::Batch(a)),
@@ -1966,7 +1979,12 @@ impl Ui {
                     Some(press)
                         if matches!(
                             press.hit,
-                            Hit::Control(_) | Hit::Gear | Hit::GroupToggle | Hit::RemoveSelected | Hit::Batch(_)
+                            Hit::Control(_)
+                                | Hit::Gear
+                                | Hit::AddFiles
+                                | Hit::GroupToggle
+                                | Hit::RemoveSelected
+                                | Hit::Batch(_)
                         ) =>
                     {
                         // Sliding off a dot or toolbar button cancels it.
@@ -2034,7 +2052,7 @@ impl Ui {
                 }
             }
             Focus::Batch(action) => self.run_action(action, None),
-            Focus::Slab => self.actions.push(UiAction::OpenPicker),
+            Focus::Slab | Focus::AddFiles => self.command(Command::Open),
             Focus::Panel(stop) => {
                 let target = match stop {
                     panel::Stop::Reset => Some(panel::Target::Reset),
@@ -2048,6 +2066,7 @@ impl Ui {
                     panel::Stop::ResultMore => Some(panel::Target::ResultMore),
                     panel::Stop::FileTab(tab) => Some(panel::Target::FileTab(tab)),
                     panel::Stop::PlayTrim => Some(panel::Target::PlayTrim),
+                    panel::Stop::Resolution(i) => Some(panel::Target::Resolution(i)),
                     panel::Stop::CopyError => Some(panel::Target::CopyError),
                     panel::Stop::More => Some(panel::Target::More),
                     panel::Stop::Input | panel::Stop::Chips | panel::Stop::Tabs => None,
@@ -2069,6 +2088,7 @@ impl Ui {
         let mut order: Vec<Focus> = Control::ALL.iter().map(|&c| Focus::Control(c)).collect();
         order.push(Focus::Gear);
         order.extend(chrome::toolbar_targets(self.size, self.hit_params()).into_iter().map(|(item, _)| match item {
+            chrome::ToolbarItem::AddFiles => Focus::AddFiles,
             chrome::ToolbarItem::Batch(a) => Focus::Batch(a),
             chrome::ToolbarItem::RemoveSelected => Focus::RemoveSelected,
             chrome::ToolbarItem::GroupToggle => Focus::GroupToggle,
@@ -2191,6 +2211,7 @@ impl Ui {
                 Some(
                     f @ (Focus::Control(_)
                     | Focus::Gear
+                    | Focus::AddFiles
                     | Focus::GroupToggle
                     | Focus::RemoveSelected
                     | Focus::Slab
@@ -2518,6 +2539,8 @@ impl Ui {
         }
         self.departing.retain(|t| t.alpha.is_animating(now) || t.alpha.target() > 0.0);
         self.sync_panel();
+        let pending = self.has_pending_edits();
+        self.caption.update(self.totals, &self.mirror, now, self.batch, pending);
         self.step_compartment(dt);
         let mut held = Vec::new();
         self.gestures.tick(now, &mut held);
@@ -2571,7 +2594,7 @@ impl Ui {
     fn sync_panel(&mut self) {
         let (now, reduced) = (self.now, self.reduced());
         self.panel.sync_trim(&*self.backend, &self.waker, now);
-        self.panel.sync_documents(&*self.backend, &self.waker);
+        self.panel.sync_documents(&mut *self.backend, &self.waker, &mut self.previews);
         let visible_h = self.compartment_plan().filter(|p| p.paging).map(|p| p.shown_h);
         let files = self.file_count() as u64;
         let wanted = self.panel.sync(panel::Sync {
@@ -2585,6 +2608,7 @@ impl Ui {
             groups: &self.groups,
             visible_h,
         });
+        self.panel.sync_preview(&*self.backend, &self.waker, now, reduced);
         if wanted != self.panel_reported {
             match wanted {
                 Some((h, h_min)) => {
@@ -2686,6 +2710,20 @@ impl Ui {
                     }
                     self.a11y_dirty = true;
                 }
+                BackendEvent::ResultsImported(files) => {
+                    if !files.is_empty() {
+                        if let Some(edge) = preview::preview_edge(self.file_count() as u64, self.work_px())
+                            && let Some(job) = compare::thumbnails(&*self.backend, &files, edge, self.waker.clone())
+                        {
+                            self.import_previews.push(job);
+                        }
+                        self.selected = files.into_iter().collect();
+                        self.selection_anchor = self.selected.iter().next().copied();
+                        self.focus = None;
+                        self.sync_selection_panel();
+                        self.redraw = true;
+                    }
+                }
                 BackendEvent::FileUpdated(i) => {
                     if self.file_tip.as_ref().is_some_and(|tip| tip.refers_to(i)) {
                         self.file_tip = None;
@@ -2729,7 +2767,24 @@ impl Ui {
             }
         }
         self.events = events;
-        if cells_changed || self.mirror.len() != before || self.totals.discovering || has_events {
+        self.import_previews.retain(|job| {
+            loop {
+                match job.receiver.try_recv() {
+                    Ok((index, image)) => {
+                        if let Some(tile) = self.tiles.iter_mut().find(|t| t.index == index && t.preview_at.is_none()) {
+                            self.previews.insert(index, &image);
+                            tile.preview_at = Some(now);
+                            self.redraw = true;
+                        }
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break true,
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => break false,
+                }
+            }
+        });
+        let batch = self.backend.run_state(None);
+        if batch != self.batch || cells_changed || self.mirror.len() != before || self.totals.discovering || has_events
+        {
             self.totals = self.backend.totals();
             let progress = (self.totals.files, self.progress_percent());
             if progress != self.a11y_progress {
@@ -2741,7 +2796,6 @@ impl Ui {
                 self.a11y_dirty = true;
             }
         }
-        let batch = self.backend.run_state(None);
         if batch != self.batch {
             self.batch = batch;
             self.redraw = true;
@@ -2755,7 +2809,6 @@ impl Ui {
                 self.hit = self.hit_test_at(p);
             }
         }
-        self.caption.update(self.totals, &self.mirror, now, batch);
         for t in &mut self.tiles {
             if let Some(c) = self.mirror.get(t.index) {
                 t.observe(c, now, reduced);
@@ -2773,6 +2826,7 @@ impl Ui {
         }
         self.mosaic.clear();
         self.previews.clear();
+        self.import_previews.clear();
         self.mirror = CellMirror::new();
         self.totals = Totals::default();
         self.caption = caption::Caption::default();
@@ -3042,8 +3096,8 @@ impl Ui {
         if let Some(deadline) = self.gestures.deadline() {
             at(deadline);
         }
-        if let Some(copied) = self.panel.next_wake() {
-            at(copied);
+        if let Some(deadline) = self.panel.next_wake() {
+            at(deadline);
         }
         t
     }
@@ -3255,7 +3309,7 @@ impl Ui {
                 snap_labels: true,
                 dim,
                 selection: None,
-                trim_frame: None,
+                selected_preview: None,
             };
             tiles::build_tiles(&mut self.departing, &mut frame);
         }
@@ -3288,7 +3342,7 @@ impl Ui {
                 snap_labels,
                 dim,
                 selection: highlight.then_some(tiles::TileSelection { amount, rest, files: lit_files, matched }),
-                trim_frame: if self.loupe.is_none() { self.panel.trim_frame() } else { None },
+                selected_preview: if self.loupe.is_none() { self.panel.selected_preview() } else { None },
             };
             if let Some(r) = tiles::build_tiles(&mut self.tiles, &mut frame) {
                 focus_rect = Some(r);
@@ -3438,6 +3492,10 @@ impl Ui {
                     let half = geometry::GEAR_SIZE * 0.5;
                     Some(Rect::new(g.x - half, g.y - half, 2.0 * half, 2.0 * half))
                 }
+                Some(Focus::AddFiles) => chrome::add_files_target(self.size, params).map(|r| {
+                    let c = r.center();
+                    Rect::new(c.x - 8.0, c.y - 8.0, 16.0, 16.0)
+                }),
                 Some(Focus::RemoveSelected) => chrome::remove_selected_target(self.size, params).map(|r| {
                     let c = r.center();
                     Rect::new(c.x - 8.0, c.y - 8.0, 16.0, 16.0)
@@ -3727,6 +3785,49 @@ mod tests {
             assert!((a.h - b.h).abs() >= 1.0 || a == last || b == last, "steps under 1 px are skipped");
         }
         assert!(frames.iter().all(|r| r.h <= 481.0 + 1.0));
+    }
+
+    #[test]
+    fn maximize_during_panel_animation_drops_the_unapplied_normal_frame() {
+        for mode in [WindowMode::Maximized, WindowMode::Arranged, WindowMode::FullScreen] {
+            let mut ui = placed(100.);
+            ui.set_compartment(true, 287.);
+            ui.update(0.03);
+            assert!(ui.frame_request.is_some());
+            ui.set_window_mode(mode);
+            ui.set_size((1920., 1032.), 1.);
+            assert!(ui.take_frame_request().is_none(), "{mode:?} must keep the OS frame");
+            assert!(run_frames(&mut ui, 0.03, 1.).is_empty());
+            assert_eq!(ui.compartment_rect(), Some(Rect::new(0., 745., 1920., 287.)));
+        }
+    }
+
+    #[test]
+    fn resize_while_a_panel_frame_is_pending_keeps_the_chosen_width() {
+        let mut ui = placed(100.);
+        ui.set_compartment(true, 287.);
+        ui.update(0.03);
+        assert!(ui.frame_request.is_some());
+        ui.set_size((1056., 608.), 1.);
+        assert!(ui.take_frame_request().is_none());
+        assert!(run_frames(&mut ui, 0.03, 1.).iter().all(|frame| frame.w == 1056.));
+    }
+
+    #[test]
+    fn maximized_panel_does_not_ask_the_os_to_reset_the_minimum() {
+        let mut ui = placed(100.);
+        ui.set_compartment(true, 287.);
+        run_frames(&mut ui, 0., 1.);
+        assert!(ui.take_actions().iter().any(|a| matches!(a, UiAction::SetMinInnerSize(_))));
+        ui.set_maximized(true);
+        ui.set_size((1920., 1032.), 1.);
+        run_frames(&mut ui, 1., 1.5);
+        assert!(!ui.take_actions().iter().any(|a| matches!(a, UiAction::SetMinInnerSize(_))));
+        ui.set_compartment(false, 287.);
+        ui.set_maximized(false);
+        ui.set_size((920., 623.), 1.);
+        run_frames(&mut ui, 1.5, 2.);
+        assert!(ui.take_actions().contains(&UiAction::SetMinInnerSize(geometry::WINDOW_MIN)));
     }
 
     #[test]

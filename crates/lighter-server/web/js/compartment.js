@@ -4,12 +4,14 @@
 // The +N button reveals rows that do not fit.
 
 import { displayValue, parseValue, stepValue, validateValue } from './schema.js';
+import { DONE, stateOf } from './cells.js';
 import { formatBytes, formatCount, formatFiles, DOT, truncateMiddle, truncateMiddleChars } from './format.js';
 import { chooseRung, chooseTabs, R6, TABS_BESIDE, GAP_WIDE } from './rungs.js';
 import { typeCounts, matchTypes, matchFiles, chipRow, chipText, placeholder, CHIP_GAP, PLACEHOLDER_MIN } from './filter.js';
 
 const STAGGER = 24;
 const STRIP_GAP = 20;
+const RESULT_ACTION_WIDTH = 44;
 /** Pointer travel per number step: mouse and pen 6, touch 12; byte rungs need more. */
 const SCRUB_PX = { mouse: 6, pen: 6, touch: 12 };
 const BYTE_SCRUB = 14 / 6;
@@ -44,6 +46,10 @@ const FORMAT_GUIDE = {
   font: 'Auto converts WOFF to WOFF2. Desktop converts web fonts to TTF or OTF.',
 };
 const RESIZE = ['resize', 'resize_percent', 'resize_width', 'resize_height', 'smaller_only'];
+const RESOLUTIONS = [
+  ['480p', 854, 480], ['720p', 1280, 720], ['1080p', 1920, 1080],
+  ['1440p', 2560, 1440], ['4K', 3840, 2160], ['Square', 1080, 1080], ['Portrait', 1080, 1920],
+];
 
 function description(param, tier) {
   if (tier.codec === 'gif' && (param.key === 'trim_start' || param.key === 'trim_end')) return param.help;
@@ -109,7 +115,7 @@ export class Compartment {
    * `scope` shapes: { type: 'tabs', tab: 'all' | groupId } (gear), { type: 'group', group, index }
    * (a band), { type: 'file', index } (a tile or square).
    */
-  constructor({ root, schema, overrides, session, onResize, onChange, onApply, onDiscard, onDownload, onClose, onFilter, onPick, motion }) {
+  constructor({ root, schema, overrides, session, onResize, onChange, onApply, onDiscard, onDownload, onUseResult, onClose, onFilter, onPick, motion }) {
     this.root = root;
     this.schema = schema;
     this.overrides = overrides;
@@ -117,6 +123,7 @@ export class Compartment {
     this.onChange = onChange;
     this.onResize = onResize;
     this.onDownload = onDownload;
+    this.onUseResult = onUseResult;
     this.onClose = onClose;
     this.onFilter = onFilter; // ({ query, types, matches, current }) while the filter row is open
     this.onPick = onPick; // (index): Enter on a filename match
@@ -316,6 +323,7 @@ export class Compartment {
       if ((format === 'avi' || format === 'webm') && param.key === 'codec') continue;
       const item = { param, strip: false };
       if (resize && RESIZE.includes(param.key)) {
+        if (audioOnly) continue;
         item.resize = true;
         if (param.key === 'resize_percent') item.disabled = mode !== 1;
         if (param.key === 'resize_width' || param.key === 'resize_height') item.disabled = mode !== 2 && mode !== 3;
@@ -328,7 +336,7 @@ export class Compartment {
     list.push(...trim, ...dimensions.sort((a, b) => RESIZE.indexOf(a.param.key) - RESIZE.indexOf(b.param.key)));
     this.trimHint = '';
     if (format === 'gif') {
-      this.trimHint = 'Silent looping GIF. Use Trim to select 30 seconds or less.';
+      this.trimHint = 'Silent looping GIF. Up to 10 minutes. Short clips play more smoothly.';
     } else if (trim.some(({ param }) => this.overrides.effective(param, tier) > 0)) {
       this.trimHint = tier.group === 'video' && !audioOnly
         ? 'Cut times are seconds from the start. Video trims re-encode picture and sound and omit subtitles. Use Balanced or Aggressive and set Audio to Auto.'
@@ -342,9 +350,12 @@ export class Compartment {
     if (error) list.unshift({ info: { key: 'error', label: 'Error', text: error, tone: 'ink', max: ERROR_MAX } });
     if (s.type === 'file' && !this.download.hidden) {
       const name = this.session.outputNames[s.index];
+      const done = stateOf(this.session.cells[s.index]) === DONE;
+      const ready = this.session.batchOf(s.index)?.phase === 'ready';
       if (name) list.unshift({ info: {
-        key: 'result', label: 'Result', text: name, tone: 'ink', max: 210,
+        key: 'result', label: ready ? 'Ready' : done ? 'Result' : 'Unchanged', text: name, tone: 'ink', max: 210,
         name: `Download ${name}`, action: () => this.onDownload(s.index),
+        reuse: done && (!this.schema.knowsExtensions || this.schema.codecForName(name)) ? () => this.onUseResult(s.index) : null,
       } });
     }
     return list;
@@ -403,7 +414,9 @@ export class Compartment {
   #measureInfo(info) {
     const r = this.ruler;
     const natural = info.width ?? r.width(info.text, info.mono ? 'value mono' : 'value');
-    return { label: r.width(info.label, 'label'), value: info.max ? Math.min(info.max, natural) : natural, strip: null };
+    const action = info.reuse ? RESULT_ACTION_WIDTH : 0;
+    const value = info.max ? Math.min(info.max, natural) : natural;
+    return { label: r.width(info.label, 'label'), value: value + action, strip: null };
   }
 
   /** A read-only value (primary) or an action (muted text button), in the parameter grammar. */
@@ -431,7 +444,8 @@ export class Compartment {
     else v.setAttribute('aria-labelledby', label.id);
     const text = el('span', 'text', info.text);
     if (info.key === 'result') {
-      text.textContent = this.ruler.fit(info.text, 'value', Math.min(room, info.max));
+      const space = room - (info.reuse ? RESULT_ACTION_WIDTH : 0);
+      text.textContent = this.ruler.fit(info.text, 'value', Math.min(space, info.max));
       v.title = info.text;
     } else if (info.max) {
       text.style.maxWidth = `${Math.ceil(Math.min(room, widths.value))}px`;
@@ -441,7 +455,16 @@ export class Compartment {
       text.style.minWidth = `${Math.ceil(info.width)}px`;
     }
     v.append(text);
-    col.append(v);
+    if (info.reuse) {
+      const line = el('div', 'result-line');
+      const add = el('button', 'use-result', '+');
+      add.type = 'button';
+      add.setAttribute('aria-label', 'Use result');
+      add.title = 'Edit this copy in Lighter';
+      add.addEventListener('click', info.reuse);
+      line.append(v, add);
+      col.append(line);
+    } else col.append(v);
     return col;
   }
 
@@ -549,7 +572,10 @@ export class Compartment {
       if (row.size) {
         div.classList.add('resize-row');
         div.style.setProperty('--gap', `${row.size.gap}px`);
-        if (row.from === resizeFrom) div.classList.add('resize-first');
+        if (row.from === resizeFrom) {
+          div.classList.add('resize-first');
+          this.#resolutions(div, list, tier);
+        }
       }
       for (let i = row.from; i < row.to; i += 1) {
         const { param, info, disabled } = list[i];
@@ -558,7 +584,9 @@ export class Compartment {
         if (row.size) col.style.width = `${plan.columns[i]}px`;
         if (disabled) {
           col.classList.add('inactive');
-          col.querySelector('.value').disabled = true;
+          const value = col.querySelector('.value');
+          value.disabled = true;
+          if (param.kind === 'number') value.querySelector('.text').textContent = '—';
         }
         if (animate && this.motion()) {
           col.style.animationDelay = `${i * STAGGER}ms`;
@@ -609,6 +637,35 @@ export class Compartment {
     this.#finishControls(row, list, tier);
     this.measure();
     this.minimum = this.measured;
+  }
+
+  #resolutions(div, list, tier) {
+    const get = (key) => list.find((item) => item.param?.key === key)?.param;
+    const mode = get('resize');
+    const width = get('resize_width');
+    const height = get('resize_height');
+    if (!mode || !width || !height) return;
+    const current = (param) => this.overrides.effective(param, tier);
+    const group = el('div', 'resolutions');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Resolution');
+    group.append(el('span', 'label', 'Resolution'));
+    for (const [name, w, h] of RESOLUTIONS) {
+      const crop = w <= h || current(mode) === 3;
+      const button = el('button', 'resolution', name);
+      button.type = 'button';
+      button.title = `${crop ? 'Crop' : 'Fit'} ${w} × ${h} px`;
+      button.setAttribute('aria-pressed', String(current(mode) >= 2 && current(width) === w && current(height) === h));
+      button.addEventListener('click', () => {
+        this.overrides.set(tier, mode.key, crop ? 3 : 2);
+        this.overrides.set(tier, width.key, w);
+        this.overrides.set(tier, height.key, h);
+        this.#changed();
+        this.params.querySelector('.resolution[aria-pressed="true"]')?.focus({ preventScroll: true });
+      });
+      group.append(button);
+    }
+    div.append(group);
   }
 
   #finishControls(row, list, tier) {
@@ -822,6 +879,35 @@ export class Compartment {
     return { width, name, prefix };
   }
 
+  #applySummary(tier) {
+    const steps = [`Apply to ${formatFiles(this.pending)}`];
+    if (tier.type === ABOUT || !this.pending) return steps[0];
+    if (tier.type === 'file') {
+      if (!this.pendingAffects?.(tier.index)) return `${steps[0]} ${DOT} This file stays unchanged`;
+      if (this.pending > 1) steps.push('This file');
+    }
+    const params = this.schema.paramsFor(tier).map((entry) => entry.param);
+    const param = (key) => params.find((p) => p.key === key);
+    const value = (key) => param(key) && this.overrides.effective(param(key), tier);
+    const label = (key) => param(key) && displayValue(param(key), value(key));
+    const start = value('trim_start');
+    const end = value('trim_end');
+    if (start || end) steps.push(`Trim ${start || 0}s–${end ? end + 's' : 'end'}`);
+    const format = label('video_format') || label('format');
+    if (format && format !== 'Auto') steps.push(format);
+    if (!['MP3', 'WAV', 'FLAC'].includes(format)) {
+      if (format === 'GIF') steps.push('Silent');
+      else if (label('audio') === 'Mute') steps.push('Mute audio');
+      const mode = value('resize');
+      if (mode === 1) steps.push(`Scale ${value('resize_percent')}%`);
+      if (mode === 2 || mode === 3) steps.push(`${label('resize')} ${value('resize_width')} × ${value('resize_height')} px`);
+      if (mode && value('smaller_only')) steps.push('Smaller only');
+    }
+    if (param('intensity')) steps.push(label('intensity'));
+    if (value('max_size')) steps.push(`Target ${label('max_size')} per file`);
+    return steps.join(` ${DOT} `);
+  }
+
   /** `SESSION` + tabs, `SESSION · DOCS (100)` + Reset, `FILE · name` + Inherit + Download. */
   #header(tier) {
     const s = this.scope;
@@ -880,7 +966,7 @@ export class Compartment {
     this.discardState(this.applying, this.applying ? wait : 'Undo all pending settings changes and keep the current results.');
     this.applyState(this.applying || this.session.live, this.applying ? wait
       : this.session.live ? 'Wait for compression to finish before applying changes.'
-        : 'Apply all pending settings changes and rerun the affected files.');
+        : this.#applySummary(tier));
     this.apply.textContent = this.applying ? 'Applying…' : `Apply ${DOT} ${formatFiles(this.pending)}`;
   }
 
@@ -1190,7 +1276,7 @@ export class Compartment {
       if (commit) {
         let next;
         try {
-          next = validateValue(param, parseValue(param, input.value));
+          next = parseValue(param, input.value, { editing: true });
         } catch (err) {
           if (blur) {
             done = true;
