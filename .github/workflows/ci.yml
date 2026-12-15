@@ -806,7 +806,7 @@ jobs:
           git add packaging/scoop/lighter.json
           if ! git diff --cached --quiet; then
             git commit -m "Update Scoop manifest to ${VERSION} [skip ci]"
-            for attempt in 1 2 3; do
+            for _ in 1 2 3; do
               if git fetch origin main && git rebase origin/main && git push origin HEAD:main; then exit 0; fi
               sleep 5
             done
